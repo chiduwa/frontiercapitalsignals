@@ -5165,6 +5165,8 @@ export async function getCryptoDailyHistory(id, days = CRYPTO_HISTORY_DAYS) {
       return {
         closes,
         volumes: vols.length === closes.length ? vols : null,
+        priceTimes: prices.filter(p => p[1] != null).map(p => p[0]),
+        volumeTimes: ((j && j.total_volumes) || []).filter(v => v[1] != null).map(v => v[0]),
         bars: prices.filter((p) => p[1] != null).map((p) => ({ date: new Date(p[0]).toISOString().slice(0, 10), close: p[1] }))
       };
     } catch (e) {
@@ -5534,7 +5536,10 @@ export async function getGlobal() {
   return {
     total_mcap: d.total_market_cap && d.total_market_cap.usd,
     mcap_chg24h: d.market_cap_change_percentage_24h_usd,
-    btc_dominance: d.market_cap_percentage && d.market_cap_percentage.btc
+    btc_dominance: d.market_cap_percentage && d.market_cap_percentage.btc,
+    volume_24h: d.total_volume?.usd ?? null,
+    volume_change_24h: d.volume_change_percentage_24h_usd ?? null,
+    updated_at: Number.isFinite(d.updated_at) ? new Date(d.updated_at * 1000).toISOString() : null
   };
 }
 
@@ -5875,7 +5880,7 @@ export function buildCryptoMetrics(item, extras = {}) {
     id: item.id,
     name: item.name,
     inputInterval: haveDaily ? '1d' : 'about-1h',
-    historySource: haveDaily ? 'coingecko-daily' : 'coingecko-7d-sparkline',
+    historySource: haveDaily ? (extras.dailySource ? extras.dailySource + '-daily' : 'coingecko-daily') : 'coingecko-7d-sparkline',
     historyObservations: closes.length,
     dataQuality: haveDaily ? 'model-ready' : 'cadence-mismatch',
     dwell,
@@ -6409,6 +6414,7 @@ export async function buildPayload(env, reliability, reliabilityByHorizon, moveS
   const bandCalibration = {};
   let cryptoBoards = { breakout: [], breakdown: [], universe: 0 };
   let cryptoStableValue = [];
+  const trackedRangeInputs = {};
   let btc = null, eth = null;
   let cryptoDailyOk = 0, cryptoDailyTotal = 0;
   // Per-supplier provenance for the health block. A tier silently going dark
@@ -6554,7 +6560,16 @@ export async function buildPayload(env, reliability, reliabilityByHorizon, moveS
         const sym = (c.symbol || '').toUpperCase();
         const h = histories[i];
         const daily = h && !h._error ? h : null;
-        const built = buildCryptoMetrics(c, { funding: funding[sym], fundingHistory: fundingHistory && fundingHistory[sym], ivHistory: ivHistory && ivHistory[sym], sentimentScore: sentimentMap && sentimentMap[sym], trending: trending.has(sym), daily, benchCloses: btcCloses, benchBars: btcBars });
+        const built = buildCryptoMetrics(c, { funding: funding[sym], fundingHistory: fundingHistory && fundingHistory[sym], ivHistory: ivHistory && ivHistory[sym], sentimentScore: sentimentMap && sentimentMap[sym], trending: trending.has(sym), daily, dailySource: historySources[i], benchCloses: btcCloses, benchBars: btcBars });
+        if (isFavorite(c) && daily && built && built.inputInterval === '1d') {
+          trackedRangeInputs[c.id] = {
+            symbol: sym, asOf: nowIso, historySource: built.historySource,
+            change7d: built.chg7d ?? null, obvSlope: built.obv ?? null,
+            closes: daily.closes, volumes: daily.volumes, bars: daily.bars,
+            priceTimes: daily.priceTimes, volumeTimes: daily.volumeTimes,
+            price: built.price, volume24h: c.total_volume ?? null
+          };
+        }
         // Non-price features (open interest change, book depth) that the
         // cross-sectional fit computes from the archive but the live builders
         // never had. Without them a feature the fit SELECTED can be
@@ -6630,6 +6645,7 @@ export async function buildPayload(env, reliability, reliabilityByHorizon, moveS
     // so peg supply/volume/tightness accumulates as a real time series to
     // test hypotheses against, rather than being discarded at the filter.
     stableValue: cryptoStableValue,
+    trackedRangeInputs,
     marketFlow: cryptoR.status === 'fulfilled' ? marketFlowSnapshot(cryptoR.value, new Date().toISOString()) : []
   };
 

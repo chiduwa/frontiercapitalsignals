@@ -101,5 +101,16 @@ jobs:
           # scheduled firings and Cloudflare's force=false recovery dispatch.
           # A manual workflow dispatch defaults to true and still means
           # "I want a real rebuild right now."
+          RANGE_CONTEXT_ARTIFACT: ${{ runner.temp }}/fcs-range-context.json.gz
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           FORCE_REFRESH: ${{ inputs.force || 'false' }}
+
+
+      - name: Share the range archive with researchers
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: fcs-range-context
+          path: ${{ runner.temp }}/fcs-range-context.json.gz
+          if-no-files-found: ignore
+          retention-days: 30

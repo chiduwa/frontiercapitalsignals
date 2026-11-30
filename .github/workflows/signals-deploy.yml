@@ -45,6 +45,7 @@ jobs:
         working-directory: signals-worker
         run: |
           node test-worker.mjs
+          node --test test-range-context.mjs
           node test-trade-journal.mjs
           node test-crash-recovery-research.mjs
           node test-retrospective.mjs

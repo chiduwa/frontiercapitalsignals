@@ -19,6 +19,7 @@ import { loadReliability, loadTechniquePriors, loadComboReliability, loadMoveSta
 import { checkAndNotifyReversals, checkAndNotifySuddenMoves, checkAndNotifyConsolidations, checkAndNotifyConfidentMoves } from './notify.mjs';
 import { upsertMarketSentiment, loadRecentBars, loadTvlSeries, loadMarketReturn, loadYieldSpreadChange } from './archive.mjs';
 import { selectIntradayWatchlist } from './intraday.mjs';
+import { collectRangeContext, kvRangeStore } from './range-context-io.mjs';
 import { loadLatestMarketContext } from './market-context.mjs';
 import { loadXsCoefficients, writeXsForecasts, loadDecileEvidence, xsDecileIsPublishable } from './cross-sectional.mjs';
 import { loadLatestFundamentals } from './fundamentals-panel.mjs';
@@ -437,6 +438,16 @@ if (FCS_D1_DATABASE_ID) {
 // Defense in depth: buildPayload already gates every board row, but the object
 // written to KV is the public contract. Sanitize that exact object so a future
 // auxiliary section cannot accidentally bypass the evidence requirements.
+try {
+  payload.rangeContext = await collectRangeContext({
+    asOf: payload.generated_at, liveInputs: log.trackedRangeInputs, votes: log.votes,
+    cg: payload.overview.global, previous: previousPayload?.rangeContext, store: kvRangeStore(env),
+    artifactPath: process.env.RANGE_CONTEXT_ARTIFACT
+  });
+} catch (e) {
+  console.error('range context unavailable:', e.message);
+  payload.rangeContext = {version:1, asOf:payload.generated_at, assets:[], markets:[], weekday:null};
+}
 payload.ledgerCache = ledgerCacheStatus();
 console.log('ledger cache:', JSON.stringify(payload.ledgerCache));
 const sanitizedPayload = sanitizePayloadForPublication(payload);
