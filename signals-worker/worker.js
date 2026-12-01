@@ -7963,8 +7963,50 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
   .mt-evidence{margin-top:12px}
   .mt-table td.mt-wide{white-space:normal;min-width:150px}
   .mt-table tbody tr:last-child th{border-bottom:none}
-  #panel-rangeContext .panel-body>.mt-table-wrap,#panel-rangeContext .panel-body>.insight-caption,#panel-rangeContext .panel-body>.tr-empty{padding:0 18px}
-  @media(max-width:760px){#panel-rangeContext .mt-table td,#panel-rangeContext .mt-table td::before{white-space:normal}}
+  #panel-rangeContext .panel-body{padding:0 clamp(12px,2vw,24px) 12px}
+  .rc-market-grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:clamp(20px,4vw,64px);padding:20px 0 15px;border-top:1px solid var(--line)}
+  .rc-section-title{font:650 15px/1.35 var(--disp);color:var(--paper);margin:0 0 5px}
+  .rc-caption,.rc-method p{font:400 12px/1.5 var(--disp);color:#aab8cc}
+  .rc-quotes{display:grid;gap:8px;list-style:none;margin-top:12px}
+  .rc-quote{display:grid;grid-template-columns:100px minmax(24px,1fr) 84px;align-items:center;gap:12px;font:500 12px/1.4 var(--disp)}
+  .rc-quote strong{font:600 13px/1.4 var(--mono);text-align:right}.rc-quote small{display:block;color:var(--amber)}.rc-quote .rc-missing{font:500 11px var(--disp);color:var(--muted)}
+  .rc-track{display:block;background:#26354b;height:7px;border-radius:2px}.rc-track i{display:block;height:100%;background:#82b7e3;border-radius:2px;width:var(--rc-width)}
+  .rc-baseline{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;border-left:2px solid #405c78;padding-left:clamp(14px,2.2vw,28px)}
+  .rc-change{display:block;margin:2px 0 3px;font:600 clamp(25px,3vw,38px)/1.2 var(--disp);color:#c3e2fa;letter-spacing:-.035em}
+  .rc-extra,.rc-method{border-top:1px solid var(--line)}
+  .rc-extra>summary,.rc-method>summary,.rc-live>summary{padding:8px 0;cursor:pointer;color:#bad7ee;font:500 12px/1.5 var(--disp)}
+  .rc-extra>summary:focus-visible,.rc-method>summary:focus-visible,.rc-live>summary:focus-visible{outline-offset:0}
+  .rc-extra .mt-table-wrap{margin:10px 0 12px}
+  .rc-asset-heading{margin-top:10px;padding-top:15px;border-top:1px solid var(--line)}
+  .rc-table{font-size:12px;font-variant-numeric:tabular-nums}
+  .rc-table thead th,.rc-markets thead th{font-size:10px}
+  .rc-table td,.rc-table th{vertical-align:middle;white-space:normal;padding:7px 8px 7px 0}
+  .rc-table .rc-ticker{font:650 14px var(--disp)}
+  .rc-state-label{display:inline-block;color:#c8d3e1;background:#263448;border-radius:4px;padding:2px 7px;font:600 12px/1.5 var(--disp)}
+  [data-rc-state="Choppy"] .rc-state-label{color:#f4c792;background:#3d3025}
+  [data-rc-state="Wide"] .rc-state-label{color:#d9c4ff;background:#352b49}
+  [data-rc-state="Tight"] .rc-state-label{color:#a4ded9;background:#203d41}
+  .rc-live>summary{padding:4px 0}.rc-live small,.rc-table .rc-alert{font:400 11px/1.5 var(--disp)}
+  .rc-method{margin-top:8px}.rc-method p{max-width:88ch;margin:4px 0 10px}
+  @media(max-width:900px) and (min-width:761px){.rc-table{font-size:11px}.rc-table .mt-wide{min-width:0;max-width:145px}.rc-markets td{white-space:normal}}
+  @media(max-width:760px){
+    #panel-rangeContext{scroll-margin-top:24px}
+    #panel-rangeContext>summary{display:grid;grid-template-columns:1fr auto;gap:5px}
+    #panel-rangeContext .ps-main{grid-column:1/-1}#panel-rangeContext .ps-right{grid-column:1/-1;justify-content:space-between}
+    #panel-rangeContext .ps-meta{text-align:left;max-width:none}
+    .rc-market-grid{grid-template-columns:1fr;gap:16px;padding-top:14px}
+    .rc-quote{grid-template-columns:85px minmax(20px,1fr) 68px;gap:9px}
+    .rc-baseline{padding:0 0 0 12px}
+    #panel-rangeContext .rc-table tbody tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px 10px;padding:10px 12px;border-radius:7px}
+    #panel-rangeContext .rc-table .rc-ticker{grid-column:1;grid-row:1;align-self:center}
+    #panel-rangeContext .rc-table td{grid-column:span 1;white-space:normal}
+    #panel-rangeContext .rc-table td::before,#panel-rangeContext .rc-markets td::before{white-space:normal}
+    #panel-rangeContext .rc-table .rc-state-cell{grid-column:2/-1;grid-row:1;text-align:right}
+    #panel-rangeContext .rc-table .rc-state-cell::before,#panel-rangeContext .rc-table .rc-live-cell::before{display:none}
+    #panel-rangeContext .rc-table .rc-live-cell{grid-column:1/-1;border-top:1px solid var(--line);padding-top:4px;min-width:0}
+    #panel-rangeContext .rc-markets td{white-space:normal}
+    .rc-live>summary,.rc-extra>summary,.rc-method>summary{min-height:30px}
+  }
   @media(max-width:1000px){.mt-grid{grid-template-columns:1fr}}
   @media(max-width:760px){
     .mt-table tbody{padding:0;gap:8px}
@@ -8438,17 +8480,22 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
     var section=target&&target.closest('[data-dashboard-view]');
     return section?section.getAttribute('data-dashboard-view'):null;
   }
+  // Panel anchors can arrive with the asynchronous payload, after the browser's native fragment jump.
+  var pendingInitialHash=location.hash;
   function syncDashboardHash(focus){
     activeView=viewForHash(location.hash)||(location.hash?activeView:'overview');
     applyDashboardView();
     var target;try{target=document.getElementById(decodeURIComponent(location.hash.slice(1)));}catch(e){}
-    if(target&&target.tagName==='DETAILS') target.open=true;
+    var panelTarget=target&&target.tagName==='DETAILS';
+    var initialPanel=panelTarget&&pendingInitialHash===location.hash;
+    if(focus||initialPanel||pendingInitialHash!==location.hash) pendingInitialHash=null;
+    if(panelTarget&&(focus||initialPanel)) target.open=true;
     if(focus){
       $('viewTitle').setAttribute('tabindex','-1');
       $('viewTitle').focus({preventScroll:true});
-      if(target&&target.tagName==='DETAILS') target.scrollIntoView({block:'start'});
-      else window.scrollTo({top:0});
+      if(!panelTarget) window.scrollTo({top:0});
     }
+    if(panelTarget&&(focus||initialPanel)&&typeof target.scrollIntoView==='function') target.scrollIntoView({block:'start'});
   }
   // Term popups. Any .tip shows its data-tip on hover, keyboard focus or tap,
   // so explanations sit behind the words they explain instead of under them.
@@ -8762,7 +8809,6 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
   // renders as a dash; an absent or failed section renders as unavailable
   // instead of disappearing, and an unavailable row shows none of its numbers.
   function renderRangeContextPanel(rc){
-    var RC_STATES={Choppy:'Quiet closes, wide daily swings',Tight:'Quiet closes, narrow daily swings',Wide:'Wide daily swings',Normal:'Other combinations of closing moves and daily swings'};
     var RC_ORDER=['Choppy','Tight','Wide','Normal'];
     var RC_CUT={'7d change':'7-day change','OBV slope':'volume tilt'};
     var RC_DAYS=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
@@ -8776,30 +8822,33 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
     var counts={},stale=0,missing=0,readout=null;
     var rows=assets.map(function(a){
       var status=a.status==='available'||a.status==='stale'?a.status:'unavailable';
-      var labelled=status!=='unavailable'&&Object.prototype.hasOwnProperty.call(RC_STATES,a.state);
+      var labelled=status!=='unavailable'&&RC_ORDER.indexOf(a.state)!==-1;
       if(!labelled){missing++;}
       else{counts[a.state]=(counts[a.state]||0)+1;if(status==='stale')stale++;if(day(a.asOf)!=='—'&&(!readout||day(a.asOf)>readout))readout=day(a.asOf);}
-      var state=labelled?'<b>'+esc(a.state)+'</b><small>'+RC_STATES[a.state]+(status==='stale'?' · <span class="amber-t">stale</span>':'')+'</small>'
+      var state=labelled?'<b class="rc-state-label">'+esc(a.state)+'</b>'
+        +(status==='stale'?'<small class="amber-t">stale · '+esc(day(a.asOf))+'</small>':'')
         :'<span class="amber-t">Unavailable</span><small>no label inferred</small>';
       var lv=a.live,live;
       if(!lv||typeof lv!=='object'){live='<span class="flat">Live model inputs unavailable</span>';}
       else{
         var near=(Array.isArray(lv.nearCutoffs)?lv.nearCutoffs:[]).map(function(k){return RC_CUT[k]||String(k);});
-        live=(lv.vote===1?'Consolidation flag: volume tilted to up-close days':lv.vote===-1?'Consolidation flag: volume tilted to down-close days':'No consolidation flag')
+        var flag=lv.vote===1?'Consolidation flag: volume tilted to up-close days'
+          :lv.vote===-1?'Consolidation flag: volume tilted to down-close days'
+          :ok(lv.change7d)&&ok(lv.obvSlope)?'No consolidation flag':'Consolidation inputs incomplete';
+        live='<details class="rc-live"><summary>'+flag+'</summary>'
           +'<small>7-day change '+(ok(lv.change7d)?fmtPct(lv.change7d,2):'—')+' (flag needs under 5% in either direction) · volume tilt '
           +(ok(lv.obvSlope)?(lv.obvSlope>0?'+':'')+lv.obvSlope.toFixed(2):'—')+' (flag needs beyond ±0.5)</small>'
-          +(near.length?'<small class="amber-t" data-rc-near>Near cut-off: '+esc(near.join(', '))+'</small>':'')
-          +'<small>'+esc(lv.historySource||'source not stated')+' · built '+esc(when(lv.asOf))+'</small>';
+          +'<small>'+esc(lv.historySource||'source not stated')+' · built '+esc(when(lv.asOf))+'</small>'
+          +(labelled?'<small>Daily candles through '+esc(day(a.asOf))+'</small>':'')+'</details>'
+          +(near.length?'<small class="amber-t rc-alert" data-rc-near>Near cut-off: '+esc(near.join(', '))+'</small>':'');
       }
       return '<tr data-rc="'+esc(a.symbol)+'" data-rc-state="'+(labelled?esc(a.state):'unavailable')+'" data-rc-status="'+status+'">'
-        +'<th scope="row">'+esc(a.symbol)+'</th>'
-        +'<td data-label="Range state"><span>'+state+'</span></td>'
+        +'<th class="rc-ticker" scope="row">'+esc(a.symbol)+'</th>'
+        +'<td class="rc-state-cell" data-label="Range state">'+state+'</td>'
         +'<td data-label="Closing moves"><span>'+(labelled&&ok(a.closeVolPercentile)?ord(a.closeVolPercentile)+' percentile':'—')+'</span></td>'
-        +'<td data-label="Daily high-to-low"><span>'+(labelled&&ok(a.rangeRatio)?times(a.rangeRatio)+' typical':'—')+'</span></td>'
+        +'<td data-label="Daily swing"><span>'+(labelled&&ok(a.rangeRatio)?times(a.rangeRatio)+' typical':'—')+'</span></td>'
         +'<td data-label="Weekday volume"><span>'+(labelled?times(a.volumeRatio):'—')+'</span></td>'
-        +'<td data-label="Readout"><span>'+(labelled?esc(day(a.asOf)):'—')+'</span></td>'
-        +'<td class="mt-wide" data-label="Live model build"><span>'+live+'</span></td>'
-        +'</tr>';
+        +'<td class="mt-wide rc-live-cell" data-label="Live model flag">'+live+'</td></tr>';
     }).join('');
     var meta=RC_ORDER.filter(function(k){return counts[k];}).map(function(k){return '<b>'+counts[k]+'</b> '+k.toUpperCase();});
     if(stale) meta.push('<span class="amber-t">'+stale+' STALE</span>');
@@ -8820,27 +8869,42 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
         +'<td class="mt-wide" data-label="Separate coverage"><span>'+(other.length?esc(other.join(' · ')):'—')+'</span></td>'
         +'<td data-label="As of"><span>'+esc(m.provider==='DefiLlama'?day(m.asOf):when(m.asOf))+(status==='stale'?'<small class="amber-t">stale</small>':'')+'</span></td></tr>';
     }).join('');
+    // Only the three broad-market estimates share this zero-based scale.
+    var spot=markets.filter(function(m){return ['CoinMarketCap','CoinGecko','CoinPaprika'].indexOf(m.provider)!==-1;});
+    function hasSpot(m){return (m.status==='available'||m.status==='stale')&&ok(m.volume24h)&&m.volume24h>=0;}
+    var largest=spot.reduce(function(max,m){return hasSpot(m)?Math.max(max,m.volume24h):max;},0);
+    var quotes=spot.map(function(m){
+      var valid=hasSpot(m),width=valid&&largest>0?100*m.volume24h/largest:0;
+      return '<li class="rc-quote" data-rc-quote="'+esc(m.provider)+'"><span>'+esc(m.provider)
+        +(m.status==='stale'?'<small>stale</small>':'')+'</span><span class="rc-track" aria-hidden="true"><i style="--rc-width:'+width.toFixed(2)+'%"></i></span>'
+        +(valid?'<strong>'+fmtBig(m.volume24h)+'</strong>':'<strong class="rc-missing">Unavailable</strong>')+'</li>';
+    }).join('');
     var w=rc&&rc.weekday,wt=w?Date.parse(w.asOf):NaN,weekday;
-    if(w&&ok(w.volume24h)&&ok(w.medianVolume)&&ok(w.ratio)&&w.samples===4&&isFinite(wt)){
+    if(w&&ok(w.volume24h)&&ok(w.medianVolume)&&w.medianVolume>0&&ok(w.ratio)&&w.samples===4&&isFinite(wt)){
       var dn=RC_DAYS[new Date(wt).getUTCDay()];
-      weekday='<p class="insight-caption" data-rc-weekday>CoinMarketCap rolling 24h volume at '+esc(when(w.asOf))+' ('+dn+'): <b>'+fmtBig(w.volume24h)+'</b>, '+w.ratio.toFixed(2)+'× the median of the same hour on the previous '+w.samples+' '+dn+'s ('+fmtBig(w.medianVolume)+'). Rolling 24-hour volume runs lighter over weekends, so this compares like with like.</p>';
+      var delta=(w.ratio-1)*100;
+      var change=Math.abs(delta)<0.05?'At the median':Math.abs(delta).toFixed(1)+'% '+(delta>0?'above':'below')+' median';
+      weekday='<span class="rc-change">'+change+'</span><p class="rc-caption"><b>'+fmtBig(w.volume24h)+'</b> at '+esc(when(w.asOf))+' ('+dn+'). '
+        +w.ratio.toFixed(2)+'× the median of the previous '+w.samples+' '+dn+'s at this hour ('+fmtBig(w.medianVolume)+').</p>';
     } else {
-      weekday='<p class="insight-caption" data-rc-weekday>Same-weekday volume comparison unavailable'+(w&&ok(w.samples)?': it needs 4 earlier readings at this hour and found '+w.samples:'')+'. No ratio is inferred.</p>';
+      weekday='<p class="rc-caption">Same-weekday volume comparison unavailable'+(w&&ok(w.samples)?'. It needs 4 earlier readings at this hour and found '+w.samples:'')+'.</p>';
     }
     return panelStart({id:'rangeContext',tone:'timing',open:false,
-        eyebrow:'RANGE CONTEXT &middot; <b>DESCRIPTION, NOT A FORECAST</b>',
-        title:'How the tracked coins have traded over the last seven days',meta:meta.join(' &middot; ')})
-      +'<div class="dr-note"><b>A description of the past seven days, not a forecast.</b> Each label compares the last seven completed UTC days with the same coin&#39;s previous year of CoinMarketCap cross-exchange daily candles. '
-      +'<b>Choppy</b>: day-to-day closing moves among the quietest quarter of that year while daily high-to-low swings run at least 1.2× the typical day. <b>Tight</b>: quiet closes with swings at most 0.8× typical. <b>Wide</b>: swings at least 1.2× typical without quiet closes. <b>Normal</b>: everything else. '
-      +'Volume compares each of the seven days with the same weekday over the previous eight weeks. In FCS research, quiet or narrow stretches have not shown which way prices move next, and these labels carry no weight in any forecast.</div>'
-      +(assets.length?'<div class="mt-table-wrap"><table class="mt-table rc-table"><thead><tr><th scope="col">Asset</th><th scope="col">Range state</th><th scope="col">Closing moves, 7-day percentile (quiet at or below 25th)</th><th scope="col">Daily high-to-low vs typical (narrow at most 0.80×, wide at least 1.20×)</th><th scope="col">Volume vs same weekdays</th><th scope="col">Readout through</th><th scope="col">Live model build</th></tr></thead><tbody>'+rows+'</tbody></table></div>'
-        :'<div class="tr-empty" data-rc-empty>Range context is unavailable in this build'+(rc&&rc.asOf?' ('+esc(when(rc.asOf))+')':'')+'. No label is inferred.</div>')
-      +'<div class="dr-note">The live column repeats the hourly model&#39;s own consolidation inputs, with its data source and build time, which can differ from the readout date. <b>Volume tilt</b> is the on-balance volume slope: whether more volume traded on days that closed up or on days that closed down. It does not mean overall trading rose. '
-      +'The consolidation flag needs the model&#39;s own quiet-price test, a 7-day change under 5% in either direction and a tilt beyond ±0.5. <b>Near cut-off</b> marks a 7-day change within 0.5 points of 5% or a tilt within 0.10 of 0.5, where one hourly build can flip the flag.</div>'
-      +'<p class="insight-caption"><b>Whole market, by provider.</b> Each provider measures an overlapping set of exchanges, so the totals sit side by side and are never added together. Derivatives turnover (CoinMarketCap) and DEX spot volume (DefiLlama) cover different markets from the spot totals.</p>'
-      +(markets.length?'<div class="mt-table-wrap"><table class="mt-table rc-markets"><thead><tr><th scope="col">Provider</th><th scope="col">24h spot volume</th><th scope="col">vs previous 24h</th><th scope="col">Market cap</th><th scope="col">BTC share</th><th scope="col">Separate coverage</th><th scope="col">As of</th></tr></thead><tbody>'+mRows+'</tbody></table></div>'
-        :'<div class="tr-empty" data-rc-markets-empty>Provider totals are unavailable in this build. No total is inferred.</div>')
-      +weekday
+        eyebrow:'CROSS-EXCHANGE DATA',title:'Market volume and coin ranges',meta:meta.join(' &middot; ')})
+      +'<div class="rc-market-grid"><section aria-labelledby="rc-market-title"><h3 class="rc-section-title" id="rc-market-title">24-hour market volume</h3>'
+      +'<p class="rc-caption">Coverage overlaps. Provider estimates are never added together.</p>'
+      +(quotes?'<ul class="rc-quotes">'+quotes+'</ul>':'<p class="rc-caption">Broad-market estimates unavailable.</p>')+'</section>'
+      +'<section class="rc-baseline" data-rc-weekday aria-labelledby="rc-week-title"><h3 class="rc-section-title" id="rc-week-title">CoinMarketCap weekday comparison</h3>'+weekday+'</section></div>'
+      +(markets.length?'<details class="rc-extra"><summary>Provider details, derivatives and DEX volume</summary><div class="mt-table-wrap"><table class="mt-table rc-markets" aria-label="Market coverage and provider timestamps"><thead><tr><th scope="col">Provider</th><th scope="col">24h spot volume</th><th scope="col">vs previous 24h</th><th scope="col">Market cap</th><th scope="col">BTC share</th><th scope="col">Separate coverage</th><th scope="col">As of</th></tr></thead><tbody>'+mRows+'</tbody></table></div></details>'
+        :'<div class="tr-empty" data-rc-markets-empty>Provider totals are unavailable in this build.</div>')
+      +'<h3 class="rc-section-title rc-asset-heading">Seven-day coin ranges</h3>'
+      +'<p class="rc-caption">Completed UTC days from CoinMarketCap'+(readout?' through '+esc(readout):'')+'. A 1.00× reading matches the coin’s own baseline.</p>'
+      +(assets.length?'<div class="mt-table-wrap"><table class="mt-table rc-table" aria-label="Seven-day coin ranges and live model flags"><thead><tr><th scope="col">Asset</th><th scope="col">Range state</th><th scope="col">Closing volatility</th><th scope="col">Daily swing</th><th scope="col">Weekday volume</th><th scope="col">Live model flag</th></tr></thead><tbody>'+rows+'</tbody></table></div>'
+        :'<div class="tr-empty" data-rc-empty>Range context is unavailable in this build'+(rc&&rc.asOf?' ('+esc(when(rc.asOf))+')':'')+'.</div>')
+      +'<details class="rc-method"><summary>How to read the ranges and volume tilt</summary>'
+      +'<p>These labels describe the past week and carry no weight in any forecast. Closing volatility ranks seven daily moves against the coin’s own history. A reading at or below the 25th percentile counts as quiet. Daily swing compares the week’s average high-to-low range with its usual range over the preceding 357 days.</p>'
+      +'<p><b>Choppy</b> combines quiet closes with swings at least 1.20× typical. <b>Tight</b> combines quiet closes with swings at most 0.80× typical. <b>Wide</b> marks swings of at least 1.20× when closes exceed the quiet threshold. <b>Normal</b> covers the remaining combinations. Weekday volume compares each day with its eight preceding matching weekdays and takes the median of those seven ratios.</p>'
+      +'<p>The live model uses its own price history and build time. Its consolidation flag requires a quiet-price test, an absolute seven-day change below 5% and a volume tilt beyond ±0.5. The tilt measures whether volume favored up-close or down-close days. A near cut-off is within 0.5 percentage points of the price limit or 0.10 of the tilt limit.</p></details>'
       +PANEL_END;
   }
 

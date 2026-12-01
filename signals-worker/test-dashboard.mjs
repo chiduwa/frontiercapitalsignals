@@ -111,14 +111,16 @@ const LIVE_TICK = { generated_at: iso(5000), crypto: { BTC: { price: 64999.99, c
 // Renders the real page against a payload and hands back the window plus
 // anything the page threw. A thrown error here is a page-down bug: the inline
 // script is one block, so an exception in it stops every renderer after it.
-async function render(data, { tick = LIVE_TICK, settleMs = 2600 } = {}) {
+async function render(data, { tick = LIVE_TICK, settleMs = 2600, hash = '' } = {}) {
   const pageErrors = [];
+  const scrollTargets = [];
   const dom = new JSDOM(PAGE_HTML, {
     runScripts: 'dangerously',
-    url: 'https://frontiercapitalsignals.com/signals/',
+    url: 'https://frontiercapitalsignals.com/signals/' + hash,
     pretendToBeVisual: true,
     virtualConsole: new (await import('jsdom')).VirtualConsole().on('jsdomError', (e) => pageErrors.push(e.message)),
     beforeParse(win) {
+      win.HTMLElement.prototype.scrollIntoView = function () { scrollTargets.push(this.id); };
       win.fetch = (input) => {
         const url = String(input);
         const body = url.endsWith('/api/signals') ? data
@@ -134,7 +136,7 @@ async function render(data, { tick = LIVE_TICK, settleMs = 2600 } = {}) {
   await new Promise((resolve) => setTimeout(resolve, settleMs));
   const doc = dom.window.document;
   return {
-    dom, win: dom.window, doc, pageErrors,
+    dom, win: dom.window, doc, pageErrors, scrollTargets,
     rows: () => [...doc.querySelectorAll('#boards tr[data-symbol]')],
     visibleRows: () => [...doc.querySelectorAll('#boards tr[data-symbol]')]
       .filter((tr) => !tr.hidden && !tr.closest('.board-slot').hidden),
@@ -961,7 +963,7 @@ console.log('\n== the range-context panel describes the week without calling a d
     ],
     weekday: { asOf: '2026-11-30T13:00:00.000Z', volume24h: 58.6e9, medianVolume: 59.8e9, samples: 4, ratio: 0.98 }
   };
-  const view = await render({ ...payload(), rangeContext }, { settleMs: 1200 });
+  const view = await render({ ...payload(), rangeContext }, { settleMs: 1200, hash: '#panel-rangeContext' });
   const el = view.doc.getElementById('panel-rangeContext');
   // Null-safe lookups: a missing panel must fail these checks, not crash the run.
   const q = (sel) => (el ? el.querySelector(sel) : null);
@@ -969,6 +971,7 @@ console.log('\n== the range-context panel describes the week without calling a d
   const text = el?.textContent || '';
   const rowText = (sym) => q(`[data-rc="${sym}"]`)?.textContent || '';
   check('the range-context panel renders without disrupting the page', view.pageErrors.length === 0 && Boolean(el), JSON.stringify(view.pageErrors));
+  check('a deep link scrolls to the open panel once its data arrives', el?.open && view.scrollTargets.join(',') === 'panel-rangeContext');
   check('it sits in the timing view, first, not on a board',
     Boolean(el?.closest('[data-dashboard-view="timing"]')) && el.closest('.zone')?.querySelector('details[data-panel]') === el);
   check('every always-tracked coin gets a row',
@@ -992,7 +995,7 @@ console.log('\n== the range-context panel describes the week without calling a d
     eth.includes('2026-11-29') && eth.includes('built 2026-11-30 13:51 UTC') && eth.includes('coingecko-daily'), eth);
   check('the volume tilt is described by close direction, never as rising volume',
     eth.includes('volume tilted to down-close days') && rowText('SOL').includes('volume tilted to up-close days')
-    && text.includes('It does not mean overall trading rose') && !/volume (is )?(rising|growing|increasing)/i.test(text));
+    && text.includes('volume favored up-close or down-close days') && !/volume (is )?(rising|growing|increasing)/i.test(text));
   check('near-cutoff markers name the input that is close',
     eth.includes('Near cut-off: volume tilt') && rowText('ARB').includes('Near cut-off: 7-day change')
     && Boolean(el) && !q('[data-rc="SOL"] [data-rc-near]'));
@@ -1000,7 +1003,7 @@ console.log('\n== the range-context panel describes the week without calling a d
     rowText('ARB').includes('-5.35%') && rowText('ARB').includes('under 5% in either direction') && eth.includes('-0.55') && eth.includes('beyond ±0.5'));
   check('no flag is stated as no flag', rowText('ARB').includes('No consolidation flag') && rowText('BTC').includes('No consolidation flag'));
   check('the panel says it is a description, not a forecast, with no forecast weight',
-    text.includes('not a forecast') && text.includes('carry no weight in any forecast'));
+    text.includes('describe the past week') && text.includes('carry no weight in any forecast'));
   check('no direction arrow or trade verb is rendered inside the panel',
     Boolean(el) && qa('.dir-arrow, .dir-up, .dir-down').length === 0 && !/\bBUY\b|\bSELL\b|\bLONG\b|\bSHORT\b|bullish|bearish|breakout/i.test(text));
   check('a hostile source string is rendered as text, not markup',
@@ -1017,11 +1020,22 @@ console.log('\n== the range-context panel describes the week without calling a d
   const wk = q('[data-rc-weekday]')?.textContent || '';
   check('the weekday comparison names the hour, the weekday and its sample size',
     wk.includes('2026-11-30 13:00 UTC (Monday)') && wk.includes('0.98×') && wk.includes('previous 4 Mondays') && wk.includes('$59.8B'), wk);
-  check('phones get labelled cells', qa('td[data-label]').length >= 8 * 6);
+  check('phones get labelled cells', qa('.rc-table tbody tr').every((r) => r.querySelectorAll('td[data-label]').length === 5));
+  const quotes = qa('[data-rc-quote]');
+  check('the overview compares overlapping spot estimates on one scale, with DEX and derivatives outside it',
+    quotes.length === 3 && quotes.map((r) => r.querySelector('strong')?.textContent).join(',') === '$56.2B,$57.3B,$73.6B'
+    && quotes[2].querySelector('small')?.textContent === 'stale'
+    && quotes[2].querySelector('i')?.style.getPropertyValue('--rc-width') === '100.00%');
+  check('the comparison states the magnitude and direction relative to the weekday median',
+    q('[data-rc-weekday] .rc-change')?.textContent === '2.0% below median');
+  check('the market summary comes before the coin table, and full provider coverage and model inputs can be opened',
+    q('.rc-market-grid')?.nextElementSibling?.matches('details.rc-extra') && Boolean(q('details.rc-extra summary'))
+    && Boolean(q('[data-rc="SOL"] details.rc-live summary')) && Boolean(q('.rc-method summary')));
   view.dom.window.close();
 
   const thin = await render({ ...payload(), rangeContext: { ...rangeContext,
     weekday: { asOf: '2026-11-30T13:00:00.000Z', volume24h: 58.6e9, medianVolume: 61.0e9, samples: 3, ratio: 0.96 },
+    assets: [asset('ETH', 'Normal', 12, 1, 1, live({ change7d: 2, obvSlope: null }))],
     markets: [{ provider: 'CoinPaprika', asOf: null, status: 'unavailable', volume24h: 73.57e9 }] } }, { settleMs: 1200 });
   const tEl = thin.doc.getElementById('panel-rangeContext');
   const tWk = tEl?.querySelector('[data-rc-weekday]')?.textContent || '';
@@ -1029,6 +1043,10 @@ console.log('\n== the range-context panel describes the week without calling a d
   check('a weekday comparison short of four readings is unavailable, with its count, even if a ratio arrives',
     tWk.includes('needs 4 earlier readings at this hour and found 3') && !tWk.includes('×'), tWk);
   check('an unavailable provider says so and shows no stray total', tPap.includes('Unavailable this build') && !tPap.includes('$73.6B'), tPap);
+  check('the overview hides stray volume from an unavailable feed', tEl?.querySelector('[data-rc-quote] strong')?.textContent === 'Unavailable'
+    && !tEl?.querySelector('[data-rc-weekday] .rc-change'));
+  check('missing volume input is distinct from a measured neutral model flag',
+    tEl?.querySelector('.rc-live summary')?.textContent === 'Consolidation inputs incomplete');
   thin.dom.window.close();
 
   for (const [label, rc] of [['absent', undefined], ['failed build', { version: 1, asOf: '2026-11-30T13:53:06.023Z', assets: [], markets: [], weekday: null }]]) {
