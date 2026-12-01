@@ -932,6 +932,116 @@ console.log('\n== the low-cap watch lists likely volume surges, the coins to avo
   none.dom.window.close();
 }
 
+// ============ range context: a description of the week, never a call ========
+// Values are the 2026-11-30 CoinMarketCap readout (Codex's cross-exchange
+// report) with planted failure cases: an unavailable row carrying stray numbers,
+// a stale row, a stale and an unavailable provider, a hostile source string.
+console.log('\n== the range-context panel describes the week without calling a direction ==');
+{
+  const live = (o) => ({ asOf: '2026-11-30T13:51:28.873Z', historySource: 'coingecko-daily', nearCutoffs: [], vote: null, ...o });
+  const asset = (symbol, state, closeVolPercentile, rangeRatio, volumeRatio, liveInput, extra = {}) => ({
+    symbol, state, asOf: '2026-11-29', closeVolPercentile, rangeRatio, volumeRatio, status: 'available', live: liveInput, ...extra });
+  const rangeContext = {
+    version: 1, asOf: '2026-11-30T13:53:06.023Z',
+    assets: [
+      asset('BTC', 'Choppy', 17.7, 1.54, 0.97, live({ change7d: -2.91, obvSlope: 0.12 })),
+      asset('ETH', 'Choppy', 6.7, 1.28, 0.89, live({ change7d: -3.74, obvSlope: -0.55, nearCutoffs: ['OBV slope'], vote: -1 })),
+      asset('SOL', 'Choppy', 24.4, 1.375, 0.89, live({ change7d: -1.48, obvSlope: 1.2, vote: 1 })),
+      asset('XRP', 'Choppy', 7.3, 1.45, 0.85, live({ change7d: 0.12, obvSlope: 0.04 })),
+      asset('XLM', 'Wide', 32.6, 1.25, 0.78, live({ change7d: -4.2, obvSlope: -0.05 }), { status: 'stale', asOf: '2026-11-28' }),
+      asset('HYPE', 'Wide', 36.2, 1.43, 0.84, live({ change7d: 1.75, obvSlope: 0.9, vote: 1, historySource: '<img src=x onerror=alert(1)>' })),
+      asset('HBAR', 'Wide', 99.4, 9.87, 6.54, null, { status: 'unavailable' }),
+      asset('ARB', 'Normal', 12.9, 1.146, 0.56, live({ change7d: -5.35, obvSlope: -3.1, nearCutoffs: ['7d change'] }))
+    ],
+    markets: [
+      { provider: 'CoinMarketCap', asOf: '2026-11-30T13:50:59.999Z', volume24h: 56.16e9, volumeChangePct: 31.37, marketCap: 2.0355e12, btcDominance: 58.53, derivativesVolume24h: 595.07e9, status: 'available' },
+      { provider: 'CoinGecko', asOf: '2026-11-30T13:54:19.000Z', volume24h: 57.31e9, volumeChangePct: 35.95, marketCap: 2.0625e12, btcDominance: 57.70, status: 'available' },
+      { provider: 'CoinPaprika', asOf: '2026-11-30T09:52:54.000Z', volume24h: 73.57e9, volumeChangePct: 19.08, marketCap: 2.1258e12, btcDominance: 56.03, status: 'stale' },
+      { provider: 'DefiLlama', asOf: '2026-11-29T23:59:59.999Z', dexVolume24h: 5.93e9, status: 'available' }
+    ],
+    weekday: { asOf: '2026-11-30T13:00:00.000Z', volume24h: 58.6e9, medianVolume: 59.8e9, samples: 4, ratio: 0.98 }
+  };
+  const view = await render({ ...payload(), rangeContext }, { settleMs: 1200 });
+  const el = view.doc.getElementById('panel-rangeContext');
+  // Null-safe lookups: a missing panel must fail these checks, not crash the run.
+  const q = (sel) => (el ? el.querySelector(sel) : null);
+  const qa = (sel) => (el ? [...el.querySelectorAll(sel)] : []);
+  const text = el?.textContent || '';
+  const rowText = (sym) => q(`[data-rc="${sym}"]`)?.textContent || '';
+  check('the range-context panel renders without disrupting the page', view.pageErrors.length === 0 && Boolean(el), JSON.stringify(view.pageErrors));
+  check('it sits in the timing view, first, not on a board',
+    Boolean(el?.closest('[data-dashboard-view="timing"]')) && el.closest('.zone')?.querySelector('details[data-panel]') === el);
+  check('every always-tracked coin gets a row',
+    Boolean(el) && ['BTC', 'ETH', 'SOL', 'XRP', 'XLM', 'HYPE', 'HBAR', 'ARB'].every((sym) => q(`[data-rc="${sym}"]`)));
+  const summary = q('summary')?.textContent || '';
+  check('the collapsed summary carries the headline counts and the readout date',
+    /4 CHOPPY/.test(summary) && /2 WIDE/.test(summary) && /1 NORMAL/.test(summary) && /1 STALE/.test(summary)
+    && /1 UNAVAILABLE/.test(summary) && summary.includes('READOUT 2026-11-29'), summary);
+  check('each row carries its state', q('[data-rc="ETH"]')?.getAttribute('data-rc-state') === 'Choppy'
+    && q('[data-rc="ARB"]')?.getAttribute('data-rc-state') === 'Normal');
+  check('percentiles read as English ordinals, rounded', rowText('ETH').includes('7th percentile') && rowText('SOL').includes('24th percentile'));
+  check('range and volume ratios are shown against typical', rowText('SOL').includes('1.38× typical') && rowText('ARB').includes('0.56×'));
+  const hbar = rowText('HBAR');
+  check('an unavailable row says so and shows none of its stray numbers',
+    hbar.includes('Unavailable') && hbar.includes('no label inferred') && !/99th|9\.87|6\.54|Wide/.test(hbar), hbar);
+  check('an unavailable row without live inputs says that too', hbar.includes('Live model inputs unavailable'));
+  check('a stale row keeps its label, is marked stale and shows its own readout date',
+    /Wide/.test(rowText('XLM')) && /stale/.test(rowText('XLM')) && rowText('XLM').includes('2026-11-28'));
+  const eth = rowText('ETH');
+  check('the readout date and the live build time are both shown, separately',
+    eth.includes('2026-11-29') && eth.includes('built 2026-11-30 13:51 UTC') && eth.includes('coingecko-daily'), eth);
+  check('the volume tilt is described by close direction, never as rising volume',
+    eth.includes('volume tilted to down-close days') && rowText('SOL').includes('volume tilted to up-close days')
+    && text.includes('It does not mean overall trading rose') && !/volume (is )?(rising|growing|increasing)/i.test(text));
+  check('near-cutoff markers name the input that is close',
+    eth.includes('Near cut-off: volume tilt') && rowText('ARB').includes('Near cut-off: 7-day change')
+    && Boolean(el) && !q('[data-rc="SOL"] [data-rc-near]'));
+  check('raw live values sit beside their limits',
+    rowText('ARB').includes('-5.35%') && rowText('ARB').includes('under 5% in either direction') && eth.includes('-0.55') && eth.includes('beyond ±0.5'));
+  check('no flag is stated as no flag', rowText('ARB').includes('No consolidation flag') && rowText('BTC').includes('No consolidation flag'));
+  check('the panel says it is a description, not a forecast, with no forecast weight',
+    text.includes('not a forecast') && text.includes('carry no weight in any forecast'));
+  check('no direction arrow or trade verb is rendered inside the panel',
+    Boolean(el) && qa('.dir-arrow, .dir-up, .dir-down').length === 0 && !/\bBUY\b|\bSELL\b|\bLONG\b|\bSHORT\b|bullish|bearish|breakout/i.test(text));
+  check('a hostile source string is rendered as text, not markup',
+    Boolean(el) && qa('img').length === 0 && rowText('HYPE').includes('<img src=x onerror=alert(1)>'));
+  const providers = qa('[data-rc-market]').map((r) => r.getAttribute('data-rc-market'));
+  check('each provider gets its own row', ['CoinMarketCap', 'CoinGecko', 'CoinPaprika', 'DefiLlama'].every((p) => providers.includes(p)), providers.join(','));
+  check('provider totals are never added together',
+    text.includes('never added together') && !/\$18[67]\.\dB/.test(text) && !/\$19[0-3]\.\dB/.test(text));
+  const cmc = q('[data-rc-market="CoinMarketCap"]')?.textContent || '';
+  const llama = q('[data-rc-market="DefiLlama"]')?.textContent || '';
+  check('derivatives and DEX volume are kept in their own coverage cells',
+    cmc.includes('$56.2B') && cmc.includes('Derivatives turnover $595.1B') && llama.includes('DEX spot volume $5.9B, completed UTC day') && llama.includes('2026-11-29'));
+  check('a stale provider is marked stale', /stale/.test(q('[data-rc-market="CoinPaprika"]')?.textContent || ''));
+  const wk = q('[data-rc-weekday]')?.textContent || '';
+  check('the weekday comparison names the hour, the weekday and its sample size',
+    wk.includes('2026-11-30 13:00 UTC (Monday)') && wk.includes('0.98×') && wk.includes('previous 4 Mondays') && wk.includes('$59.8B'), wk);
+  check('phones get labelled cells', qa('td[data-label]').length >= 8 * 6);
+  view.dom.window.close();
+
+  const thin = await render({ ...payload(), rangeContext: { ...rangeContext,
+    weekday: { asOf: '2026-11-30T13:00:00.000Z', volume24h: 58.6e9, medianVolume: 61.0e9, samples: 3, ratio: 0.96 },
+    markets: [{ provider: 'CoinPaprika', asOf: null, status: 'unavailable', volume24h: 73.57e9 }] } }, { settleMs: 1200 });
+  const tEl = thin.doc.getElementById('panel-rangeContext');
+  const tWk = tEl?.querySelector('[data-rc-weekday]')?.textContent || '';
+  const tPap = tEl?.querySelector('[data-rc-market="CoinPaprika"]')?.textContent || '';
+  check('a weekday comparison short of four readings is unavailable, with its count, even if a ratio arrives',
+    tWk.includes('needs 4 earlier readings at this hour and found 3') && !tWk.includes('×'), tWk);
+  check('an unavailable provider says so and shows no stray total', tPap.includes('Unavailable this build') && !tPap.includes('$73.6B'), tPap);
+  thin.dom.window.close();
+
+  for (const [label, rc] of [['absent', undefined], ['failed build', { version: 1, asOf: '2026-11-30T13:53:06.023Z', assets: [], markets: [], weekday: null }]]) {
+    const v = await render({ ...payload(), rangeContext: rc }, { settleMs: 1200 });
+    const e = v.doc.getElementById('panel-rangeContext');
+    const s = e?.querySelector('summary')?.textContent || '';
+    check(`a range context that is ${label} renders as unavailable, inferring nothing`,
+      v.pageErrors.length === 0 && Boolean(e?.querySelector('[data-rc-empty]')) && /UNAVAILABLE/.test(s)
+      && Boolean(e?.querySelector('[data-rc-markets-empty]')) && !/CHOPPY|TIGHT|WIDE|NORMAL/.test(s), JSON.stringify(v.pageErrors));
+    v.dom.window.close();
+  }
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);
 console.log('DASHBOARD OK');

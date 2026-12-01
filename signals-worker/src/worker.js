@@ -7963,6 +7963,8 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
   .mt-evidence{margin-top:12px}
   .mt-table td.mt-wide{white-space:normal;min-width:150px}
   .mt-table tbody tr:last-child th{border-bottom:none}
+  #panel-rangeContext .panel-body>.mt-table-wrap,#panel-rangeContext .panel-body>.insight-caption,#panel-rangeContext .panel-body>.tr-empty{padding:0 18px}
+  @media(max-width:760px){#panel-rangeContext .mt-table td,#panel-rangeContext .mt-table td::before{white-space:normal}}
   @media(max-width:1000px){.mt-grid{grid-template-columns:1fr}}
   @media(max-width:760px){
     .mt-table tbody{padding:0;gap:8px}
@@ -8749,6 +8751,97 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
     el.innerHTML=ctxPanel('<b>'+fresh+'</b> / '+tracked+' FRESH &middot; NO LIVE VOTE',
       '<div class="tr-empty">MVRV is the distinct on-chain valuation candidate; Mayer is its transparent moving-average control. Altcoin breadth and dominance are rotation context only. These values have <b>no live vote</b> unless a family-corrected, non-overlapping, after-cost test later confirms them on data recorded after discovery.</div><div class="tr-list">'+rows+'</div>');
     wirePanels(el);
+  }
+
+  // Range context (scripts/range-context.mjs, docs/RANGE_CONTEXT.md): how the
+  // always-tracked coins traded over the last seven completed UTC days, from
+  // CoinMarketCap cross-exchange candles. Descriptive only -- no direction, no
+  // call, no forecast input. The live column repeats the hourly model's own
+  // consolidation inputs with their source and build time, so a reader can see
+  // how close each flag sits to its cut-offs. Every value may be null and then
+  // renders as a dash; an absent or failed section renders as unavailable
+  // instead of disappearing, and an unavailable row shows none of its numbers.
+  function renderRangeContextPanel(rc){
+    var RC_STATES={Choppy:'Quiet closes, wide daily swings',Tight:'Quiet closes, narrow daily swings',Wide:'Wide daily swings',Normal:'Other combinations of closing moves and daily swings'};
+    var RC_ORDER=['Choppy','Tight','Wide','Normal'];
+    var RC_CUT={'7d change':'7-day change','OBV slope':'volume tilt'};
+    var RC_DAYS=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+    function ok(v){return typeof v==='number'&&isFinite(v);}
+    function ord(x){var r=Math.round(x),v=r%100;return r+(v>=11&&v<=13?'th':({1:'st',2:'nd',3:'rd'})[r%10]||'th');}
+    function times(v){return ok(v)?v.toFixed(2)+'×':'—';}
+    function day(s){return typeof s==='string'&&/^[0-9]{4}-[0-9]{2}-[0-9]{2}/.test(s)?s.slice(0,10):'—';}
+    function when(s){var t=Date.parse(s);return isFinite(t)?new Date(t).toISOString().slice(0,10)+' '+utcStamp(new Date(t)):'—';}
+    var assets=rc&&Array.isArray(rc.assets)?rc.assets.filter(function(a){return a&&typeof a.symbol==='string';}):[];
+    var markets=rc&&Array.isArray(rc.markets)?rc.markets.filter(function(m){return m&&typeof m.provider==='string';}):[];
+    var counts={},stale=0,missing=0,readout=null;
+    var rows=assets.map(function(a){
+      var status=a.status==='available'||a.status==='stale'?a.status:'unavailable';
+      var labelled=status!=='unavailable'&&Object.prototype.hasOwnProperty.call(RC_STATES,a.state);
+      if(!labelled){missing++;}
+      else{counts[a.state]=(counts[a.state]||0)+1;if(status==='stale')stale++;if(day(a.asOf)!=='—'&&(!readout||day(a.asOf)>readout))readout=day(a.asOf);}
+      var state=labelled?'<b>'+esc(a.state)+'</b><small>'+RC_STATES[a.state]+(status==='stale'?' · <span class="amber-t">stale</span>':'')+'</small>'
+        :'<span class="amber-t">Unavailable</span><small>no label inferred</small>';
+      var lv=a.live,live;
+      if(!lv||typeof lv!=='object'){live='<span class="flat">Live model inputs unavailable</span>';}
+      else{
+        var near=(Array.isArray(lv.nearCutoffs)?lv.nearCutoffs:[]).map(function(k){return RC_CUT[k]||String(k);});
+        live=(lv.vote===1?'Consolidation flag: volume tilted to up-close days':lv.vote===-1?'Consolidation flag: volume tilted to down-close days':'No consolidation flag')
+          +'<small>7-day change '+(ok(lv.change7d)?fmtPct(lv.change7d,2):'—')+' (flag needs under 5% in either direction) · volume tilt '
+          +(ok(lv.obvSlope)?(lv.obvSlope>0?'+':'')+lv.obvSlope.toFixed(2):'—')+' (flag needs beyond ±0.5)</small>'
+          +(near.length?'<small class="amber-t" data-rc-near>Near cut-off: '+esc(near.join(', '))+'</small>':'')
+          +'<small>'+esc(lv.historySource||'source not stated')+' · built '+esc(when(lv.asOf))+'</small>';
+      }
+      return '<tr data-rc="'+esc(a.symbol)+'" data-rc-state="'+(labelled?esc(a.state):'unavailable')+'" data-rc-status="'+status+'">'
+        +'<th scope="row">'+esc(a.symbol)+'</th>'
+        +'<td data-label="Range state"><span>'+state+'</span></td>'
+        +'<td data-label="Closing moves"><span>'+(labelled&&ok(a.closeVolPercentile)?ord(a.closeVolPercentile)+' percentile':'—')+'</span></td>'
+        +'<td data-label="Daily high-to-low"><span>'+(labelled&&ok(a.rangeRatio)?times(a.rangeRatio)+' typical':'—')+'</span></td>'
+        +'<td data-label="Weekday volume"><span>'+(labelled?times(a.volumeRatio):'—')+'</span></td>'
+        +'<td data-label="Readout"><span>'+(labelled?esc(day(a.asOf)):'—')+'</span></td>'
+        +'<td class="mt-wide" data-label="Live model build"><span>'+live+'</span></td>'
+        +'</tr>';
+    }).join('');
+    var meta=RC_ORDER.filter(function(k){return counts[k];}).map(function(k){return '<b>'+counts[k]+'</b> '+k.toUpperCase();});
+    if(stale) meta.push('<span class="amber-t">'+stale+' STALE</span>');
+    if(missing) meta.push('<span class="amber-t">'+missing+' UNAVAILABLE</span>');
+    if(!assets.length) meta.push('<span class="amber-t">UNAVAILABLE</span>');
+    if(readout) meta.push('READOUT '+esc(readout));
+    var mRows=markets.map(function(m){
+      var status=m.status==='available'||m.status==='stale'?m.status:'unavailable';
+      if(status==='unavailable') return '<tr data-rc-market="'+esc(m.provider)+'" data-rc-status="unavailable"><th scope="row">'+esc(m.provider)+'</th><td class="mt-wide" data-label="Status" colspan="6"><span class="amber-t">Unavailable this build</span></td></tr>';
+      var other=[];
+      if(ok(m.derivativesVolume24h)) other.push('Derivatives turnover '+fmtBig(m.derivativesVolume24h));
+      if(ok(m.dexVolume24h)) other.push('DEX spot volume '+fmtBig(m.dexVolume24h)+', completed UTC day');
+      return '<tr data-rc-market="'+esc(m.provider)+'" data-rc-status="'+status+'"><th scope="row">'+esc(m.provider)+'</th>'
+        +'<td data-label="24h spot volume"><span>'+(ok(m.volume24h)?fmtBig(m.volume24h):'—')+'</span></td>'
+        +'<td data-label="vs previous 24h"><span>'+(ok(m.volumeChangePct)?fmtPct(m.volumeChangePct,1):'—')+'</span></td>'
+        +'<td data-label="Market cap"><span>'+(ok(m.marketCap)?fmtBig(m.marketCap):'—')+'</span></td>'
+        +'<td data-label="BTC share"><span>'+(ok(m.btcDominance)?m.btcDominance.toFixed(1)+'%':'—')+'</span></td>'
+        +'<td class="mt-wide" data-label="Separate coverage"><span>'+(other.length?esc(other.join(' · ')):'—')+'</span></td>'
+        +'<td data-label="As of"><span>'+esc(m.provider==='DefiLlama'?day(m.asOf):when(m.asOf))+(status==='stale'?'<small class="amber-t">stale</small>':'')+'</span></td></tr>';
+    }).join('');
+    var w=rc&&rc.weekday,wt=w?Date.parse(w.asOf):NaN,weekday;
+    if(w&&ok(w.volume24h)&&ok(w.medianVolume)&&ok(w.ratio)&&w.samples===4&&isFinite(wt)){
+      var dn=RC_DAYS[new Date(wt).getUTCDay()];
+      weekday='<p class="insight-caption" data-rc-weekday>CoinMarketCap rolling 24h volume at '+esc(when(w.asOf))+' ('+dn+'): <b>'+fmtBig(w.volume24h)+'</b>, '+w.ratio.toFixed(2)+'× the median of the same hour on the previous '+w.samples+' '+dn+'s ('+fmtBig(w.medianVolume)+'). Rolling 24-hour volume runs lighter over weekends, so this compares like with like.</p>';
+    } else {
+      weekday='<p class="insight-caption" data-rc-weekday>Same-weekday volume comparison unavailable'+(w&&ok(w.samples)?': it needs 4 earlier readings at this hour and found '+w.samples:'')+'. No ratio is inferred.</p>';
+    }
+    return panelStart({id:'rangeContext',tone:'timing',open:false,
+        eyebrow:'RANGE CONTEXT &middot; <b>DESCRIPTION, NOT A FORECAST</b>',
+        title:'How the tracked coins have traded over the last seven days',meta:meta.join(' &middot; ')})
+      +'<div class="dr-note"><b>A description of the past seven days, not a forecast.</b> Each label compares the last seven completed UTC days with the same coin&#39;s previous year of CoinMarketCap cross-exchange daily candles. '
+      +'<b>Choppy</b>: day-to-day closing moves among the quietest quarter of that year while daily high-to-low swings run at least 1.2× the typical day. <b>Tight</b>: quiet closes with swings at most 0.8× typical. <b>Wide</b>: swings at least 1.2× typical without quiet closes. <b>Normal</b>: everything else. '
+      +'Volume compares each of the seven days with the same weekday over the previous eight weeks. In FCS research, quiet or narrow stretches have not shown which way prices move next, and these labels carry no weight in any forecast.</div>'
+      +(assets.length?'<div class="mt-table-wrap"><table class="mt-table rc-table"><thead><tr><th scope="col">Asset</th><th scope="col">Range state</th><th scope="col">Closing moves, 7-day percentile (quiet at or below 25th)</th><th scope="col">Daily high-to-low vs typical (narrow at most 0.80×, wide at least 1.20×)</th><th scope="col">Volume vs same weekdays</th><th scope="col">Readout through</th><th scope="col">Live model build</th></tr></thead><tbody>'+rows+'</tbody></table></div>'
+        :'<div class="tr-empty" data-rc-empty>Range context is unavailable in this build'+(rc&&rc.asOf?' ('+esc(when(rc.asOf))+')':'')+'. No label is inferred.</div>')
+      +'<div class="dr-note">The live column repeats the hourly model&#39;s own consolidation inputs, with its data source and build time, which can differ from the readout date. <b>Volume tilt</b> is the on-balance volume slope: whether more volume traded on days that closed up or on days that closed down. It does not mean overall trading rose. '
+      +'The consolidation flag needs the model&#39;s own quiet-price test, a 7-day change under 5% in either direction and a tilt beyond ±0.5. <b>Near cut-off</b> marks a 7-day change within 0.5 points of 5% or a tilt within 0.10 of 0.5, where one hourly build can flip the flag.</div>'
+      +'<p class="insight-caption"><b>Whole market, by provider.</b> Each provider measures an overlapping set of exchanges, so the totals sit side by side and are never added together. Derivatives turnover (CoinMarketCap) and DEX spot volume (DefiLlama) cover different markets from the spot totals.</p>'
+      +(markets.length?'<div class="mt-table-wrap"><table class="mt-table rc-markets"><thead><tr><th scope="col">Provider</th><th scope="col">24h spot volume</th><th scope="col">vs previous 24h</th><th scope="col">Market cap</th><th scope="col">BTC share</th><th scope="col">Separate coverage</th><th scope="col">As of</th></tr></thead><tbody>'+mRows+'</tbody></table></div>'
+        :'<div class="tr-empty" data-rc-markets-empty>Provider totals are unavailable in this build. No total is inferred.</div>')
+      +weekday
+      +PANEL_END;
   }
 
   function renderQuantResearch(d){
@@ -9557,6 +9650,9 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
     // the foot of the page and start collapsed behind summaries that state
     // their own headline.
     var timing='';
+
+    // Range context leads the timing view: always rendered, unavailable or not.
+    timing+=renderRangeContextPanel(d.rangeContext);
 
     // Trend, seasonality, cycles, variations and irregular moves for the
     // market and every always-tracked asset (scripts/time-series-research.mjs).

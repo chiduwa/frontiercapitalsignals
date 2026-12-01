@@ -80,3 +80,26 @@ test('archive supports an exact replay, reuses complete daily inputs and retries
   assert.equal(digest(JSON.stringify(storeData.get(stored.dailyKey))),stored.dailyHash);
   assert.deepEqual(stored.liveInputs,liveInputs);
 });
+
+test('lake import is repeatable, checks the two hashes, and rejects a changed dependency', async t => {
+  const {mkdtemp, readFile, writeFile, rm} = await import('node:fs/promises');
+  const {tmpdir} = await import('node:os');
+  const {join} = await import('node:path');
+  const {gzipSync} = await import('node:zlib');
+  const {importArchive} = await import('./scripts/import-range-archive.mjs');
+  const root = await mkdtemp(join(tmpdir(),'fcs-range-lake-'));
+  t.after(() => rm(root,{recursive:true,force:true}));
+  const artifact = join(root,'bundle.gz');
+  const daily = {through:'2026-11-29', observations:{}};
+  const dailyHash = digest(JSON.stringify(daily));
+  const run = {version:1,asOf:iso(now),dailyHash,dailyKey:'range/v1/daily/'+daily.through+'/'+dailyHash};
+  const runHash = digest(JSON.stringify(run));
+  const bundle = {version:1,daily,run,dailyHash,runHash};
+  await writeFile(artifact,gzipSync(JSON.stringify(bundle)));
+  const [a,b] = await Promise.all([importArchive(artifact,root),importArchive(artifact,root)]);
+  assert.equal(a,b);
+  assert.deepEqual(JSON.parse(gunzipSync(await readFile(a))),run);
+  bundle.daily.through='2026-11-28';
+  await writeFile(artifact,gzipSync(JSON.stringify(bundle)));
+  await assert.rejects(importArchive(artifact,root),/manifest/);
+});
