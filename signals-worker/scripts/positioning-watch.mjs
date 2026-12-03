@@ -12,11 +12,16 @@
 // hour since 2021-12 (E023 panel; quantiles in the config). BTC, ETH and SOL push once when they enter
 // their top or bottom 1%, and re-arm after leaving the 2% band. Fact line only: whether a crowded
 // reading predicts direction is owner decision L26, not decided, so the text makes no such claim.
+// Moving-average crosses (Kwame, 2026-12-03: "check the death and golden crosses and give a brief explanation when it
+// comes up"): once per UTC daily close, the 50/200-day cross state of the tracked coins and the total market
+// (scripts/ma-cross.mjs). A new cross is pushed once, with the averages, whether it flips back if the price holds,
+// the coin's earlier crosses and the tested record (no edge since 2019). Fact wording; no direction.
 // No D1 reads or writes, no orders. Pushes: tracked coins only (POSITIONING_PUSH=tracked, default),
 // all coins (all) or none (off, shadow only). Every run appends to monthly NDJSON files.
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync, renameSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { maCrossCheck, formatCrosses } from './ma-cross.mjs';
 
 const HOUR = 3_600_000;
 const FAPI = 'https://fapi.binance.com';
@@ -302,7 +307,7 @@ async function pool(items, n, fn) {
   return out;
 }
 
-export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pushMode = 'tracked', cfg = JSON.parse(readFileSync(CONFIG_PATH, 'utf8')), log = console.log }) {
+export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pushMode = 'tracked', cfg = JSON.parse(readFileSync(CONFIG_PATH, 'utf8')), log = console.log, maCross = true }) {
   mkdirSync(dataDir, { recursive: true });
   const started = Date.now();
   const premAll = await fetchJson(`${FAPI}/fapi/v1/premiumIndex`);
@@ -333,6 +338,16 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
   });
   const mem = loadMem(dataDir);
   const { events, unwinds, accounts, mem: next, breadth } = detect(states, mem, cfg);
+  // 50/200-day crosses for the tracked coins and the total market, once per new UTC daily close (Kwame, 2026-12-03).
+  let crosses = [];
+  next.ma = mem.ma || {};
+  if (maCross) {
+    try {
+      const r = await maCrossCheck({ fetchJson, prev: next.ma, now, syms: TRACKED });
+      next.ma = r.ma; crosses = r.events;
+      if (r.errors.length) log(`ma-cross: ${r.errors.slice(0, 4).join('; ')}`);
+    } catch (e) { log(`ma-cross failed: ${e?.message || e}`); }
+  }
   const pushable = (sym) => pushMode === 'all' || (pushMode === 'tracked' && TRACKED.includes(sym));
   const toPush = [
     ...events.filter((e) => e.window === 24 && pushable(e.sym)).map((e) => ({ e, n: formatBuild(e, cfg) })),
@@ -353,6 +368,12 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
     if (await send(n)) pushed.push(...toPush.map((x) => x.e));
     else failed.push({ title: n.title, message: `${n.message}\n(Delayed: first attempt ${iso(now).slice(11, 16)} UTC failed.)`, created: now });
   }
+  // a cross is its own push (fact wording, with the tested record); retried like the others if delivery fails
+  if (crosses.length && post && pushMode !== 'off') {
+    const n = formatCrosses(crosses, next.ma);
+    if (await send(n)) pushed.push(...crosses);
+    else failed.push({ title: n.title, message: `${n.message}\n(Delayed: first attempt ${iso(now).slice(11, 16)} UTC failed.)`, created: now });
+  }
   // daily digest: first run of each UTC day, only when something is building
   let digest = null;
   const today = iso(now).slice(0, 10);
@@ -368,7 +389,7 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
   }
   const runAt = iso(now);
   const pushedSet = new Set(pushed);
-  for (const x of [...events, ...unwinds, ...accounts]) {
+  for (const x of [...events, ...unwinds, ...accounts, ...crosses]) {
     appendFileSync(monthFile(dataDir, 'events', now), JSON.stringify({ run_at: runAt, protocol: PROTOCOL.id, ...x, t_iso: iso(x.t), tracked: TRACKED.includes(x.sym), pushed: pushedSet.has(x) }) + '\n');
   }
   next.pending = failed.slice(-PENDING_MAX);
@@ -377,8 +398,8 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
   appendFileSync(monthFile(dataDir, 'states', now), JSON.stringify({ run_at: runAt, protocol: PROTOCOL.id, config_window_end: cfg.quantile_window_end, coins: compact, breadth: { 24: { SHORT: breadth[24].SHORT, LONG: breadth[24].LONG }, 72: { SHORT: breadth[72].SHORT, LONG: breadth[72].LONG } }, digest: digest ? digest.title : null }) + '\n');
   saveMem(dataDir, next);
   const errs = states.filter((s) => s.error);
-  log(`positioning-watch ${runAt}: ${states.length - errs.length}/${states.length} coins, builds ${events.length}, unwinds ${unwinds.length}, account extremes ${accounts.length}, pushed ${pushed.length}${digest ? ', digest' : ''}${next.pending.length ? `, pending ${next.pending.length}` : ''}${states.some((s) => s.missing) ? `, context missing: ${states.filter((s) => s.missing).map((s) => short(s.sym)).join(' ')}` : ''}${errs.length ? `, errors: ${errs.slice(0, 5).map((s) => `${s.sym} ${s.error}`).join('; ')}` : ''}`);
-  return { states, events, unwinds, accounts, pushed, digest, breadth };
+  log(`positioning-watch ${runAt}: ${states.length - errs.length}/${states.length} coins, builds ${events.length}, unwinds ${unwinds.length}, account extremes ${accounts.length}${crosses.length ? `, MA crosses ${crosses.map((c) => `${short(c.sym)} ${c.type}`).join(' ')}` : ''}, pushed ${pushed.length}${digest ? ', digest' : ''}${next.pending.length ? `, pending ${next.pending.length}` : ''}${states.some((s) => s.missing) ? `, context missing: ${states.filter((s) => s.missing).map((s) => short(s.sym)).join(' ')}` : ''}${errs.length ? `, errors: ${errs.slice(0, 5).map((s) => `${s.sym} ${s.error}`).join('; ')}` : ''}`);
+  return { states, events, unwinds, accounts, crosses, pushed, digest, breadth };
 }
 
 async function fetchJsonLive(url, tries = 3) {

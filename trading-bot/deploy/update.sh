@@ -86,7 +86,8 @@ if ! sudo -u "$RUN_USER" node --check "$STAGE_DIR/trading-bot/src/index.mjs" >"$
       "$STAGE_DIR/signals-worker/test-liquidation-collector.mjs" \
       "$STAGE_DIR/signals-worker/test-positioning-watch.mjs" \
       "$STAGE_DIR/signals-worker/test-market-logger.mjs" \
-      "$STAGE_DIR/signals-worker/test-flash-shadow.mjs" >>"$TEST_LOG" 2>&1; then
+      "$STAGE_DIR/signals-worker/test-flash-shadow.mjs" \
+      "$STAGE_DIR/signals-worker/test-ma-cross.mjs" >>"$TEST_LOG" 2>&1; then
   log "GUARDRAIL TESTS FAILED on staged ${TARGET:0:7} — live checkout was not changed"
   sed -n '1,40p' "$TEST_LOG" | while IFS= read -r line; do log "  $line"; done
   exit 1

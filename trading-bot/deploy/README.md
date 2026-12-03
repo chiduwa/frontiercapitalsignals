@@ -242,6 +242,18 @@ sudo systemctl enable --now fcs-positioning-watch.timer
 sudo systemctl start fcs-positioning-watch.service && journalctl -u fcs-positioning-watch -n 5 --no-pager
 ```
 
+**Moving-average crosses (added 2026-12-03, asked by Kwame).** Once per UTC daily close the same job checks the 50/200-day
+cross of the eight tracked coins (Binance futures daily candles) and the total market (CoinMarketCap, dated as on the
+Overview card; fetched at most every 6 hours until the new day lands). A new golden or death cross is pushed once,
+separately from the positioning notes:
+- the close and both averages;
+- whether they cross back if the price holds;
+- the coin's earlier crosses of the same kind, with what followed 90 days later (marked too few to rely on);
+- the tested record: no difference since 2019 on BTC and the total market.
+
+The current state of all nine sits in `state.json` under `ma`. Ledger rows have `kind: "ma_cross"`.
+`scripts/ma-cross.mjs`, tests in `test-ma-cross.mjs`.
+
 ## Market log (added 2026-12-03)
 
 `fcs-market-log.timer` (hourly, :24 UTC) runs `signals-worker/scripts/market-logger.mjs`. It records public data that
