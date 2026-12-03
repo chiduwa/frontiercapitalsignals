@@ -267,6 +267,36 @@ sudo systemctl enable --now fcs-market-log.timer
 sudo systemctl start fcs-market-log.service && journalctl -u fcs-market-log -n 3 --no-pager
 ```
 
+## Flash-risk shadow (added 2026-12-03)
+
+`fcs-flash-shadow.timer` (hourly, :02 UTC) runs `signals-worker/scripts/flash-shadow.mjs`. Owner decisions L27 (a) and
+L30 (a) in the forecasting lab: one shadow record, no pushes. For each tracked coin, every hour, it logs:
+
+- the E027 1-hour model (Codex's frozen contract): the chance that a 5% flash move opens in the next hour, with its
+  frozen alarm level;
+- the E030 models: a flash move within 24 hours and within 7 days, a top-2% 24-hour move, and a top-2% alt week, each
+  with its volatility-only reference and its retrained challenger. Each score is ranked against the coin's own last 90
+  days and against the frozen training quantiles.
+
+Forecasts settle when their outcome matures (E027's episode detector, ported and checked against the lab's 76 November
+episodes). On the first run of each month the champions are retrained on the lab matrix plus every settled host hour.
+A challenger replaces a champion only after the model tournament's forward e-process clears it (alpha 0.05 spent
+6/(pi^2 j^2); at least 60 daily blocks for 24-hour targets, 20 for 7-day; retire at reverse e >= 20). The E027 model has
+no challengers. Size only: nothing here forecasts direction.
+
+Files in `/var/lib/fcs-flash-shadow`: `forecasts-YYYY-MM.ndjson` (one line per coin-hour, including `missed` hours),
+`settlements-YYYY-MM.ndjson`, `rows-YYYY-MM.ndjson` (feature history for the ranks), `registry.json` (champions,
+challengers, e-values), `runs.ndjson`, `models/` (host-retrained challengers), `bars/` (35 days of 1-minute bars),
+`oi/`, `dvol/`. The store is seeded once from the lab export (`experiments/E030-leadup-anatomy/data/shadow/`:
+`seed/bars`, `seed/rows.ndjson` as `seed-rows.ndjson`, `train_matrix.csv.gz`). After an outage of more than about 7 days,
+reseed. `node scripts/flash-shadow.mjs --verify verify.json` recomputes the lab's verify rows from the store and prints
+the largest differences.
+
+```sh
+sudo systemctl enable --now fcs-flash-shadow.timer
+sudo systemctl start fcs-flash-shadow.service && journalctl -u fcs-flash-shadow -n 3 --no-pager
+```
+
 ### Recorder data quality update (2026-10-14)
 
 New liquidation rows have `schemaVersion: 2`, retain the complete exchange

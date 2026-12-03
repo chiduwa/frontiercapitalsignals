@@ -1,0 +1,15 @@
+[Unit]
+Description=Flash-risk shadow every hour at :02 UTC
+Documentation=https://github.com/chiduwa/frontiercapitalsignals/blob/main/signals-worker/scripts/flash-shadow.mjs
+
+[Timer]
+# Two minutes after the hour so the hour's last 1-minute bar has closed. About 40
+# small public requests a run (more after a missed run); the monthly retrain on the
+# first run of a month takes about 20 seconds and 600 MB.
+OnCalendar=*:02 UTC
+AccuracySec=30s
+Persistent=false
+Unit=fcs-flash-shadow.service
+
+[Install]
+WantedBy=timers.target

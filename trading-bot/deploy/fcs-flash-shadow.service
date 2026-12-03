@@ -1,0 +1,41 @@
+[Unit]
+Description=FrontierCapitalSignals: hourly flash-risk shadow (E027 1-hour model and E030 24-hour/7-day models, self-retraining challengers)
+Documentation=https://github.com/chiduwa/frontiercapitalsignals/blob/main/signals-worker/scripts/flash-shadow.mjs
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Owner decisions L27 (a) and L30 (a) (fcs-forecasting-lab, approved 2026-12-03),
+# evidence E027 and E030. Reads public Binance USD-M klines and open interest and
+# Deribit DVOL; logs a size-only forecast for each tracked coin every hour, settles
+# it when the outcome matures, and retrains challengers monthly. A challenger
+# replaces a champion only by the tournament's forward e-process. State in
+# /var/lib/fcs-flash-shadow (seeded from the lab export). No secrets, no pushes,
+# no orders, no D1. Not under any trading lock: read-only.
+Type=oneshot
+User=fcsbot
+Group=fcsbot
+WorkingDirectory=/opt/fcs/signals-worker
+StateDirectory=fcs-flash-shadow
+Environment=FLASH_SHADOW_DIR=/var/lib/fcs-flash-shadow
+ExecStart=/usr/bin/node scripts/flash-shadow.mjs
+TimeoutStartSec=600
+MemoryMax=1G
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=fcs-flash-shadow
