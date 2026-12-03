@@ -1,0 +1,14 @@
+[Unit]
+Description=Positioning watch every hour at :14 UTC (after Binance publishes the hourly open-interest snapshot)
+Documentation=https://github.com/chiduwa/frontiercapitalsignals/blob/main/signals-worker/scripts/positioning-watch.mjs
+
+[Timer]
+# The 1h openInterestHist point lands 6-16 minutes after the hour. :14 reads the
+# hour just closed; offset from the :37 updater, :43 policy job and :04/:19 fuel shadow.
+OnCalendar=*:14 UTC
+AccuracySec=30s
+Persistent=false
+Unit=fcs-positioning-watch.service
+
+[Install]
+WantedBy=timers.target

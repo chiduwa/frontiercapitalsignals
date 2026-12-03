@@ -1,0 +1,39 @@
+[Unit]
+Description=FrontierCapitalSignals: hourly positioning watch (OI builds and unwinds per coin, ntfy for tracked coins)
+Documentation=https://github.com/chiduwa/frontiercapitalsignals/blob/main/signals-worker/scripts/positioning-watch.mjs
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Reads public Binance USD-M data for the coins in positioning-monitor-config.json,
+# appends states and events to /var/lib/fcs-positioning, and pushes descriptive
+# alerts for the eight tracked coins to NTFY_TOPIC (POSITIONING_PUSH=off for shadow
+# only). Owner decision L28 (fcs-forecasting-lab, 2026-12-03), evidence E028.
+# No orders, no D1 reads or writes. Not under any trading lock: read-only.
+Type=oneshot
+User=fcsbot
+Group=fcsbot
+WorkingDirectory=/opt/fcs/signals-worker
+EnvironmentFile=/etc/fcs-trading-bot.env
+StateDirectory=fcs-positioning
+Environment=POSITIONING_DATA_DIR=/var/lib/fcs-positioning
+ExecStart=/usr/bin/node scripts/positioning-watch.mjs
+TimeoutStartSec=300
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=fcs-positioning-watch

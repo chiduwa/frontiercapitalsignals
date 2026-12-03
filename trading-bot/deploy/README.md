@@ -217,6 +217,26 @@ journalctl -u fcs-liquidation-collector -n 20 --no-pager
 Disable with `sudo systemctl disable --now` on the same names; the updater will not
 re-enable them.
 
+## Positioning watch (added 2026-12-03, owner decision L28)
+
+`fcs-positioning-watch.timer` (hourly, :14 UTC) runs `signals-worker/scripts/positioning-watch.mjs`. For every coin in
+`signals-worker/scripts/positioning-monitor-config.json` (50 coins from the lab's E028 study plus HYPE), it ranks the 24h
+and 72h open-interest change (contracts) against that coin's last 180 days (quantiles frozen at 2026-11-14).
+
+- **Build:** top 5%, with the side named by the price move: shorts into a fall, longs into a rise.
+- **Unwind:** OI 3% off its post-build high while price runs half a daily SD against the crowd, within 72h.
+- **Pushes:** ntfy (`NTFY_TOPIC`) for the eight tracked coins' 24h builds and unwinds, plus one digest on the first run of
+  each UTC day when anything is building. `POSITIONING_PUSH=off` in the env file makes it shadow only; `all` pushes every coin.
+- **Never:** orders, D1, or direction calls. E028 found size information, not direction.
+- **Data:** states and events in `/var/lib/fcs-positioning/{states,events}-YYYY-MM.ndjson`, dedup and active builds in
+  `state.json`. The events file is the forward record for E028-D.
+- **Refresh:** refresh the quantiles monthly from the lab (`experiments/E028-positioning-buildups/code/export_monitor_config.py`).
+
+```sh
+sudo systemctl enable --now fcs-positioning-watch.timer
+sudo systemctl start fcs-positioning-watch.service && journalctl -u fcs-positioning-watch -n 5 --no-pager
+```
+
 ### Recorder data quality update (2026-10-14)
 
 New liquidation rows have `schemaVersion: 2`, retain the complete exchange
