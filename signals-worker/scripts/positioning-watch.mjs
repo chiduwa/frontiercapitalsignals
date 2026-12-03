@@ -8,6 +8,10 @@
 // What E028 found, and so what the messages may say: next-day moves after long builds were about 10%
 // bigger (VALIDATED, size only); no reliable squeeze after short builds; no follow-through after an
 // unwind. The messages describe positioning and history. They never call direction.
+// Account ratio (2026-12-03 follow-up): Binance's global long/short ACCOUNT ratio is ranked against every
+// hour since 2021-12 (E023 panel; quantiles in the config). BTC, ETH and SOL push once when they enter
+// their top or bottom 1%, and re-arm after leaving the 2% band. Fact line only: whether a crowded
+// reading predicts direction is owner decision L26, not decided, so the text makes no such claim.
 // No D1 reads or writes, no orders. Pushes: tracked coins only (POSITIONING_PUSH=tracked, default),
 // all coins (all) or none (off, shadow only). Every run appends to monthly NDJSON files.
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync, renameSync, existsSync } from 'node:fs';
@@ -22,6 +26,7 @@ export const PROTOCOL = Object.freeze({
   source: 'fcs-forecasting-lab E028 (registered definitions), decision L28',
   build_quantile: 0.95, windows: [24, 72], dedupe_hours: 24,
   unwind: { oi_drop: 0.03, against_sd: 0.5, within_hours: 72, after_window: 24 },
+  account_ratio: { coins: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'], extreme: 0.01, rearm: 0.02, dedupe_hours: 24, max_age_hours: 3 },
   sd: 'std of the last 168 hourly log returns x sqrt(24)',
   asof: 'latest hourly open-interest snapshot T with a closed 1h kline ending at T'
 });
@@ -39,17 +44,24 @@ const iso = (ms) => new Date(ms).toISOString();
 const short = (sym) => sym.replace(/USDT$/, '');
 
 // Interpolated rank of x among stored quantiles (levels), clipped to [0.5%, 99.5%].
-export function percentile(x, qs, levels) {
-  if (!finite(x) || !Array.isArray(qs) || qs.length !== levels.length) return null;
-  if (x <= qs[0]) return 0.005;
-  if (x >= qs[qs.length - 1]) return 0.995;
+export function percentile(x, qs, levels, lo = 0.005, hi = 0.995) {
+  if (!finite(x) || !Array.isArray(qs) || !Array.isArray(levels) || qs.length !== levels.length) return null;
+  if (x <= qs[0]) return lo;
+  if (x >= qs[qs.length - 1]) return hi;
   for (let i = 1; i < qs.length; i++) {
     if (x <= qs[i]) {
       const span = qs[i] - qs[i - 1];
       return span > 0 ? levels[i - 1] + (levels[i] - levels[i - 1]) * (x - qs[i - 1]) / span : levels[i];
     }
   }
-  return 0.995;
+  return hi;
+}
+
+// Rank of a raw account ratio (accounts long per short) within the coin's history; null when unusable.
+export function accountRank(ratio, c, cfg) {
+  if (!finite(ratio) || ratio <= 0 || !c?.ls_q || !cfg.ls_levels) return null;
+  const top = cfg.ls_levels.at(-1), bottom = cfg.ls_levels[0];
+  return percentile(Math.log(ratio), c.ls_q, cfg.ls_levels, bottom / 2, 1 - (1 - top) / 2);
 }
 
 export function sideOf(q, r, buildQ = PROTOCOL.build_quantile) {
@@ -58,7 +70,7 @@ export function sideOf(q, r, buildQ = PROTOCOL.build_quantile) {
 }
 
 // One coin's state at its latest complete hour. oiRows: openInterestHist (1h); klineRows: klines (1h).
-export function coinState({ sym, oiRows, klineRows, prem, ls, fundingHours = 8, cfg, now }) {
+export function coinState({ sym, oiRows, klineRows, prem, ls, topPos = null, fundingHours = 8, cfg, now }) {
   const c = cfg.coins[sym];
   if (!c) return { sym, error: 'no config' };
   const oi = new Map();
@@ -89,11 +101,13 @@ export function coinState({ sym, oiRows, klineRows, prem, ls, fundingHours = 8, 
   const q24 = percentile(b24, c.b24_q, cfg.quantiles), q72 = percentile(b72, c.b72_q, cfg.quantiles);
   const funding = num(prem?.lastFundingRate), mark = num(prem?.markPrice), index = num(prem?.indexPrice);
   const hourly = times.filter((t) => t > T - 80 * HOUR).map((t) => ({ t, oi: oi.get(t), price: px.get(t) }));
+  const fresh = (row) => { const t = num(row?.timestamp); return finite(t) && now - t <= PROTOCOL.account_ratio.max_age_hours * HOUR; };
+  const globLs = fresh(ls) ? num(ls?.longShortRatio) : null;
   return {
     sym, T, oi: oi.get(T), price: px.get(T), sd, b24, b72, r24, r72, q24, q72,
     side24: sideOf(q24, r24, cfg.build_quantile), side72: sideOf(q72, r72, cfg.build_quantile),
     funding, funding_hours: fundingHours, premium: mark && index ? mark / index - 1 : null,
-    glob_ls: num(ls?.longShortRatio), hourly
+    glob_ls: globLs, ls_q: accountRank(globLs, c, cfg), top_pos_ls: fresh(topPos) ? num(topPos?.longShortRatio) : null, hourly
   };
 }
 
@@ -109,7 +123,7 @@ export function breadthOf(states) {
 
 // New builds (24h dedupe per coin, side, window, on data time T) and unwinds of active 24h builds.
 export function detect(states, mem, cfg) {
-  const memo = { lastEvent: { ...(mem.lastEvent || {}) }, active: (mem.active || []).map((a) => ({ ...a })), digestDate: mem.digestDate || null };
+  const memo = { lastEvent: { ...(mem.lastEvent || {}) }, active: (mem.active || []).map((a) => ({ ...a })), digestDate: mem.digestDate || null, accounts: { ...(mem.accounts || {}) } };
   const breadth = breadthOf(states), events = [], unwinds = [];
   const bySym = new Map(states.filter((s) => !s.error).map((s) => [s.sym, s]));
   // unwinds first, over every hourly point since the build's last processed hour (survives missed runs)
@@ -139,19 +153,52 @@ export function detect(states, mem, cfg) {
       if (last && s.T - last < PROTOCOL.dedupe_hours * HOUR) continue;
       memo.lastEvent[key] = s.T;
       events.push({ kind: 'build', sym: s.sym, side, window: w, t: s.T, price: s.price, oi: s.oi, b: s[`b${w}`], r: s[`r${w}`], q: s[`q${w}`], sd: s.sd,
-        funding: s.funding, funding_hours: s.funding_hours, premium: s.premium, glob_ls: s.glob_ls, breadth: breadth[w][side].length, breadth_coins: breadth[w][side].map(short) });
+        funding: s.funding, funding_hours: s.funding_hours, premium: s.premium, glob_ls: s.glob_ls, ls_q: s.ls_q, breadth: breadth[w][side].length, breadth_coins: breadth[w][side].map(short) });
       if (w === 24 && finite(s.sd) && s.sd > 0) {   // every 24h build gets its own unwind search, as in E028
         memo.active.push({ sym: s.sym, side, t0: s.T, p0: s.price, oiHigh: s.oi, sd0: s.sd, last: s.T });
       }
     }
   }
-  return { events, unwinds, mem: memo, breadth };
+  // account-ratio extremes: one push on entry to the top or bottom 1%, re-armed after leaving the 2% band
+  const AR = PROTOCOL.account_ratio, accounts = [];
+  for (const s of states) {
+    if (s.error || !AR.coins.includes(s.sym) || !finite(s.ls_q)) continue;
+    const zone = s.ls_q >= 1 - AR.extreme ? 'HIGH' : s.ls_q <= AR.extreme ? 'LOW' : null;
+    const prev = memo.accounts[s.sym] || { zone: null, t: null };
+    if (zone && prev.zone !== zone) {
+      const recent = prev.t && prev.lastZone === zone && s.T - prev.t < AR.dedupe_hours * HOUR;
+      memo.accounts[s.sym] = { zone, t: recent ? prev.t : s.T, lastZone: zone };
+      if (!recent) accounts.push({ kind: 'accounts', sym: s.sym, zone, t: s.T, ratio: s.glob_ls, q: s.ls_q, top_pos_ls: s.top_pos_ls, price: s.price, r24: s.r24 });
+    } else if (!zone && prev.zone && s.ls_q > AR.rearm && s.ls_q < 1 - AR.rearm) {
+      memo.accounts[s.sym] = { ...prev, zone: null };
+    }
+  }
+  return { events, unwinds, accounts, mem: memo, breadth };
 }
 
 const pct = (logv, d = 1) => (finite(logv) ? `${logv >= 0 ? '+' : '-'}${Math.abs(100 * (Math.exp(logv) - 1)).toFixed(d)}%` : 'n/a');
 const pctRaw = (v, d = 1) => (finite(v) ? `${v >= 0 ? '+' : '-'}${Math.abs(100 * v).toFixed(d)}%` : 'n/a');
 const fmtPrice = (v) => (!finite(v) ? 'n/a' : v >= 1000 ? v.toFixed(0) : v >= 1 ? v.toFixed(2) : v >= 0.1 ? v.toFixed(4) : v.toPrecision(4));
 const hhmm = (t) => iso(t).slice(11, 16);
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const since = (c) => (c?.ls_from ? `${MONTHS[Number(c.ls_from.slice(5, 7)) - 1]} ${c.ls_from.slice(0, 4)}` : 'listing');
+const share = (x) => { const v = 100 * x; return v < 1 ? `${Math.max(0.1, v).toFixed(1)}%` : `${Math.round(v)}%`; };
+const ordinal = (n) => { const m = n % 100; return `${n}${m >= 11 && m <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th'}`; };
+
+// "top 0.2%", "bottom 4%" or "61st percentile" of the coin's hours since its history starts.
+export function rankText(q) {
+  if (!finite(q)) return 'no history';
+  if (q >= 0.9) return `top ${share(1 - q)}`;
+  if (q <= 0.1) return `bottom ${share(q)}`;
+  return `${ordinal(Math.round(100 * q))} percentile`;
+}
+
+export function accountsPhrase(sym, ratio, q, cfg) {
+  if (!finite(ratio)) return 'accounts long/short n/a';
+  const c = cfg.coins[sym];
+  return `accounts ${ratio.toFixed(2)} long per short${finite(q) ? ` (${rankText(q)} since ${since(c)})` : ''}`;
+}
 
 function topShare(q) {
   if (!finite(q)) return '';
@@ -174,7 +221,7 @@ export function formatBuild(ev, cfg) {
   const title = `${short(ev.sym)}: ${who} building (${ev.window}h)`;
   const lines = [
     `Open interest ${pct(ev.b)} in ${ev.window}h (${topShare(ev.q)} for ${short(ev.sym)} over 180 days) while price ${ev.r < 0 ? 'fell' : 'rose'} ${pct(ev.r).replace(/^[+-]/, '')} (now ${fmtPrice(ev.price)}).`,
-    `Funding ${pctRaw(ev.funding, 4)}/${ev.funding_hours}h, premium ${pctRaw(ev.premium, 2)}, accounts long/short ${finite(ev.glob_ls) ? ev.glob_ls.toFixed(2) : 'n/a'}.`,
+    `Funding ${pctRaw(ev.funding, 4)}/${ev.funding_hours}h, premium ${pctRaw(ev.premium, 2)}, ${accountsPhrase(ev.sym, ev.glob_ls, ev.ls_q, cfg)}.`,
     `${ev.breadth} coin${ev.breadth === 1 ? '' : 's'} building ${who} this hour${ev.breadth > 1 ? `: ${ev.breadth_coins.slice(0, 10).join(', ')}${ev.breadth > 10 ? ', ...' : ''}` : ''}.`,
     historyLine(ev.sym, ev.side, cfg),
     ev.side === 'SHORT'
@@ -195,6 +242,22 @@ export function formatUnwind(u) {
   return { title, message: lines.join('\n') };
 }
 
+export function formatAccounts(a, cfg) {
+  const c = cfg.coins[a.sym] || {};
+  const lean = a.zone === 'HIGH' ? 'long' : 'short';
+  const high = a.zone === 'HIGH', recV = high ? c.ls_max : c.ls_min, recT = (high ? c.ls_max_t : c.ls_min_t) || '';
+  const beyond = finite(recV) && (high ? a.ratio > recV : a.ratio < recV);
+  const rec = !finite(recV) ? '' : beyond ? `, beyond the ${high ? 'record' : 'record low'} of ${recV.toFixed(2)} on ${recT.slice(0, 10)}` : `, ${high ? 'record' : 'record low'} ${recV.toFixed(2)} on ${recT.slice(0, 10)}`;
+  const mi = Array.isArray(cfg.ls_levels) ? cfg.ls_levels.indexOf(0.5) : -1;
+  const med = Array.isArray(c.ls_q) && mi >= 0 ? Math.exp(c.ls_q[mi]) : null;
+  const lines = [
+    `Binance accounts on ${short(a.sym)} perpetuals: ${a.ratio.toFixed(2)} long for every short, ${rankText(a.q)} of hours since ${since(c)} (typical ${finite(med) ? med.toFixed(2) : 'n/a'}${rec}).`,
+    `By position size, the top 20% of accounts by margin: ${finite(a.top_pos_ls) ? `${a.top_pos_ls.toFixed(2)} long per short` : 'n/a'}. Price ${pct(a.r24)} over 24h (now ${fmtPrice(a.price)}).`,
+    `This counts accounts, not money: many small accounts lean ${lean}. Not a direction call.`
+  ];
+  return { title: `${short(a.sym)}: accounts unusually ${lean} (${a.ratio.toFixed(2)} long per short)`, message: lines.join('\n') };
+}
+
 export function formatDigest(states, breadth, cfg) {
   const ok = states.filter((s) => !s.error), by = new Map(ok.map((s) => [s.sym, s]));
   const row = (sym, w) => { const s = by.get(sym); return `${short(sym)} OI ${pct(s[`b${w}`])} / px ${pct(s[`r${w}`])}`; };
@@ -207,8 +270,11 @@ export function formatDigest(states, breadth, cfg) {
   }
   const tracked = TRACKED.filter((x) => by.has(x)).map((x) => { const s = by.get(x); return `${short(x)} ${pct(s.b24)}/${pct(s.r24)}${s.side24 ? ` ${s.side24.toLowerCase()} build` : ''}`; });
   lines.push(`Tracked (OI/price 24h): ${tracked.join(', ')}.`);
+  const acc = TRACKED.filter((x) => by.has(x) && finite(by.get(x).glob_ls)).map((x) => { const s = by.get(x); return `${short(x)} ${s.glob_ls.toFixed(2)} (${rankText(s.ls_q)})`; });
+  if (acc.length) lines.push(`Accounts long per short, rank in each coin's history: ${acc.join(', ')}.`);
   lines.push(`${ok.length} coins checked. Positioning describes risk, not direction (E028).`);
-  return { title: `Positioning digest: ${n24s} short build${n24s === 1 ? '' : 's'}, ${n24l} long`, message: lines.join('\n') };
+  const ext = PROTOCOL.account_ratio.coins.filter((x) => by.has(x) && finite(by.get(x).ls_q) && (by.get(x).ls_q >= 1 - PROTOCOL.account_ratio.extreme || by.get(x).ls_q <= PROTOCOL.account_ratio.extreme));
+  return { title: `Positioning digest: ${n24s} short build${n24s === 1 ? '' : 's'}, ${n24l} long${ext.length ? `; accounts extreme: ${ext.map(short).join(', ')}` : ''}`, message: lines.join('\n') };
 }
 
 function monthFile(dir, kind, ms) { return join(dir, `${kind}-${iso(ms).slice(0, 7)}.ndjson`); }
@@ -241,22 +307,24 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
   const states = await pool(syms, CONCURRENCY, async (sym) => {
     if (Date.now() - started > MAX_RUN_MS) return { sym, error: 'run deadline' };
     try {
-      const [oiRows, klineRows, lsRows] = await Promise.all([
+      const [oiRows, klineRows, lsRows, topRows] = await Promise.all([
         fetchJson(`${FAPI}/futures/data/openInterestHist?symbol=${sym}&period=1h&limit=80`),
         fetchJson(`${FAPI}/fapi/v1/klines?symbol=${sym}&interval=1h&limit=200`),
-        fetchJson(`${FAPI}/futures/data/globalLongShortAccountRatio?symbol=${sym}&period=1h&limit=1`)
+        fetchJson(`${FAPI}/futures/data/globalLongShortAccountRatio?symbol=${sym}&period=1h&limit=1`),
+        PROTOCOL.account_ratio.coins.includes(sym) ? fetchJson(`${FAPI}/futures/data/topLongShortPositionRatio?symbol=${sym}&period=1h&limit=1`) : null
       ]);
-      return coinState({ sym, oiRows, klineRows, prem: prem.get(sym), ls: Array.isArray(lsRows) ? lsRows.at(-1) : null, fundingHours: fhours.get(sym) || 8, cfg, now });
+      return coinState({ sym, oiRows, klineRows, prem: prem.get(sym), ls: Array.isArray(lsRows) ? lsRows.at(-1) : null, topPos: Array.isArray(topRows) ? topRows.at(-1) : null, fundingHours: fhours.get(sym) || 8, cfg, now });
     } catch (e) {
       return { sym, error: String(e?.message || e).slice(0, 120) };
     }
   });
   const mem = loadMem(dataDir);
-  const { events, unwinds, mem: next, breadth } = detect(states, mem, cfg);
+  const { events, unwinds, accounts, mem: next, breadth } = detect(states, mem, cfg);
   const pushable = (sym) => pushMode === 'all' || (pushMode === 'tracked' && TRACKED.includes(sym));
   const toPush = [
     ...events.filter((e) => e.window === 24 && pushable(e.sym)).map((e) => ({ e, n: formatBuild(e, cfg) })),
-    ...unwinds.filter((u, i, all) => pushable(u.sym) && all.findIndex((v) => v.sym === u.sym && v.side === u.side && v.t === u.t) === i).map((u) => ({ e: u, n: formatUnwind(u) }))
+    ...unwinds.filter((u, i, all) => pushable(u.sym) && all.findIndex((v) => v.sym === u.sym && v.side === u.side && v.t === u.t) === i).map((u) => ({ e: u, n: formatUnwind(u) })),
+    ...accounts.filter((a) => pushable(a.sym)).map((a) => ({ e: a, n: formatAccounts(a, cfg) }))
   ];   // overlapping builds can unwind in the same hour: one push
   const pushed = [];
   if (toPush.length && post) {
@@ -269,7 +337,9 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
   const today = iso(now).slice(0, 10);
   if (next.digestDate !== today) {
     next.digestDate = today;
-    const any = breadth[24].SHORT.length + breadth[24].LONG.length + breadth[72].SHORT.length + breadth[72].LONG.length;
+    const AR = PROTOCOL.account_ratio;
+    const extreme = states.some((s) => !s.error && AR.coins.includes(s.sym) && finite(s.ls_q) && (s.ls_q >= 1 - AR.extreme || s.ls_q <= AR.extreme));
+    const any = breadth[24].SHORT.length + breadth[24].LONG.length + breadth[72].SHORT.length + breadth[72].LONG.length + (extreme ? 1 : 0);
     if (any && post && pushMode !== 'off') {
       digest = formatDigest(states, breadth, cfg);
       try { await post(digest); } catch (e) { log(`digest failed: ${e?.message || e}`); digest = { ...digest, error: true }; }
@@ -277,16 +347,16 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
   }
   const runAt = iso(now);
   const pushedSet = new Set(pushed);
-  for (const x of [...events, ...unwinds]) {
+  for (const x of [...events, ...unwinds, ...accounts]) {
     appendFileSync(monthFile(dataDir, 'events', now), JSON.stringify({ run_at: runAt, protocol: PROTOCOL.id, ...x, t_iso: iso(x.t), tracked: TRACKED.includes(x.sym), pushed: pushedSet.has(x) }) + '\n');
   }
   const compact = states.map((s) => (s.error ? { sym: s.sym, error: s.error }
-    : { sym: s.sym, T: s.T, oi: s.oi, price: s.price, sd: s.sd, b24: s.b24, b72: s.b72, r24: s.r24, r72: s.r72, q24: s.q24, q72: s.q72, s24: s.side24, s72: s.side72, funding: s.funding, premium: s.premium, ls: s.glob_ls }));
+    : { sym: s.sym, T: s.T, oi: s.oi, price: s.price, sd: s.sd, b24: s.b24, b72: s.b72, r24: s.r24, r72: s.r72, q24: s.q24, q72: s.q72, s24: s.side24, s72: s.side72, funding: s.funding, premium: s.premium, ls: s.glob_ls, lsq: s.ls_q, top_ls: s.top_pos_ls }));
   appendFileSync(monthFile(dataDir, 'states', now), JSON.stringify({ run_at: runAt, protocol: PROTOCOL.id, config_window_end: cfg.quantile_window_end, coins: compact, breadth: { 24: { SHORT: breadth[24].SHORT, LONG: breadth[24].LONG }, 72: { SHORT: breadth[72].SHORT, LONG: breadth[72].LONG } }, digest: digest ? digest.title : null }) + '\n');
   saveMem(dataDir, next);
   const errs = states.filter((s) => s.error);
-  log(`positioning-watch ${runAt}: ${states.length - errs.length}/${states.length} coins, builds ${events.length}, unwinds ${unwinds.length}, pushed ${pushed.length}${digest ? ', digest' : ''}${errs.length ? `, errors: ${errs.slice(0, 5).map((s) => `${s.sym} ${s.error}`).join('; ')}` : ''}`);
-  return { states, events, unwinds, pushed, digest, breadth };
+  log(`positioning-watch ${runAt}: ${states.length - errs.length}/${states.length} coins, builds ${events.length}, unwinds ${unwinds.length}, account extremes ${accounts.length}, pushed ${pushed.length}${digest ? ', digest' : ''}${errs.length ? `, errors: ${errs.slice(0, 5).map((s) => `${s.sym} ${s.error}`).join('; ')}` : ''}`);
+  return { states, events, unwinds, accounts, pushed, digest, breadth };
 }
 
 async function fetchJsonLive(url, tries = 3) {

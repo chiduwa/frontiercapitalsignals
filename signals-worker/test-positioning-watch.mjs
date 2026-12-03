@@ -4,15 +4,20 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { percentile, sideOf, coinState, detect, formatBuild, formatUnwind, formatDigest, breadthOf, runWatch, TRACKED } from './scripts/positioning-watch.mjs';
+import { percentile, sideOf, coinState, detect, formatBuild, formatUnwind, formatDigest, formatAccounts, accountRank, rankText, breadthOf, runWatch, TRACKED } from './scripts/positioning-watch.mjs';
 
 const HOUR = 3_600_000;
 const T = Date.parse('2026-12-03T06:00:00Z');
 const LEVELS = [0.01, 0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95, 0.99];
 const Q = [-0.12, -0.07, -0.05, -0.025, 0, 0.022, 0.046, 0.065, 0.18];
 const BR = { SHORT: { events: 74, p_squeeze_first: 0.247, p_continuation_first: 0.192, med_against_72h: 0.0358, med_with_72h: 0.0261 } };
-const cfg = { quantiles: LEVELS, build_quantile: 0.95, quantile_window_end: '2026-11-14 23:00:00', unwind: { oi_drop: 0.03, against_sd: 0.5, within_hours: 72 },
-  coins: { XLMUSDT: { b24_q: Q, b72_q: Q.map((v) => v * 2), base_rates: BR }, FOOUSDT: { b24_q: Q, b72_q: Q.map((v) => v * 2), base_rates: {} } } };
+// account ratio: BTC's real history (E023 panel, 2021-12-01 to 2026-11-14), log ratio quantiles
+const LS_LEVELS = [0.001, 0.005, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.98, 0.99, 0.995, 0.999];
+const BTC_LS = { ls_from: '2021-12-01', ls_max: 5.761, ls_max_t: '2021-12-03 21:00', ls_min: 0.416, ls_min_t: '2025-05-22 06:00',
+  ls_q: [-0.78437, -0.69401, -0.58825, -0.51298, -0.38047, -0.24849, 0.01809, 0.36319, 0.66705, 0.86172, 0.9721, 1.09944, 1.15565, 1.20631, 1.47589] };
+const cfg = { quantiles: LEVELS, build_quantile: 0.95, quantile_window_end: '2026-11-14 23:00:00', unwind: { oi_drop: 0.03, against_sd: 0.5, within_hours: 72 }, ls_levels: LS_LEVELS,
+  coins: { XLMUSDT: { b24_q: Q, b72_q: Q.map((v) => v * 2), base_rates: BR, ...BTC_LS, ls_from: '2021-12-01' }, FOOUSDT: { b24_q: Q, b72_q: Q.map((v) => v * 2), base_rates: {} },
+    BTCUSDT: { b24_q: Q, b72_q: Q.map((v) => v * 2), base_rates: {}, ...BTC_LS } } };
 
 // hourly series ending at `end`: oiAt(t) and pxAt(t) give values at hour marks
 function series(end, hours, oiAt, pxAt) {
@@ -48,13 +53,17 @@ test('side needs the 95th percentile and a price move', () => {
 
 test('coinState: short build detected at the latest closed hour; stale data refused', () => {
   const { oiRows, klines } = shortBuild(T);
-  const s = coinState({ sym: 'XLMUSDT', oiRows, klineRows: klines, prem: { lastFundingRate: '-0.00042', markPrice: '0.1172', indexPrice: '0.1174' }, ls: { longShortRatio: '0.99' }, cfg, now: T + 12 * 60_000 });
+  const s = coinState({ sym: 'XLMUSDT', oiRows, klineRows: klines, prem: { lastFundingRate: '-0.00042', markPrice: '0.1172', indexPrice: '0.1174' }, ls: { longShortRatio: '0.99', timestamp: T }, cfg, now: T + 12 * 60_000 });
   assert.equal(s.T, T);
   assert.ok(Math.abs(s.b24 - Math.log(1.10)) < 1e-9);
   assert.ok(s.r24 < 0 && s.q24 >= 0.95);
   assert.equal(s.side24, 'SHORT');
   assert.ok(s.sd > 0);
   assert.ok(s.premium < 0 && s.funding === -0.00042 && s.glob_ls === 0.99);
+  assert.ok(s.ls_q > 0.1 && s.ls_q < 0.25);   // 0.99 sits between BTC's 10th and 25th percentiles
+  const old = coinState({ sym: 'XLMUSDT', oiRows, klineRows: klines, ls: { longShortRatio: '0.99', timestamp: T - 4 * HOUR }, cfg, now: T + 12 * 60_000 });
+  assert.equal(old.glob_ls, null);   // a ratio reading over 3h old is not used
+  assert.equal(old.ls_q, null);
   const stale = coinState({ sym: 'XLMUSDT', oiRows, klineRows: klines, cfg, now: T + 3 * HOUR });
   assert.match(stale.error, /stale/);
   assert.equal(coinState({ sym: 'NOPEUSDT', oiRows, klineRows: klines, cfg, now: T }).error, 'no config');
@@ -122,7 +131,7 @@ test('runWatch: fetch to ledger to push; tracked only; one digest a day; no repe
       if (url.includes('/fapi/v1/fundingInfo')) return [];
       if (url.includes('openInterestHist')) return x.oiRows.slice(-80);
       if (url.includes('/fapi/v1/klines')) return x.klines;
-      if (url.includes('globalLongShortAccountRatio')) return [{ longShortRatio: '0.99' }];
+      if (url.includes('globalLongShortAccountRatio')) return [{ longShortRatio: '0.99', timestamp: end }];
       throw new Error(`unexpected ${url}`);
     };
   };
@@ -158,4 +167,93 @@ test('digest lists builds by side and the tracked coins', () => {
   assert.match(d.message, /Shorts building \(24h\): XLM OI \+7\.3% \/ px -5\.8%/);
   assert.match(d.message, /Shorts building \(72h only\): BTC/);
   assert.match(d.message, /Longs building \(24h\): none/);
+});
+
+test('account ratio: rank within history and its wording', () => {
+  assert.ok(accountRank(3.995, cfg.coins.BTCUSDT, cfg) > 0.997 && accountRank(3.995, cfg.coins.BTCUSDT, cfg) < 0.999);
+  assert.ok(Math.abs(accountRank(Math.exp(0.36319), cfg.coins.BTCUSDT, cfg) - 0.5) < 1e-9);
+  assert.equal(accountRank(9, cfg.coins.BTCUSDT, cfg), 0.9995);
+  assert.equal(accountRank(0.1, cfg.coins.BTCUSDT, cfg), 0.0005);
+  assert.equal(accountRank(2, cfg.coins.FOOUSDT, cfg), null);
+  assert.equal(accountRank(-1, cfg.coins.BTCUSDT, cfg), null);
+  assert.equal(rankText(0.9977), 'top 0.2%');
+  assert.equal(rankText(0.9995), 'top 0.1%');
+  assert.equal(rankText(0.96), 'top 4%');
+  assert.equal(rankText(0.035), 'bottom 4%');
+  assert.equal(rankText(0.61), '61st percentile');
+  assert.equal(rankText(0.12), '12th percentile');
+  assert.equal(rankText(0.73), '73rd percentile');
+  assert.equal(rankText(null), 'no history');
+});
+
+test('account ratio: BTC pushes once on entering its top 1%, re-arms only below the 98th percentile, 24h dedupe', () => {
+  const st = (t, q, ratio = 4) => [{ sym: 'BTCUSDT', T: t, ls_q: q, glob_ls: ratio, top_pos_ls: 2.06, price: 92000, r24: -0.01, hourly: [] },
+    { sym: 'XLMUSDT', T: t, ls_q: 0.001, glob_ls: 0.4, hourly: [] }];   // XLM is not an account-ratio push coin
+  const r0 = detect(st(T, 0.9977), {}, cfg);
+  assert.equal(r0.accounts.length, 1);
+  assert.deepEqual([r0.accounts[0].sym, r0.accounts[0].zone], ['BTCUSDT', 'HIGH']);
+  const r1 = detect(st(T + HOUR, 0.999), r0.mem, cfg);
+  assert.equal(r1.accounts.length, 0);                       // still extreme: no repeat
+  const r2 = detect(st(T + 2 * HOUR, 0.985), r1.mem, cfg);   // inside the 98-99% band: stays armed off
+  const r3 = detect(st(T + 3 * HOUR, 0.992), r2.mem, cfg);
+  assert.equal(r3.accounts.length, 0);
+  const r4 = detect(st(T + 4 * HOUR, 0.97), r3.mem, cfg);    // left the band: re-armed
+  const r5 = detect(st(T + 5 * HOUR, 0.995), r4.mem, cfg);
+  assert.equal(r5.accounts.length, 0);                       // re-entry within 24h of the push: silent
+  const r6 = detect(st(T + 26 * HOUR, 0.97), r5.mem, cfg);
+  const r7 = detect(st(T + 27 * HOUR, 0.995), r6.mem, cfg);
+  assert.equal(r7.accounts.length, 1);                       // re-entry a day later: pushes again
+  const r8 = detect(st(T + 28 * HOUR, 0.004, 0.5), r7.mem, cfg);
+  assert.equal(r8.accounts.length, 1);
+  assert.equal(r8.accounts[0].zone, 'LOW');
+});
+
+test('account ratio message: facts only, no direction words', () => {
+  const m = formatAccounts({ sym: 'BTCUSDT', zone: 'HIGH', t: T, ratio: 3.995, q: 0.9977, top_pos_ls: 2.0638, price: 92010, r24: Math.log(0.988) }, cfg);
+  assert.equal(m.title, 'BTC: accounts unusually long (4.00 long per short)');
+  assert.match(m.message, /3\.99|4\.00/);
+  assert.match(m.message, /top 0\.2% of hours since Dec 2021 \(typical 1\.44, record 5\.76 on 2021-12-03\)/);
+  assert.match(m.message, /top 20% of accounts by margin: 2\.06 long per short/);
+  assert.match(m.message, /counts accounts, not money/);
+  assert.match(m.message, /Not a direction call\.$/);
+  const beyond = formatAccounts({ sym: 'BTCUSDT', zone: 'HIGH', t: T, ratio: 6.1, q: 0.9995, top_pos_ls: null, price: 92010, r24: 0 }, cfg);
+  assert.match(beyond.message, /beyond the record of 5\.76 on 2021-12-03/);
+  const low = formatAccounts({ sym: 'BTCUSDT', zone: 'LOW', t: T, ratio: 0.5, q: 0.004, top_pos_ls: 0.9, price: 92010, r24: 0 }, cfg);
+  assert.match(low.title, /unusually short/);
+  assert.match(low.message, /bottom 0\.4% of hours/);
+  for (const x of [m, beyond, low]) assert.doesNotMatch(x.title + x.message, /bearish|bullish|squeeze|expect|will |—/i);
+  const b = formatBuild({ sym: 'BTCUSDT', side: 'LONG', window: 24, t: T, price: 92000, b: 0.08, r: 0.03, q: 0.97, funding: 0.0001, funding_hours: 8, premium: 0.0002, glob_ls: 3.995, ls_q: 0.9977, breadth: 1, breadth_coins: ['BTC'] }, cfg);
+  assert.match(b.message, /accounts 4\.00 long per short \(top 0\.2% since Dec 2021\)/);
+});
+
+test('runWatch: an extreme BTC account ratio pushes once and triggers the digest with no builds', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'fcs-positioning-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const make = (end, ratio) => {
+    const x = series(end, 200, flat(100), flat(92000));
+    return (url) => {
+      if (url.includes('/fapi/v1/premiumIndex')) return [{ symbol: 'BTCUSDT', lastFundingRate: '0.0001', markPrice: '92000', indexPrice: '92000' }];
+      if (url.includes('/fapi/v1/fundingInfo')) return [];
+      if (url.includes('openInterestHist')) return x.oiRows.slice(-80);
+      if (url.includes('/fapi/v1/klines')) return x.klines;
+      if (url.includes('globalLongShortAccountRatio')) return [{ longShortRatio: String(ratio), timestamp: end }];
+      if (url.includes('topLongShortPositionRatio')) return [{ longShortRatio: '2.06', timestamp: end }];
+      throw new Error(`unexpected ${url}`);
+    };
+  };
+  const btcOnly = { ...cfg, coins: { BTCUSDT: cfg.coins.BTCUSDT } };
+  const posts = [], post = async (n) => { posts.push(n); };
+  const r1 = await runWatch({ fetchJson: async (u) => make(T, 3.995)(u), post, dataDir: dir, now: T + 14 * 60_000, cfg: btcOnly, log: () => {} });
+  assert.equal(r1.events.length, 0);
+  assert.equal(r1.accounts.length, 1);
+  assert.equal(posts.length, 2);
+  assert.match(posts[0].title, /BTC: accounts unusually long/);
+  assert.match(posts[1].title, /accounts extreme: BTC/);
+  assert.match(posts[1].message, /Accounts long per short, rank in each coin's history: BTC 4\.00 \(top 0\.2%\)/);
+  await runWatch({ fetchJson: async (u) => make(T + HOUR, 4.01)(u), post, dataDir: dir, now: T + HOUR + 14 * 60_000, cfg: btcOnly, log: () => {} });
+  assert.equal(posts.length, 2);
+  const ev = readFileSync(join(dir, 'events-2026-12.ndjson'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(ev.map((e) => [e.kind, e.sym, e.zone, e.pushed]), [['accounts', 'BTCUSDT', 'HIGH', true]]);
+  const st = readFileSync(join(dir, 'states-2026-12.ndjson'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.ok(st[0].coins[0].lsq > 0.997 && st[0].coins[0].top_ls === 2.06);
 });

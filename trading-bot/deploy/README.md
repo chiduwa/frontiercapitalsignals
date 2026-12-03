@@ -227,6 +227,11 @@ and 72h open-interest change (contracts) against that coin's last 180 days (quan
 - **Unwind:** OI 3% off its post-build high while price runs half a daily SD against the crowd, within 72h.
 - **Pushes:** ntfy (`NTFY_TOPIC`) for the eight tracked coins' 24h builds and unwinds, plus one digest on the first run of
   each UTC day when anything is building. `POSITIONING_PUSH=off` in the env file makes it shadow only; `all` pushes every coin.
+- **Account ratio (added 2026-12-03):** each coin's Binance global long/short *account* ratio is ranked against every hour
+  since 2021-12 (lab E023 panel; `ls_q` in the config, from `code/account_ratio_quantiles.py`). It appears in build
+  messages and the digest. BTC, ETH and SOL push once when they enter their top or bottom 1%, re-arm after leaving the 2%
+  band, and stay silent for 24h after a push. The push also shows the top traders' position ratio. Fact wording only:
+  whether a crowded reading predicts direction is lab decision L26, not decided.
 - **Never:** orders, D1, or direction calls. E028 found size information, not direction.
 - **Data:** states and events in `/var/lib/fcs-positioning/{states,events}-YYYY-MM.ndjson`, dedup and active builds in
   `state.json`. The events file is the forward record for E028-D.
