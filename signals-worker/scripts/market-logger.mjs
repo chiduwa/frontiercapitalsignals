@@ -306,7 +306,7 @@ export async function runLogger({ fetchJson, dataDir, now = Date.now(), log = co
     });
     const spot = await fetchJson('https://api.binance.com/api/v3/ticker/price');
     for (const x of Array.isArray(spot) ? spot : []) if (/USDT$/.test(x.symbol)) binanceSpot[x.symbol] = num(x.price);
-  }, () => ({ binance, n_spot: Object.values(binanceSpot).filter(finite).length }));
+  }, () => ({ binance, spot: binanceSpot }));
   summary.venues = venueSummary(okx, bybit, hl, binance);
 
   await step('account_ratios', async () => {
@@ -361,7 +361,10 @@ export async function runLogger({ fetchJson, dataDir, now = Date.now(), log = co
     for (const pr of ['BTC-USD', 'ETH-USD', 'USDT-USD']) coinbase[pr] = num((await fetchJson(`https://api.exchange.coinbase.com/products/${pr}/ticker`))?.price);
     summary.premia = premiaSummary({ upbit: tick, usdKrw: num(fx?.data?.rates?.KRW), binanceSpot, coinbase });
     rows.push(...tick.map((t) => ({ src: 'upbit', i: t.market, p: num(t.trade_price), turnover_24h: num(t.acc_trade_price_24h) })));
-  }, () => summary.premia);
+  }, () => {
+    const p = summary.premia;
+    return [p.usdt_krw_upbit, p.usd_krw_fx, p.kimchi_usdt, p.kimchi, p.coinbase_premium];
+  });
 
   summary.errors = errors; summary.observations = observations; summary.ms = timings; summary.total_ms = Date.now() - t0; summary.rows = rows.length;
   appendFileSync(join(dataDir, `summary-${iso(now).slice(0, 7)}.ndjson`), JSON.stringify(summary) + '\n');

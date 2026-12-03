@@ -124,8 +124,12 @@ function pruneStore(dir, nowM) {
 // ---------------------------------------------------------------- E030 features (lab features.py) ----------
 export function e030Series(S) {
   const n = S.n, r2 = new Float64Array(n + 1), valid = new Float64Array(n + 1), qv = new Float64Array(n + 1), lcff = new Float64Array(n);
+  const missingBars = new Uint32Array(n + 1);
   let prev = NaN, last = NaN;
   for (let i = 0; i < n; i++) {
+    const observed = S.o[i] > 0 && S.h[i] > 0 && S.l[i] > 0 && S.c[i] > 0 &&
+      finite(S.o[i]) && finite(S.h[i]) && finite(S.l[i]) && finite(S.c[i]) && finite(S.qv[i]) && S.qv[i] >= 0;
+    missingBars[i + 1] = missingBars[i] + (observed ? 0 : 1);
     const lc = Math.log(S.c[i]); let r = lc - prev; if (!Number.isFinite(r)) r = 0; prev = lc;
     r2[i + 1] = r2[i] + r * r; valid[i + 1] = valid[i] + (finite(S.c[i]) ? 1 : 0); qv[i + 1] = qv[i] + (finite(S.qv[i]) ? S.qv[i] : 0);
     if (finite(lc)) last = lc; lcff[i] = last;
@@ -134,6 +138,7 @@ export function e030Series(S) {
   const wsum = (A, m, w) => { const b = m - M0, a = b - w; return a >= 1 && b <= span ? A[b] - A[a] : NaN; };
   const cov = (m, w) => wsum(valid, m, w) / w;
   return {
+    observed: (from, to) => from >= M0 && to <= S.last && missingBars[to - M0] === missingBars[from - M0],
     rv: (m, w) => { const v = wsum(r2, m, w), c = cov(m, w); return c >= 0.5 ? Math.sqrt(v / Math.max(c, 1e-9)) : NaN; },
     rvAnn: (m, days) => { const w = days * DAY, v = wsum(r2, m, w), c = cov(m, w); return c >= 0.5 ? 100 * Math.sqrt((v / c) * 365 / days) : NaN; },
     qvSum: (m, w) => wsum(qv, m, w),
@@ -239,7 +244,12 @@ export function e027Features(E, t, firstArchiveMinute) {
   for (const k of [1, 2]) { X[`hs${k}`] = Math.sin(2 * Math.PI * k * hr / 24); X[`hc${k}`] = Math.cos(2 * Math.PI * k * hr / 24); }
   X.weekend = wd === 0 || wd === 6 ? 1 : 0;
   X.log_age_days = Math.log(Math.max((t - firstArchiveMinute) / DAY, 1));
-  let valid = 0; for (let k = Math.max(0, i - 60); k < i; k++) valid += E.ok[k];
+  let valid = 0, closes = 0;
+  for (let k = Math.max(0, i - 60); k < Math.min(i, E.n); k++) {
+    valid += E.ok[k];
+    if (finite(S.c[k]) && S.c[k] > 0) closes++;
+  }
+  if (closes < 60 || valid === 0) X.log_rv_1h = NaN;
   return { raw: f, X, bars_last_hour: valid };
 }
 export function e027Prob(model, X) {
@@ -266,15 +276,16 @@ export function detectEpisodes(S, okArr) {
     while (t < n) {
       if (t < nxt || Number.isNaN(sz[t]) || sz[t] < 0.03) { t++; continue; }
       const t0 = t, end = Math.min(n, t0 + 60), ri = rf[t0], ref = ri !== t0 ? Hx[ri] : O[t0];
-      let dep = -1, tm = t0;
+      let dep = -1, tm = t0, first5 = null;
       for (let j = t0; j < end; j++) {
         if (Number.isNaN(sz[j])) continue;
         let v;
         if (side < 0) { const R = P[j] / (1 - sz[j]), Rc = R < ref ? R : ref; v = 1 - P[j] / Rc; }
         else { const R = P[j] / (1 + sz[j]), Rc = R > ref ? R : ref; v = P[j] / Rc - 1; }
+        if (first5 === null && v >= 0.05) first5 = S.m0 + j;
         if (v > dep) { dep = v; tm = j; }
       }
-      rows.push({ t0, ref_idx: ri, side, depth15: dep, complete: t0 + 60 <= n, m_t0: S.m0 + t0, ref_m: S.m0 + ri });
+      rows.push({ t0, ref_idx: ri, side, depth15: dep, first5_m: first5, complete: t0 + 60 <= n, m_t0: S.m0 + t0, ref_m: S.m0 + ri });
       nxt = t0 + 60; t = t0 + 1;
     }
   }
@@ -431,10 +442,16 @@ async function fetchBars(fetchJson, dir, sym, nowMs, tau, errors) {
   if (last === null) { errors.push(`${sym}: no stored bars (seed the store)`); return 0; }
   let from = last + 1, pages = 0, wrote = 0;
   while (from < tau && pages < PAGE_CAP) {
-    const [k, ix] = await Promise.all([
-      fetchJson(`${FAPI}/fapi/v1/klines?symbol=${sym}&interval=1m&startTime=${from * MIN_MS}&limit=1000`),
-      fetchJson(`${FAPI}/fapi/v1/indexPriceKlines?pair=${sym}&interval=1m&startTime=${from * MIN_MS}&limit=1000`).catch(() => null)
-    ]);
+    let k, ix;
+    try {
+      [k, ix] = await Promise.all([
+        fetchJson(`${FAPI}/fapi/v1/klines?symbol=${sym}&interval=1m&startTime=${from * MIN_MS}&limit=1000`),
+        fetchJson(`${FAPI}/fapi/v1/indexPriceKlines?pair=${sym}&interval=1m&startTime=${from * MIN_MS}&limit=1000`).catch(() => null)
+      ]);
+    } catch (e) {
+      errors.push(`${sym} bars: ${e.message || e}`);
+      return wrote;
+    }
     pages++;
     if (!Array.isArray(k) || !k.length) break;
     const ic = new Map((Array.isArray(ix) ? ix : []).filter((r) => Number(r[6]) < nowMs).map((r) => [Math.floor(Number(r[0]) / MIN_MS), f32(r[4])]));
@@ -489,16 +506,38 @@ async function fetchDvol(fetchJson, dir, cur, nowMs, errors, days = 3) {
 }
 
 // ---------------------------------------------------------------- settlement ----------
-/** Labels for one coin-hour from the store: null where not yet mature. */
+function flashWindow(target, tau, e) {
+  const start = target === 'H1' ? e.m_t0 : e.ref_m;
+  const horizon = target === 'H1' ? 60 : target === 'Y1' ? DAY : 7 * DAY;
+  return e.counted && e.depth15 >= 0.05 && start >= tau && start < tau + horizon;
+}
+
+/** Preserve event identity and issuance lead before the rolling minute store expires. */
+export function flashEvidence(forecast, target, episodes) {
+  const issued = Date.parse(forecast.issued_at);
+  return episodes.filter((e) => flashWindow(target, forecast.tau, e)).map((e) => ({
+    reference_minute: e.ref_m, trigger_minute: e.m_t0, first_5pct_minute: e.first5_m,
+    side: e.side, depth15: e.depth15,
+    issued_before_reference: finite(issued) ? issued < e.ref_m * MIN_MS : null
+  }));
+}
+
+/** Omit a target until its observed bars support the label. Omitted labels can be retried. */
 export function labelsFor(sym, tau, store, episodes, ser, thr, targets) {
   const out = {};
-  const big = episodes.filter((e) => e.counted && e.depth15 >= 0.05);
-  const endOk = (m) => store.last >= m;
   for (const t of targets) {
-    if (t === 'H1') { if (endOk(tau + 120)) out.H1 = big.some((e) => e.m_t0 >= tau && e.m_t0 < tau + 60) ? 1 : 0; continue; }
-    const H = t === 'Y1' || t === 'Y3' ? DAY : 7 * DAY;
-    if (t === 'Y1' || t === 'Y2') { if (endOk(tau + H + 75)) out[t] = big.some((e) => e.ref_m >= tau && e.ref_m < tau + H) ? 1 : 0; continue; }
-    if (endOk(tau + H)) { const r = Math.abs(ser.logcAt(tau + H) - ser.logcAt(tau)); out[t] = finite(r) ? (r >= thr[t][sym] ? 1 : 0) : NaN; }
+    const horizon = t === 'H1' ? 60 : t === 'Y1' || t === 'Y3' ? DAY : 7 * DAY;
+    if (t === 'H1' || t === 'Y1' || t === 'Y2') {
+      // Include detector lookback, possible counter-leg linkage and the final episode's depth window.
+      const from = tau - (t === 'H1' ? 60 : 135);
+      const to = tau + horizon + (t === 'H1' ? 60 : 75);
+      if (ser.observed(from, to)) out[t] = Number(episodes.some((e) => flashWindow(t, tau, e)));
+    } else {
+      const entry = store.c[tau - 1 - store.m0], exit = store.c[tau + horizon - 1 - store.m0];
+      if (store.last >= tau + horizon && finite(entry) && entry > 0 && finite(exit) && exit > 0 && finite(thr[t]?.[sym])) {
+        out[t] = Number(Math.abs(Math.log(exit) - Math.log(entry)) >= thr[t][sym]);
+      }
+    }
   }
   return out;
 }
@@ -538,7 +577,6 @@ export async function runShadow({ fetchJson, dataDir, now = Date.now(), modelsPa
   }
   for (const h of missed) for (const sym of coins) appendFileSync(monthFile(dataDir, 'forecasts', h), JSON.stringify({ kind: 'missed', protocol: PROTOCOL, tau: h, tau_iso: iso(h * MIN_MS), sym }) + '\n');
   // 3. forecasts at tau
-  const issued = Date.now();
   // retired challengers stop being scored; everything else (frozen champions and references, live challengers) is logged every hour
   const retired = new Set(Object.values(state.registry?.slots || {}).flatMap((sl) => sl.retired || []));
   const models = meta.e030.filter((m) => !retired.has(m.id));
@@ -562,12 +600,15 @@ export async function runShadow({ fetchJson, dataDir, now = Date.now(), modelsPa
         train5: pm >= m.train_quantiles['0.95'], train1: pm >= m.train_quantiles['0.99'] };
     }
     const S = stores[sym];
-    forecasts.push({ kind: 'forecast', protocol: PROTOCOL, models_version: meta.version, tau, tau_iso: iso(tau * MIN_MS), issued_at: iso(issued), sym,
+    forecasts.push({ kind: 'forecast', protocol: PROTOCOL, models_version: meta.version, tau, tau_iso: iso(tau * MIN_MS), sym,
       last_bar: iso((S.last - 1) * MIN_MS), bars_last_hour: e27.bars_last_hour,
       oi_stamp: (() => { const s = oi[sym].stamps.filter((x) => x <= tau - 10); return s.length ? iso(s[s.length - 1] * MIN_MS) : null; })(),
       inputs: { ...Object.fromEntries(Object.entries(row).filter(([k]) => !['sym', 'tau', 'kind'].includes(k))), e027: { ...e27.raw } }, p, rank, alarm });
   }
-  for (const f of forecasts) appendFileSync(monthFile(dataDir, 'forecasts', tau), JSON.stringify(clean(f)) + '\n');
+  for (const f of forecasts) {
+    f.issued_at = iso(Date.now());
+    appendFileSync(monthFile(dataDir, 'forecasts', tau), JSON.stringify(clean(f)) + '\n');
+  }
   // 4. settlement of matured forecasts (last 9 days)
   const settled = settle(dataDir, coins, stores, s30, meta, tau);
   // 5. monthly retrain and the promotion rule
@@ -599,7 +640,8 @@ function settle(dir, coins, stores, s30, meta, tau) {
     if (!want.length) continue;
     const lab = labelsFor(f.sym, f.tau, stores[f.sym], eps[f.sym], s30[f.sym], meta.size_thresholds_log, want);
     for (const [t, y] of Object.entries(lab)) {
-      appendFileSync(monthFile(dir, 'settlements', f.tau), JSON.stringify(clean({ protocol: PROTOCOL, tau: f.tau, tau_iso: f.tau_iso, sym: f.sym, target: t, y, settled_at: iso(Date.now()) })) + '\n');
+      const evidence = y === 1 && ['H1', 'Y1', 'Y2'].includes(t) ? { flash_events: flashEvidence(f, t, eps[f.sym]) } : {};
+      appendFileSync(monthFile(dir, 'settlements', f.tau), JSON.stringify(clean({ protocol: PROTOCOL, tau: f.tau, tau_iso: f.tau_iso, sym: f.sym, target: t, y, ...evidence, settled_at: iso(Date.now()) })) + '\n');
       done.add(`${f.sym}:${f.tau}:${t}`); n++;
     }
   }
@@ -614,10 +656,16 @@ async function promote(dir, meta, state, tau, coins, log) {
     if (slot === 'flash-1h') { reg.slots[slot] = { champion: def.champion, frozen: true }; continue; }
     const s = reg.slots[slot] || { champion: def.champion, history: [], challengers: [] };
     const champ = meta.e030.find((m) => m.id === s.champion); if (!champ) { reg.slots[slot] = s; continue; }
+    if (!Number.isInteger(s.last_alpha_index)) {
+      const history = s.history || [], retired = s.retired || [];
+      const visible = Math.max(0, ...s.challengers.map((c) => c.alpha_index), ...history.map((h) => h.alpha_index || 0));
+      // Older registries kept only retired IDs. Each champion change can start one new epoch per challenger.
+      const legacyBound = retired.length ? (history.length + 1) * (s.challengers.length + history.length + retired.length) : 0;
+      s.last_alpha_index = Math.max(visible, legacyBound);
+    }
     for (const m of meta.e030) {
       if (m.spec !== champ.spec || m.id === s.champion || m.scheme !== 'retrained' || s.challengers.some((c) => c.id === m.id) || (s.retired || []).includes(m.id)) continue;
-      const used = Math.max(0, ...s.challengers.map((c) => c.alpha_index), ...(s.history || []).map((h) => h.alpha_index || 0));
-      s.challengers.push({ id: m.id, alpha_index: used + 1, epoch_start: dayStart(tau) + DAY, admitted: iso(tau * MIN_MS) });
+      s.challengers.push({ id: m.id, alpha_index: ++s.last_alpha_index, epoch_start: dayStart(tau) + DAY, admitted: iso(tau * MIN_MS) });
     }
     while (s.challengers.length > LIVE_CHALLENGERS) { const old = s.challengers.shift(); (s.retired ||= []).push(old.id); }
     reg.slots[slot] = s;
@@ -649,8 +697,10 @@ async function promote(dir, meta, state, tau, coins, log) {
         (s.history ||= []).push({ champion: s.champion, replaced_by: c.id, at: iso(tau * MIN_MS), e, blocks: n, alpha_index: c.alpha_index });
         log(`flash-shadow: ${slot} champion ${s.champion} -> ${c.id} (e=${e.toFixed(1)}, ${n} blocks)`);
         s.champion = c.id; s.challengers = s.challengers.filter((x) => x.id !== c.id);
-        const used = Math.max(c.alpha_index, ...s.challengers.map((x) => x.alpha_index));
-        s.challengers.forEach((x, i) => { x.alpha_index = used + 1 + i; x.epoch_start = dayStart(tau) + DAY; });
+        for (const x of s.challengers) {
+          x.alpha_index = ++s.last_alpha_index;
+          x.epoch_start = dayStart(tau) + DAY;
+        }
         break;
       }
       if (worse >= RETIRE_E && n >= MIN_BLOCKS(h)) { s.challengers = s.challengers.filter((x) => x.id !== c.id); (s.retired ||= []).push(c.id); }

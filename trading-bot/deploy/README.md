@@ -254,6 +254,12 @@ separately from the positioning notes:
 The current state of all nine sits in `state.json` under `ma`. Ledger rows have `kind: "ma_cross"`.
 `scripts/ma-cross.mjs`, tests in `test-ma-cross.mjs`.
 
+After a missed day or an outage, every cross since the stored date is pushed, each with its own date, close and
+averages (Codex review, 2026-12-03). The series must run on consecutive days: after a missing, duplicate or broken day
+only the part after it counts, and a coin with fewer than 201 such days, or stored too long ago to replay, is skipped
+with `short or broken series` in the run log. A failed `premiumIndex` or `fundingInfo` call no longer stops the run
+(funding interval then reads "unknown interval"), and notes are kept for retry while delivery is paused.
+
 ## Market log (added 2026-12-03)
 
 `fcs-market-log.timer` (hourly, :24 UTC) runs `signals-worker/scripts/market-logger.mjs`. It records public data that

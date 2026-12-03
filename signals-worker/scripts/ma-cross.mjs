@@ -49,25 +49,42 @@ export function flipIfFlat(c, horizon = FLIP_HORIZON_DAYS) {
  * with no earlier check, between the last two closes. Returns null if the series is too short or broken.
  */
 export function evaluateSeries(s, prev) {
-  const { closes: c, dates } = s, n = c.length;
-  if (n < 202 || c.some((v) => !finite(v) || v <= 0)) return null;
-  const date = dates[n - 1], s50 = smaAt(c, 50, n - 1), s200 = smaAt(c, 200, n - 1), state = s50 > s200 ? 'golden' : 'death';
-  const mem = { date, state, gapPct: (s50 / s200 - 1) * 100 };
-  const known = prev && prev.date && prev.state ? prev : null;   // a stored fetch time alone is not a known state
-  if (known && known.date >= date) return { mem: known, cross: null };
-  const before = known ? known.state : (goldenAt(c, n - 2) ? 'golden' : 'death');
-  if (state === before) return { mem, cross: null };
-  const hist = crossHistory(dates, c), last = hist[hist.length - 1];
-  const earlier = hist.filter((x) => x.type === state && x.i < last.i).slice(-4)
-    .map((x) => ({ date: x.date, after90Pct: x.i + 90 < n ? (c[x.i + 90] / c[x.i] - 1) * 100 : null }));
-  return {
-    mem,
-    cross: {
-      kind: 'ma_cross', sym: s.key, label: s.label, type: state, date: last.date, closeDate: date, t: Date.parse(`${last.date}T00:00:00Z`),
-      price: c[n - 1], s50, s200, gapPct: mem.gapPct, pctFrom200: (c[n - 1] / s200 - 1) * 100, flipDays: flipIfFlat(c),
-      earlier, dataFrom: dates[0], source: s.source
-    }
-  };
+  const { closes, dates: inputDates } = s;
+  if (inputDates.length !== closes.length) return null;
+  let start = 0, prior = null;
+  for (let i = 0; i < closes.length; i++) {
+    const stamp = Date.parse(`${inputDates[i]}T00:00:00Z`);
+    if (!finite(stamp) || isoDay(stamp) !== inputDates[i] || (prior !== null && stamp <= prior)) return null;
+    if (prior !== null && stamp - prior !== DAY) start = i;
+    if (!finite(closes[i]) || closes[i] <= 0) start = i + 1;
+    prior = stamp;
+  }
+  const c = closes.slice(start), dates = inputDates.slice(start), n = c.length;
+  if (n < 201) return null;
+  const date = dates[n - 1], s50 = smaAt(c, 50, n - 1), s200 = smaAt(c, 200, n - 1);
+  const state = s50 > s200 ? 'golden' : 'death', mem = { date, state, gapPct: (s50 / s200 - 1) * 100 };
+  const known = prev && prev.date && prev.state ? prev : null;
+  if (known && known.date >= date) return { mem: known, cross: null, crosses: [] };
+  if (known && known.date < dates[199]) return null;  // intervening cross history cannot yet be reconstructed
+  const since = known ? known.date : dates[n - 2];
+  let lastState = known ? known.state : (goldenAt(c, n - 2) ? 'golden' : 'death');
+  const hist = crossHistory(dates, c), changes = [];
+  for (const change of hist) {
+    if (change.date <= since || change.type === lastState) continue;
+    changes.push(change);
+    lastState = change.type;
+  }
+  function eventAt(change, asOf) {
+    const price = c[asOf], fast = smaAt(c, 50, asOf), slow = smaAt(c, 200, asOf);
+    const earlier = hist.filter((x) => x.type === change.type && x.i < change.i).slice(-4)
+      .map((x) => ({ date: x.date, after90Pct: x.i + 90 <= asOf ? (c[x.i + 90] / c[x.i] - 1) * 100 : null }));
+    return { kind: 'ma_cross', sym: s.key, label: s.label, type: change.type, date: change.date, closeDate: dates[asOf],
+      t: Date.parse(`${change.date}T00:00:00Z`), price, s50: fast, s200: slow, gapPct: (fast / slow - 1) * 100,
+      pctFrom200: (price / slow - 1) * 100, flipDays: flipIfFlat(c.slice(0, asOf + 1)), earlier, dataFrom: dates[0], source: s.source };
+  }
+  const crosses = changes.map((e) => eventAt(e, e.i));
+  // Existing callers can still request the latest summary marked to the newest close.
+  return { mem, crosses, cross: changes.length ? eventAt(changes.at(-1), n - 1) : null };
 }
 
 async function binanceDaily(fetchJson, sym, now) {
@@ -81,7 +98,7 @@ async function totalDaily(fetchJson, now) {
   const by = new Map();
   for (const q of d?.data?.quotes || []) {
     const u = q?.quote?.[0], t = Date.parse(q?.timestamp);
-    if (u && Number.isFinite(t) && u.totalMarketCap > 0) by.set(isoDay(t - DAY), u.totalMarketCap);   // market-trend.mjs dating
+    if (u && Number.isFinite(t) && t <= now && u.totalMarketCap > 0) by.set(isoDay(t - DAY), u.totalMarketCap);   // market-trend.mjs dating
   }
   const today = isoDay(now), rows = [...by].filter(([day]) => day < today).sort((a, b) => (a[0] < b[0] ? -1 : 1));
   return { key: 'TOTAL', label: 'Total crypto market', dates: rows.map((r) => r[0]), closes: rows.map((r) => r[1]), source: 'CoinMarketCap' };
@@ -106,7 +123,7 @@ export async function maCrossCheck({ fetchJson, prev = {}, now, syms }) {
     const r = evaluateSeries(s, prev[s.key]);
     if (!r) { errors.push(`${s.key} short or broken series (${s.closes.length} closes)`); continue; }
     ma[s.key] = s.key === 'TOTAL' ? { ...r.mem, checkedAt: now } : r.mem;
-    if (r.cross) events.push(r.cross);
+    events.push(...r.crosses);
   }
   return { ma, events, errors };
 }

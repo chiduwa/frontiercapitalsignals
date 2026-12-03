@@ -161,8 +161,10 @@ export function detect(states, mem, cfg) {
       const key = `${s.sym}|${side}|${w}`, last = memo.lastEvent[key];
       if (last && s.T - last < PROTOCOL.dedupe_hours * HOUR) continue;
       memo.lastEvent[key] = s.T;
+      const peers = states.filter((v) => !v.error && v.T === s.T);
+      const sameSide = peers.filter((v) => v[`side${w}`] === side);
       events.push({ kind: 'build', sym: s.sym, side, window: w, t: s.T, price: s.price, oi: s.oi, b: s[`b${w}`], r: s[`r${w}`], q: s[`q${w}`], sd: s.sd,
-        funding: s.funding, funding_hours: s.funding_hours, premium: s.premium, glob_ls: s.glob_ls, ls_q: s.ls_q, breadth: breadth[w][side].length, breadth_coins: breadth[w][side].map(short) });
+        funding: s.funding, funding_hours: s.funding_hours, premium: s.premium, glob_ls: s.glob_ls, ls_q: s.ls_q, breadth: sameSide.length, breadth_coins: sameSide.map((v) => short(v.sym)), breadth_observed: peers.length, breadth_asof_ms: s.T });
       if (w === 24 && finite(s.sd) && s.sd > 0) {   // every 24h build gets its own unwind search, as in E028
         memo.active.push({ sym: s.sym, side, t0: s.T, p0: s.price, oiHigh: s.oi, sd0: s.sd, last: s.T });
       }
@@ -231,9 +233,9 @@ export function formatBuild(ev, cfg) {
   const title = `${short(ev.sym)}: open interest ${pct(ev.b)} as price ${ev.r < 0 ? 'fell' : 'rose'} ${pct(ev.r).replace(/^[+-]/, '')} (${ev.window}h)`;
   const lines = [
     `Open interest ${pct(ev.b)} in ${ev.window}h (${topShare(ev.q)} for ${short(ev.sym)} over 180 days) while price ${ev.r < 0 ? 'fell' : 'rose'} ${pct(ev.r).replace(/^[+-]/, '')} (now ${fmtPrice(ev.price)}).`,
-    `Funding ${pctRaw(ev.funding, 4)}/${ev.funding_hours}h, premium ${pctRaw(ev.premium, 2)}, ${accountsPhrase(ev.sym, ev.glob_ls, ev.ls_q, cfg)}.`,
+    `Funding ${pctRaw(ev.funding, 4)}/${finite(ev.funding_hours) ? `${ev.funding_hours}h` : 'unknown interval'}, premium ${pctRaw(ev.premium, 2)}, ${accountsPhrase(ev.sym, ev.glob_ls, ev.ls_q, cfg)}.`,
     `Usually read as ${who} adding; the data cannot show who opened the positions.`,
-    `${ev.breadth} coin${ev.breadth === 1 ? '' : 's'} with the same pattern this hour${ev.breadth > 1 ? `: ${ev.breadth_coins.slice(0, 10).join(', ')}${ev.breadth > 10 ? ', ...' : ''}` : ''}.`,
+    `${ev.breadth} coin${ev.breadth === 1 ? '' : 's'} with the same pattern${finite(ev.breadth_asof_ms) ? ` at ${iso(ev.breadth_asof_ms).slice(0, 16).replace('T', ' ')} UTC (${ev.breadth_observed} coins reporting)` : ' this hour'}${ev.breadth > 1 ? `: ${ev.breadth_coins.slice(0, 10).join(', ')}${ev.breadth > 10 ? ', ...' : ''}` : ''}.`,
     historyLine(ev.sym, ev.side, cfg),
     ev.side === 'SHORT'
       ? 'E028: no reliable squeeze after short builds. Not a direction call.'
@@ -310,9 +312,13 @@ async function pool(items, n, fn) {
 export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pushMode = 'tracked', cfg = JSON.parse(readFileSync(CONFIG_PATH, 'utf8')), log = console.log, maCross = true }) {
   mkdirSync(dataDir, { recursive: true });
   const started = Date.now();
-  const premAll = await fetchJson(`${FAPI}/fapi/v1/premiumIndex`);
+  const venueContext = async (endpoint) => {
+    try { return await fetchJson(`${FAPI}/fapi/v1/${endpoint}`); }
+    catch (e) { log(`positioning-watch ${endpoint}: ${e.message || e}`); return null; }
+  };
+  const premAll = await venueContext('premiumIndex');
   const prem = new Map((Array.isArray(premAll) ? premAll : []).map((x) => [x.symbol, x]));
-  const finfo = await fetchJson(`${FAPI}/fapi/v1/fundingInfo`);
+  const finfo = await venueContext('fundingInfo');
   const fhours = new Map((Array.isArray(finfo) ? finfo : []).map((x) => [x.symbol, num(x.fundingIntervalHours)]));
   const syms = Object.keys(cfg.coins).sort();
   const states = await pool(syms, CONCURRENCY, async (sym) => {
@@ -330,7 +336,7 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
         optional('account_ratio', `${FAPI}/futures/data/globalLongShortAccountRatio?symbol=${sym}&period=1h&limit=1`),
         PROTOCOL.account_ratio.coins.includes(sym) ? optional('top_positions', `${FAPI}/futures/data/topLongShortPositionRatio?symbol=${sym}&period=1h&limit=1`) : null
       ]);
-      const st = coinState({ sym, oiRows, klineRows, prem: prem.get(sym), ls: Array.isArray(lsRows) ? lsRows.at(-1) : null, topPos: Array.isArray(topRows) ? topRows.at(-1) : null, fundingHours: fhours.get(sym) || 8, cfg, now });
+      const st = coinState({ sym, oiRows, klineRows, prem: prem.get(sym), ls: Array.isArray(lsRows) ? lsRows.at(-1) : null, topPos: Array.isArray(topRows) ? topRows.at(-1) : null, fundingHours: Array.isArray(finfo) ? (fhours.get(sym) || 8) : null, cfg, now });
       return missing.length && !st.error ? { ...st, missing: missing.sort() } : st;
     } catch (e) {
       return { sym, error: String(e?.message || e).slice(0, 120) };
@@ -357,7 +363,7 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
   const pushed = [];
   // Notes whose delivery failed are retried on later runs for PENDING_MAX_MS, then dropped (still in the events ledger).
   const pending = (mem.pending || []).filter((p) => now - p.created < PENDING_MAX_MS);
-  const failed = [];
+  const failed = post && pushMode !== 'off' ? [] : [...pending];
   const send = async (n) => { try { await post(n); return true; } catch (e) { log(`push failed: ${e?.message || e}`); return false; } };
   if (post && pushMode !== 'off') {
     for (const p of pending) if (!(await send({ title: p.title, message: p.message }))) failed.push(p);
