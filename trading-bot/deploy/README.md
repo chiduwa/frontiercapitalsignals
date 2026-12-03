@@ -242,6 +242,31 @@ sudo systemctl enable --now fcs-positioning-watch.timer
 sudo systemctl start fcs-positioning-watch.service && journalctl -u fcs-positioning-watch -n 5 --no-pager
 ```
 
+## Market log (added 2026-12-03)
+
+`fcs-market-log.timer` (hourly, :24 UTC) runs `signals-worker/scripts/market-logger.mjs`. It records public data that
+only exists live, so later lab studies have a history to test:
+
+- **Deribit options, BTC and ETH:** compact chain; ATM implied volatility at 7 and 30 days (constant maturity), 25-delta
+  risk reversal and butterfly, put/call open interest, max pain of the next and the largest near expiry; DVOL; the
+  dated-futures basis curve. Deltas are Black with Deribit's mark IV (they match Deribit's own greeks to 4 decimals).
+- **Other venues:** OKX, Bybit and Hyperliquid open interest (USD) and funding for every USDT perp; Binance OI for the
+  tracked coins and its share of the four-venue total; OKX and Bybit account long/short ratios for the tracked coins.
+- **Hyperliquid large accounts:** the top 100 by account value plus the top 50 by all-time PnL (leaderboard cached a day
+  in `hl-leaders.json`), their positions, and the per-coin long/short totals. Public on-chain data; kept on the host only.
+- **Borrow rates:** Binance margin VIP 0 and OKX lending/loan rates for stablecoins and the tracked coins.
+- **Premia:** Upbit KRW-USDT against USD/KRW, Upbit coin prices against Binance, Upbit's total KRW turnover, and
+  Coinbase BTC-USD and ETH-USD against Binance.
+
+Files: `/var/lib/fcs-market-log/summary-YYYY-MM.ndjson` (one line per run, the computed readings and per-source errors)
+and `rows-YYYY-MM-DD.ndjson.gz` (compact rows, one gzip member per run; `zcat` reads them whole). Each source fails on
+its own; the unit fails only when 6 or more of the 9 fail. No secrets, pushes, orders or D1.
+
+```sh
+sudo systemctl enable --now fcs-market-log.timer
+sudo systemctl start fcs-market-log.service && journalctl -u fcs-market-log -n 3 --no-pager
+```
+
 ### Recorder data quality update (2026-10-14)
 
 New liquidation rows have `schemaVersion: 2`, retain the complete exchange

@@ -1,0 +1,38 @@
+[Unit]
+Description=FrontierCapitalSignals: hourly market log (Deribit options, other venues, Hyperliquid large accounts, borrow rates, Korea/Coinbase premia)
+Documentation=https://github.com/chiduwa/frontiercapitalsignals/blob/main/signals-worker/scripts/market-logger.mjs
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Records public data that cannot be backfilled later (live-only sources), for
+# future lab studies. Appends to /var/lib/fcs-market-log: summary-YYYY-MM.ndjson
+# and rows-YYYY-MM-DD.ndjson.gz (about 1.5 MB a day). No secrets, no pushes, no
+# orders, no D1. Not under any trading lock: read-only.
+Type=oneshot
+User=fcsbot
+Group=fcsbot
+WorkingDirectory=/opt/fcs/signals-worker
+StateDirectory=fcs-market-log
+Environment=MARKET_LOG_DIR=/var/lib/fcs-market-log
+ExecStart=/usr/bin/node scripts/market-logger.mjs
+TimeoutStartSec=600
+MemoryMax=1G
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=fcs-market-log
