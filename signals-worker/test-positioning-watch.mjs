@@ -107,10 +107,11 @@ test('active builds expire after 72h without an unwind', () => {
 test('messages: facts, history, and never a direction call', () => {
   const ev = { sym: 'XLMUSDT', side: 'SHORT', window: 24, t: T, price: 0.1172, b: Math.log(1.075), r: Math.log(0.939), q: 0.955, funding: -0.00042, funding_hours: 8, premium: -0.0008, glob_ls: 0.99, breadth: 9, breadth_coins: ['BTC', 'ETH', 'SOL', 'XLM', 'FIL', 'ETC', 'SUI', 'ZRO', 'WLFI'] };
   const m = formatBuild(ev, cfg);
-  assert.equal(m.title, 'XLM: shorts building (24h)');
+  assert.equal(m.title, 'XLM: open interest +7.5% as price fell 6.1% (24h)');
+  assert.match(m.message, /Usually read as shorts adding; the data cannot show who opened the positions\./);
   assert.match(m.message, /Open interest \+7\.5% in 24h \(top 5% for XLM over 180 days\) while price fell 6\.1%/);
   assert.match(m.message, /Funding -0\.0420%\/8h/);
-  assert.match(m.message, /9 coins building shorts this hour: BTC, ETH/);
+  assert.match(m.message, /9 coins with the same pattern this hour: BTC, ETH/);
   assert.match(m.message, /74 past short builds/);
   assert.match(m.message, /Not a direction call\./);
   const u = formatUnwind({ sym: 'XLMUSDT', side: 'SHORT', t: T + 6 * HOUR, t0: T, p0: 0.1172, price: 0.1221, oi_off_high: Math.log(0.966), move: Math.log(0.1221 / 0.1172) });
@@ -137,14 +138,15 @@ test('runWatch: fetch to ledger to push; tracked only; one digest a day; no repe
   };
   const posts = [];
   const post = async (n) => { posts.push(n); };
-  const r1 = await runWatch({ fetchJson: async (u) => make(T)(u), post, dataDir: dir, now: T + 14 * 60_000, cfg, log: () => {} });
+  const cfg2 = { ...cfg, coins: { XLMUSDT: cfg.coins.XLMUSDT, FOOUSDT: cfg.coins.FOOUSDT } };   // explicit two-coin universe (Codex E028 review)
+  const r1 = await runWatch({ fetchJson: async (u) => make(T)(u), post, dataDir: dir, now: T + 14 * 60_000, cfg: cfg2, log: () => {} });
   assert.equal(r1.events.filter((e) => e.window === 24).length, 2);   // both coins build
   assert.equal(r1.pushed.length, 1);                                  // only the tracked coin pushes
   assert.ok(TRACKED.includes(r1.pushed[0].sym));
   assert.equal(posts.length, 2);                                      // the build push and the first digest of the day
-  assert.match(posts[0].title, /XLM: shorts building/);
+  assert.match(posts[0].title, /XLM: open interest \+[\d.]+% as price fell/);
   assert.match(posts[1].title, /Positioning digest: 2 short builds/);
-  const r2 = await runWatch({ fetchJson: async (u) => make(T + HOUR)(u), post, dataDir: dir, now: T + HOUR + 14 * 60_000, cfg, log: () => {} });
+  const r2 = await runWatch({ fetchJson: async (u) => make(T + HOUR)(u), post, dataDir: dir, now: T + HOUR + 14 * 60_000, cfg: cfg2, log: () => {} });
   assert.equal(r2.pushed.length, 0);
   assert.equal(posts.length, 2);
   const files = readdirSync(dir).sort();
@@ -156,7 +158,7 @@ test('runWatch: fetch to ledger to push; tracked only; one digest a day; no repe
   const dir2 = mkdtempSync(join(tmpdir(), 'fcs-positioning-test-'));
   t.after(() => rmSync(dir2, { recursive: true, force: true }));
   const before = posts.length;
-  await runWatch({ fetchJson: async (u) => make(T)(u), post: null, dataDir: dir2, now: T + 14 * 60_000, cfg, pushMode: 'off', log: () => {} });
+  await runWatch({ fetchJson: async (u) => make(T)(u), post: null, dataDir: dir2, now: T + 14 * 60_000, cfg: cfg2, pushMode: 'off', log: () => {} });
   assert.equal(posts.length, before);
 });
 
@@ -256,4 +258,51 @@ test('runWatch: an extreme BTC account ratio pushes once and triggers the digest
   assert.deepEqual(ev.map((e) => [e.kind, e.sym, e.zone, e.pushed]), [['accounts', 'BTCUSDT', 'HIGH', true]]);
   const st = readFileSync(join(dir, 'states-2026-12.ndjson'), 'utf8').trim().split('\n').map(JSON.parse);
   assert.ok(st[0].coins[0].lsq > 0.997 && st[0].coins[0].top_ls === 2.06);
+});
+
+test('runWatch: a failed account feed keeps the build; a failed push is retried next run, then dropped after 6h', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'fcs-positioning-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const make = (end) => {
+    const x = shortBuild(end);
+    return (url) => {
+      if (url.includes('/fapi/v1/premiumIndex')) return [{ symbol: 'XLMUSDT', lastFundingRate: '-0.00042', markPrice: '0.117', indexPrice: '0.1171' }];
+      if (url.includes('/fapi/v1/fundingInfo')) return [];
+      if (url.includes('openInterestHist')) return x.oiRows.slice(-80);
+      if (url.includes('/fapi/v1/klines')) return x.klines;
+      throw new Error('HTTP 429');   // account feeds refused
+    };
+  };
+  const xlm = { ...cfg, coins: { XLMUSDT: cfg.coins.XLMUSDT } };
+  const posts = []; let down = true;
+  const post = async (n) => { if (down) throw new Error('ntfy 503'); posts.push(n); };
+  const r1 = await runWatch({ fetchJson: async (u) => make(T)(u), post, dataDir: dir, now: T + 14 * 60_000, cfg: xlm, log: () => {} });
+  assert.equal(r1.events.filter((e) => e.window === 24).length, 1);   // build kept although the account feed failed
+  assert.equal(r1.pushed.length, 0);
+  const st = readFileSync(join(dir, 'states-2026-12.ndjson'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(st[0].coins[0].missing, ['account_ratio']);
+  assert.ok(!('error' in st[0].coins[0]));
+  down = false;   // next hour: delivery works; the undelivered build note and digest go out, marked delayed
+  await runWatch({ fetchJson: async (u) => make(T + HOUR)(u), post, dataDir: dir, now: T + HOUR + 14 * 60_000, cfg: xlm, log: () => {} });
+  assert.equal(posts.length, 2);
+  assert.match(posts[0].title, /XLM: open interest/);
+  assert.match(posts[0].message, /Delayed: first attempt \d\d:\d\d UTC failed/);
+  assert.match(posts[1].title, /Positioning digest/);
+  await runWatch({ fetchJson: async (u) => make(T + 2 * HOUR)(u), post, dataDir: dir, now: T + 2 * HOUR + 14 * 60_000, cfg: xlm, log: () => {} });
+  assert.equal(posts.length, 2);   // delivered once, not again
+  // a note that never gets through is dropped after 6h
+  const dir2 = mkdtempSync(join(tmpdir(), 'fcs-positioning-test-'));
+  t.after(() => rmSync(dir2, { recursive: true, force: true }));
+  down = true;
+  await runWatch({ fetchJson: async (u) => make(T)(u), post, dataDir: dir2, now: T + 14 * 60_000, cfg: xlm, log: () => {} });
+  down = false;
+  await runWatch({ fetchJson: async (u) => make(T + 7 * HOUR)(u), post, dataDir: dir2, now: T + 7 * HOUR + 14 * 60_000, cfg: xlm, log: () => {} });
+  assert.equal(posts.length, 2);
+});
+
+test('breadth counts only coins at the newest hour; a coin a bar behind is marked stale', () => {
+  const st = [{ sym: 'AUSDT', T, side24: 'SHORT' }, { sym: 'BUSDT', T, side24: 'SHORT' }, { sym: 'CUSDT', T: T - HOUR, side24: 'SHORT' }, { sym: 'DUSDT', error: 'x' }];
+  const b = breadthOf(st);
+  assert.deepEqual(b[24].SHORT, ['AUSDT', 'BUSDT']);
+  assert.equal(st[2].stale, true);
 });

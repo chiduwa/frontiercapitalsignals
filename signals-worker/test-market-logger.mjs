@@ -159,7 +159,13 @@ test('runLogger: every source logged, one failing source recorded, leaderboard c
     throw new Error(`unexpected ${url}`);
   };
   const r = await runLogger({ fetchJson, dataDir: dir, now: NOW, log: () => {}, pace: 0 });
-  assert.deepEqual(Object.keys(r.summary.errors), ['bybit']);
+  assert.deepEqual(Object.keys(r.summary.errors), ['bybit', 'account_ratios', 'borrow']);   // empty answers are not 'ok'
+  assert.equal(r.summary.errors.bybit, 'HTTP 503');
+  assert.equal(r.summary.errors.account_ratios, 'empty: no usable observations');
+  assert.equal(r.summary.observations.account_ratios, 0);
+  assert.ok(r.summary.observations.deribit > 0 && r.summary.observations.binance > 0 && r.summary.observations.premia > 0);
+  assert.equal(r.summary.venues.BTC.venues_with_oi, 3);
+  assert.equal(r.summary.venues.BTC.binance_share_all_four, null);   // a share of three venues is not the market share
   assert.equal(r.summary.deribit.BTC.iv30.atm, 50);
   assert.equal(r.summary.venues.BTC.total_oi_usd, 100 + 50000 + 100000);
   assert.equal(r.summary.hl_whales.coins.BTC.net_usd, -50000);

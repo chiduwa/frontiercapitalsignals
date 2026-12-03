@@ -31,6 +31,7 @@ export const PROTOCOL = Object.freeze({
   asof: 'latest hourly open-interest snapshot T with a closed 1h kline ending at T'
 });
 const MAX_STALE_MS = 2 * HOUR, MAX_RUN_MS = 240_000, CONCURRENCY = 6;
+const PENDING_MAX_MS = 6 * HOUR, PENDING_MAX = 5;   // undelivered notes: retry for 6h, keep at most 5
 const CONFIG_PATH = new URL('./positioning-monitor-config.json', import.meta.url);
 
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -112,9 +113,12 @@ export function coinState({ sym, oiRows, klineRows, prem, ls, topPos = null, fun
 }
 
 export function breadthOf(states) {
+  // "This hour" counts only coins whose latest bar is the newest hour seen this run; a coin a bar behind is marked stale.
   const b = { 24: { SHORT: [], LONG: [] }, 72: { SHORT: [], LONG: [] } };
+  const latest = Math.max(...states.filter((s) => !s.error && finite(s.T)).map((s) => s.T));
   for (const s of states) {
     if (s.error) continue;
+    if (finite(latest) && finite(s.T) && s.T < latest) { s.stale = true; continue; }
     if (s.side24) b[24][s.side24].push(s.sym);
     if (s.side72) b[72][s.side72].push(s.sym);
   }
@@ -218,11 +222,13 @@ function historyLine(sym, side, cfg) {
 
 export function formatBuild(ev, cfg) {
   const who = ev.side === 'SHORT' ? 'shorts' : 'longs';
-  const title = `${short(ev.sym)}: ${who} building (${ev.window}h)`;
+  // Facts in the title; open interest cannot show which side opened the new positions (Codex E028 review).
+  const title = `${short(ev.sym)}: open interest ${pct(ev.b)} as price ${ev.r < 0 ? 'fell' : 'rose'} ${pct(ev.r).replace(/^[+-]/, '')} (${ev.window}h)`;
   const lines = [
     `Open interest ${pct(ev.b)} in ${ev.window}h (${topShare(ev.q)} for ${short(ev.sym)} over 180 days) while price ${ev.r < 0 ? 'fell' : 'rose'} ${pct(ev.r).replace(/^[+-]/, '')} (now ${fmtPrice(ev.price)}).`,
     `Funding ${pctRaw(ev.funding, 4)}/${ev.funding_hours}h, premium ${pctRaw(ev.premium, 2)}, ${accountsPhrase(ev.sym, ev.glob_ls, ev.ls_q, cfg)}.`,
-    `${ev.breadth} coin${ev.breadth === 1 ? '' : 's'} building ${who} this hour${ev.breadth > 1 ? `: ${ev.breadth_coins.slice(0, 10).join(', ')}${ev.breadth > 10 ? ', ...' : ''}` : ''}.`,
+    `Usually read as ${who} adding; the data cannot show who opened the positions.`,
+    `${ev.breadth} coin${ev.breadth === 1 ? '' : 's'} with the same pattern this hour${ev.breadth > 1 ? `: ${ev.breadth_coins.slice(0, 10).join(', ')}${ev.breadth > 10 ? ', ...' : ''}` : ''}.`,
     historyLine(ev.sym, ev.side, cfg),
     ev.side === 'SHORT'
       ? 'E028: no reliable squeeze after short builds. Not a direction call.'
@@ -307,13 +313,20 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
   const states = await pool(syms, CONCURRENCY, async (sym) => {
     if (Date.now() - started > MAX_RUN_MS) return { sym, error: 'run deadline' };
     try {
+      // Price and OI are required; the account feeds are context, and a failure there must not drop the build (Codex E028 review).
+      const missing = [];
+      const optional = async (label, url) => {
+        try { const r = await fetchJson(url); if (Array.isArray(r) && r.length) return r; } catch { /* recorded below */ }
+        missing.push(label); return null;
+      };
       const [oiRows, klineRows, lsRows, topRows] = await Promise.all([
         fetchJson(`${FAPI}/futures/data/openInterestHist?symbol=${sym}&period=1h&limit=80`),
         fetchJson(`${FAPI}/fapi/v1/klines?symbol=${sym}&interval=1h&limit=200`),
-        fetchJson(`${FAPI}/futures/data/globalLongShortAccountRatio?symbol=${sym}&period=1h&limit=1`),
-        PROTOCOL.account_ratio.coins.includes(sym) ? fetchJson(`${FAPI}/futures/data/topLongShortPositionRatio?symbol=${sym}&period=1h&limit=1`) : null
+        optional('account_ratio', `${FAPI}/futures/data/globalLongShortAccountRatio?symbol=${sym}&period=1h&limit=1`),
+        PROTOCOL.account_ratio.coins.includes(sym) ? optional('top_positions', `${FAPI}/futures/data/topLongShortPositionRatio?symbol=${sym}&period=1h&limit=1`) : null
       ]);
-      return coinState({ sym, oiRows, klineRows, prem: prem.get(sym), ls: Array.isArray(lsRows) ? lsRows.at(-1) : null, topPos: Array.isArray(topRows) ? topRows.at(-1) : null, fundingHours: fhours.get(sym) || 8, cfg, now });
+      const st = coinState({ sym, oiRows, klineRows, prem: prem.get(sym), ls: Array.isArray(lsRows) ? lsRows.at(-1) : null, topPos: Array.isArray(topRows) ? topRows.at(-1) : null, fundingHours: fhours.get(sym) || 8, cfg, now });
+      return missing.length && !st.error ? { ...st, missing: missing.sort() } : st;
     } catch (e) {
       return { sym, error: String(e?.message || e).slice(0, 120) };
     }
@@ -327,10 +340,18 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
     ...accounts.filter((a) => pushable(a.sym)).map((a) => ({ e: a, n: formatAccounts(a, cfg) }))
   ];   // overlapping builds can unwind in the same hour: one push
   const pushed = [];
+  // Notes whose delivery failed are retried on later runs for PENDING_MAX_MS, then dropped (still in the events ledger).
+  const pending = (mem.pending || []).filter((p) => now - p.created < PENDING_MAX_MS);
+  const failed = [];
+  const send = async (n) => { try { await post(n); return true; } catch (e) { log(`push failed: ${e?.message || e}`); return false; } };
+  if (post && pushMode !== 'off') {
+    for (const p of pending) if (!(await send({ title: p.title, message: p.message }))) failed.push(p);
+  }
   if (toPush.length && post) {
     const n = toPush.length === 1 ? toPush[0].n
       : { title: `Positioning: ${toPush.map((x) => x.n.title).join(' | ')}`.slice(0, 180), message: toPush.map((x) => `${x.n.title}\n${x.n.message}`).join('\n\n') };
-    try { await post(n); pushed.push(...toPush.map((x) => x.e)); } catch (e) { log(`push failed: ${e?.message || e}`); }
+    if (await send(n)) pushed.push(...toPush.map((x) => x.e));
+    else failed.push({ title: n.title, message: `${n.message}\n(Delayed: first attempt ${iso(now).slice(11, 16)} UTC failed.)`, created: now });
   }
   // daily digest: first run of each UTC day, only when something is building
   let digest = null;
@@ -342,7 +363,7 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
     const any = breadth[24].SHORT.length + breadth[24].LONG.length + breadth[72].SHORT.length + breadth[72].LONG.length + (extreme ? 1 : 0);
     if (any && post && pushMode !== 'off') {
       digest = formatDigest(states, breadth, cfg);
-      try { await post(digest); } catch (e) { log(`digest failed: ${e?.message || e}`); digest = { ...digest, error: true }; }
+      if (!(await send(digest))) { failed.push({ title: digest.title, message: digest.message, created: now }); digest = { ...digest, error: true }; }
     }
   }
   const runAt = iso(now);
@@ -350,12 +371,13 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
   for (const x of [...events, ...unwinds, ...accounts]) {
     appendFileSync(monthFile(dataDir, 'events', now), JSON.stringify({ run_at: runAt, protocol: PROTOCOL.id, ...x, t_iso: iso(x.t), tracked: TRACKED.includes(x.sym), pushed: pushedSet.has(x) }) + '\n');
   }
+  next.pending = failed.slice(-PENDING_MAX);
   const compact = states.map((s) => (s.error ? { sym: s.sym, error: s.error }
-    : { sym: s.sym, T: s.T, oi: s.oi, price: s.price, sd: s.sd, b24: s.b24, b72: s.b72, r24: s.r24, r72: s.r72, q24: s.q24, q72: s.q72, s24: s.side24, s72: s.side72, funding: s.funding, premium: s.premium, ls: s.glob_ls, lsq: s.ls_q, top_ls: s.top_pos_ls }));
+    : { sym: s.sym, T: s.T, oi: s.oi, price: s.price, sd: s.sd, b24: s.b24, b72: s.b72, r24: s.r24, r72: s.r72, q24: s.q24, q72: s.q72, s24: s.side24, s72: s.side72, funding: s.funding, premium: s.premium, ls: s.glob_ls, lsq: s.ls_q, top_ls: s.top_pos_ls, ...(s.missing ? { missing: s.missing } : {}), ...(s.stale ? { stale: true } : {}) }));
   appendFileSync(monthFile(dataDir, 'states', now), JSON.stringify({ run_at: runAt, protocol: PROTOCOL.id, config_window_end: cfg.quantile_window_end, coins: compact, breadth: { 24: { SHORT: breadth[24].SHORT, LONG: breadth[24].LONG }, 72: { SHORT: breadth[72].SHORT, LONG: breadth[72].LONG } }, digest: digest ? digest.title : null }) + '\n');
   saveMem(dataDir, next);
   const errs = states.filter((s) => s.error);
-  log(`positioning-watch ${runAt}: ${states.length - errs.length}/${states.length} coins, builds ${events.length}, unwinds ${unwinds.length}, account extremes ${accounts.length}, pushed ${pushed.length}${digest ? ', digest' : ''}${errs.length ? `, errors: ${errs.slice(0, 5).map((s) => `${s.sym} ${s.error}`).join('; ')}` : ''}`);
+  log(`positioning-watch ${runAt}: ${states.length - errs.length}/${states.length} coins, builds ${events.length}, unwinds ${unwinds.length}, account extremes ${accounts.length}, pushed ${pushed.length}${digest ? ', digest' : ''}${next.pending.length ? `, pending ${next.pending.length}` : ''}${states.some((s) => s.missing) ? `, context missing: ${states.filter((s) => s.missing).map((s) => short(s.sym)).join(' ')}` : ''}${errs.length ? `, errors: ${errs.slice(0, 5).map((s) => `${s.sym} ${s.error}`).join('; ')}` : ''}`);
   return { states, events, unwinds, accounts, pushed, digest, breadth };
 }
 

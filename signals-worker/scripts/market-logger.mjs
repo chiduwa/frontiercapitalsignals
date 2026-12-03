@@ -27,6 +27,7 @@ const LEADERS = { by_value: 100, by_pnl: 50, min_value_for_pnl: 1e6, refresh_ms:
 const MONTHS = { JAN: 0, FEB: 1, MAR: 2, APR: 3, MAY: 4, JUN: 5, JUL: 6, AUG: 7, SEP: 8, OCT: 9, NOV: 10, DEC: 11 };
 
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
+const countFinite = (v) => (v == null ? 0 : typeof v === 'number' ? (Number.isFinite(v) ? 1 : 0) : typeof v === 'object' ? Object.values(v).reduce((a, x) => a + countFinite(x), 0) : 0);
 export function num(v) {
   if (typeof v === 'number') return Number.isFinite(v) ? v : null;
   if (typeof v !== 'string' || v.trim() === '') return null;
@@ -168,6 +169,7 @@ export function venueSummary(okx, bybit, hl, binance) {
     const total = parts.reduce((a, v) => a + v, 0);
     out[c] = { binance: n || null, okx: o ? { oi_usd: o.oi_usd, funding: o.funding } : null, bybit: b ? { oi_usd: b.oi_usd, funding: b.funding, fh: b.fh } : null,
       hl: h ? { oi_usd: h.oi_usd, funding_1h: h.funding_1h, premium: h.premium } : null, total_oi_usd: parts.length ? Math.round(total) : null,
+      venues_with_oi: parts.length, binance_share_all_four: parts.length === 4 && finite(n?.oi_usd) && total > 0 ? r6(n.oi_usd / total) : null,
       binance_share: finite(n?.oi_usd) && total > 0 ? r6(n.oi_usd / total) : null };
   }
   return out;
@@ -253,9 +255,17 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export async function runLogger({ fetchJson, dataDir, now = Date.now(), log = console.log, pace = 400 }) {
   mkdirSync(dataDir, { recursive: true });
   const t0 = Date.now(), errors = {}, timings = {}, summary = { run_at: iso(now), version: VERSION }, rows = [];
-  const step = async (name, fn) => {
-    const s = Date.now();
-    try { await fn(); } catch (e) { errors[name] = String(e?.message || e).slice(0, 160); }
+  // A source counts as ok only if it produced usable observations: new rows, or finite numbers in what `usable` returns.
+  // An empty answer of the right type is logged as 'empty', not ok (Codex E028 review).
+  const observations = {};
+  const step = async (name, fn, usable = null) => {
+    const s = Date.now(), r0 = rows.length;
+    try {
+      await fn();
+      const n = rows.length - r0 + countFinite(usable ? usable() : null);
+      observations[name] = n;
+      if (n === 0) errors[name] = 'empty: no usable observations';
+    } catch (e) { errors[name] = String(e?.message || e).slice(0, 160); observations[name] = 0; }
     timings[name] = Date.now() - s;
   };
   const need = (v, what) => { if (v == null) throw new Error(`${what}: no data`); return v; };
@@ -296,7 +306,7 @@ export async function runLogger({ fetchJson, dataDir, now = Date.now(), log = co
     });
     const spot = await fetchJson('https://api.binance.com/api/v3/ticker/price');
     for (const x of Array.isArray(spot) ? spot : []) if (/USDT$/.test(x.symbol)) binanceSpot[x.symbol] = num(x.price);
-  });
+  }, () => ({ binance, n_spot: Object.values(binanceSpot).filter(finite).length }));
   summary.venues = venueSummary(okx, bybit, hl, binance);
 
   await step('account_ratios', async () => {
@@ -310,7 +320,7 @@ export async function runLogger({ fetchJson, dataDir, now = Date.now(), log = co
       summary.account_ratios[c] = { bybit: br && num(br.sellRatio) > 0 ? r6(num(br.buyRatio) / num(br.sellRatio)) : null, okx: or ? num(or[1]) : null };
       await sleep(pace);
     }
-  });
+  }, () => summary.account_ratios);
 
   await step('hl_whales', async () => {
     const p = join(dataDir, 'hl-leaders.json');
@@ -335,7 +345,7 @@ export async function runLogger({ fetchJson, dataDir, now = Date.now(), log = co
     const oq = await fetchJson('https://www.okx.com/api/v5/public/interest-rate-loan-quota');
     if (!bn && !ol && !oq) throw new Error('no borrow source answered');
     summary.borrow = borrowSummary(bn?.data, ol?.data, oq?.data);
-  });
+  }, () => summary.borrow);
 
   await step('premia', async () => {
     const mk = need(await fetchJson('https://api.upbit.com/v1/market/all?isDetails=false'), 'upbit markets');
@@ -351,9 +361,9 @@ export async function runLogger({ fetchJson, dataDir, now = Date.now(), log = co
     for (const pr of ['BTC-USD', 'ETH-USD', 'USDT-USD']) coinbase[pr] = num((await fetchJson(`https://api.exchange.coinbase.com/products/${pr}/ticker`))?.price);
     summary.premia = premiaSummary({ upbit: tick, usdKrw: num(fx?.data?.rates?.KRW), binanceSpot, coinbase });
     rows.push(...tick.map((t) => ({ src: 'upbit', i: t.market, p: num(t.trade_price), turnover_24h: num(t.acc_trade_price_24h) })));
-  });
+  }, () => summary.premia);
 
-  summary.errors = errors; summary.ms = timings; summary.total_ms = Date.now() - t0; summary.rows = rows.length;
+  summary.errors = errors; summary.observations = observations; summary.ms = timings; summary.total_ms = Date.now() - t0; summary.rows = rows.length;
   appendFileSync(join(dataDir, `summary-${iso(now).slice(0, 7)}.ndjson`), JSON.stringify(summary) + '\n');
   const body = [JSON.stringify({ src: 'run', run_at: iso(now), version: VERSION }), ...rows.map((r) => JSON.stringify(r))].join('\n') + '\n';
   appendFileSync(join(dataDir, `rows-${iso(now).slice(0, 10)}.ndjson.gz`), gzipSync(body));
