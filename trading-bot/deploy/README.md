@@ -356,3 +356,30 @@ sudo systemctl restart fcs-liquidation-collector.service
 sudo systemctl start fcs-fuel-shadow.service
 systemctl show fcs-liquidation-collector.service fcs-fuel-shadow.service -p ActiveState -p Result
 ```
+
+## Event watch (added 2026-12-05, owner decision L29)
+
+`fcs-event-watch.timer` (every minute, :20 s) runs `signals-worker/scripts/event-watch.mjs` with
+`EVENT_SOURCES=binance,upbit-markets`. It reads Binance's public announcement lists (catalog 48 every run; 49 and 161
+every 5 minutes) and Upbit's public market list, and logs every classified event to `/var/lib/fcs-events/events-YYYY-MM.ndjson`.
+
+- **Pushed for every coin:** a new Binance USDⓈ-M perpetual (TradFi and pre-IPO contracts excluded), a new Binance spot
+  listing, a new Upbit KRW market. Each push carries Binance prices (1h, 24h, 7d; spot and perp availability) and the base
+  rate: lab E029 for Binance events, `signals-worker/docs/LOWCAP_SPIKES.md` section 7 for Upbit KRW listings.
+- **Pushed for the tracked coins plus `EVENT_EXTRA_COINS` (comma list in the env file):** Binance Monitoring Tags and
+  delistings, Upbit warning flags and removed KRW markets. Logged for every coin.
+- **Not pushed:** the first read of each source (it records what is there), anything first seen more than 24 hours after
+  posting (logged `stale`), new Upbit BTC/USDT-only markets (logged `upbit_other`).
+- **Wording:** facts and history, never a forecast or "buy"/"sell". None of these was tested as a signal from the moment
+  of the push.
+- **Health:** a source that fails every read for 3 hours sends one note, repeated daily while it lasts. Failed pushes are
+  retried for 6 hours. Journal: a line per event, a heartbeat each hour (`journalctl -t fcs-event-watch`).
+- **Upbit's notice board** (`api-manager.upbit.com`) answers this host with 403, so the early Upbit signal (the notice,
+  usually 1-3 hours before the KRW market opens) runs on the owner's Mac instead:
+  `bash signals-worker/scripts/mac/install-upbit-notices.sh <ntfy-topic>` (`--remove` to uninstall).
+- `EVENT_PUSH=off` in the env file makes it log only. Tests: `signals-worker/test-event-watch.mjs`.
+
+```sh
+sudo systemctl enable --now fcs-event-watch.timer
+journalctl -t fcs-event-watch -n 5 --no-pager
+```

@@ -1,0 +1,14 @@
+[Unit]
+Description=Event watch every minute at :20 seconds (Binance announcements, Upbit markets)
+Documentation=https://github.com/chiduwa/frontiercapitalsignals/blob/main/signals-worker/scripts/event-watch.mjs
+
+[Timer]
+# Upbit's KRW-listing move happens within minutes, so the read is every minute. Binance catalog 48 (listings, perps) is
+# read every run; 49 and 161 (tags, delistings) every 5 minutes, about 1.4 Binance requests a minute in all.
+OnCalendar=*-*-* *:*:20 UTC
+AccuracySec=1s
+Persistent=false
+Unit=fcs-event-watch.service
+
+[Install]
+WantedBy=timers.target

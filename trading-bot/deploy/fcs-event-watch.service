@@ -1,0 +1,43 @@
+[Unit]
+Description=FrontierCapitalSignals: event watch (Binance announcements, Upbit markets; ntfy within about a minute)
+Documentation=https://github.com/chiduwa/frontiercapitalsignals/blob/main/signals-worker/scripts/event-watch.mjs
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Reads Binance's public announcement lists and Upbit's public market list, appends every classified event to
+# /var/lib/fcs-events, and pushes listings, perpetuals and (for the tracked coins plus EVENT_EXTRA_COINS) warnings and
+# delistings to NTFY_TOPIC with the lab's base rates (EVENT_PUSH=off for log only). Owner decision L29
+# (fcs-forecasting-lab, 2026-12-05), evidence E029 and LOWCAP_SPIKES.md. Upbit's notice board refuses this host (403):
+# that source runs on the Mac (signals-worker/scripts/mac/). No orders, no D1, no keys. Not under any trading lock.
+Type=oneshot
+User=fcsbot
+Group=fcsbot
+WorkingDirectory=/opt/fcs/signals-worker
+Environment=EVENT_DATA_DIR=/var/lib/fcs-events
+Environment=EVENT_SOURCES=binance,upbit-markets
+EnvironmentFile=/etc/fcs-trading-bot.env
+StateDirectory=fcs-events
+ExecStart=/usr/bin/node scripts/event-watch.mjs
+TimeoutStartSec=55
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+# Runs every minute: keep systemd's own start/stop lines out of the journal, keep the script's (notice level).
+SyslogLevel=notice
+LogLevelMax=notice
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=fcs-event-watch
