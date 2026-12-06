@@ -80,6 +80,7 @@ if ! sudo -u "$RUN_USER" node --check "$STAGE_DIR/trading-bot/src/index.mjs" >"$
    || ! sudo -u "$RUN_USER" node --check "$STAGE_DIR/signals-worker/scripts/fuel-shadow.mjs" >>"$TEST_LOG" 2>&1 \
    || ! sudo -u "$RUN_USER" node --check "$STAGE_DIR/signals-worker/scripts/liquidation-collector.mjs" >>"$TEST_LOG" 2>&1 \
    || ! sudo -u "$RUN_USER" node --check "$STAGE_DIR/signals-worker/scripts/flash-shadow.mjs" >>"$TEST_LOG" 2>&1 \
+   || ! sudo -u "$RUN_USER" node --check "$STAGE_DIR/signals-worker/scripts/cycle-watch.mjs" >>"$TEST_LOG" 2>&1 \
    || ! sudo -u "$RUN_USER" node --check "$STAGE_DIR/signals-worker/scripts/event-watch.mjs" >>"$TEST_LOG" 2>&1 \
    || ! sudo -u "$RUN_USER" node --check "$STAGE_DIR/signals-worker/scripts/range-watch.mjs" >>"$TEST_LOG" 2>&1 \
    || ! sudo -u "$RUN_USER" node --check "$STAGE_DIR/signals-worker/scripts/standout-watch.mjs" >>"$TEST_LOG" 2>&1 \
@@ -92,6 +93,7 @@ if ! sudo -u "$RUN_USER" node --check "$STAGE_DIR/trading-bot/src/index.mjs" >"$
       "$STAGE_DIR/signals-worker/test-market-logger.mjs" \
       "$STAGE_DIR/signals-worker/test-flash-shadow.mjs" \
       "$STAGE_DIR/signals-worker/test-ma-cross.mjs" \
+      "$STAGE_DIR/signals-worker/test-cycle-watch.mjs" \
       "$STAGE_DIR/signals-worker/test-event-watch.mjs" \
       "$STAGE_DIR/signals-worker/test-range-watch.mjs" \
       "$STAGE_DIR/signals-worker/test-swing-turns.mjs" \

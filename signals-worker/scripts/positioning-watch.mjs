@@ -16,6 +16,9 @@
 // comes up"): once per UTC daily close, the 50/200-day cross state of the tracked coins and the total market
 // (scripts/ma-cross.mjs). A new cross is pushed once, with the averages, whether it flips back if the price holds,
 // the coin's earlier crosses and the tested record (no edge since 2019). Fact wording; no direction.
+// Long cycle (Kwame, 2026-12-06: "make sure we never miss obvious patterns like that again"): same daily step,
+// BTC, ETH, XLM and the total market against their own past cycles (scripts/cycle-watch.mjs): a push when a depth,
+// timing, 200-week or halving-clock marker is crossed, and a card every Monday. History with n; no direction.
 // No D1 reads or writes, no orders. Pushes: tracked coins only (POSITIONING_PUSH=tracked, default),
 // all coins (all) or none (off, shadow only). Every run appends to monthly NDJSON files.
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync, renameSync, existsSync } from 'node:fs';
@@ -23,6 +26,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { maCrossCheck, formatCrosses } from './ma-cross.mjs';
 import { swingCheck, formatSwings } from './swing-turns.mjs';
+import { btcThirdHourly, cycleCheck, formatCycleEvents } from './cycle-watch.mjs';
 
 const HOUR = 3_600_000;
 const FAPI = 'https://fapi.binance.com';
@@ -328,7 +332,7 @@ async function pool(items, n, fn) {
   return out;
 }
 
-export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pushMode = 'tracked', cfg = JSON.parse(readFileSync(CONFIG_PATH, 'utf8')), log = console.log, maCross = true, swing = maCross }) {
+export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pushMode = 'tracked', cfg = JSON.parse(readFileSync(CONFIG_PATH, 'utf8')), log = console.log, maCross = true, swing = maCross, cycle = maCross }) {
   mkdirSync(dataDir, { recursive: true });
   const started = Date.now();
   const venueContext = async (endpoint) => {
@@ -339,6 +343,7 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
   const prem = new Map((Array.isArray(premAll) ? premAll : []).map((x) => [x.symbol, x]));
   const finfo = await venueContext('fundingInfo');
   const fhours = new Map((Array.isArray(finfo) ? finfo : []).map((x) => [x.symbol, num(x.fundingIntervalHours)]));
+  let btcHourly = Promise.resolve([]);
   const syms = Object.keys(cfg.coins).sort();
   const states = await pool(syms, CONCURRENCY, async (sym) => {
     if (Date.now() - started > MAX_RUN_MS) return { sym, error: 'run deadline' };
@@ -349,9 +354,11 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
         try { const r = await fetchJson(url); if (Array.isArray(r) && r.length) return r; } catch { /* recorded below */ }
         missing.push(label); return null;
       };
+      const hourlyCandles = Promise.resolve(fetchJson(`${FAPI}/fapi/v1/klines?symbol=${sym}&interval=1h&limit=200`));
+      if (sym === 'BTCUSDT') btcHourly = hourlyCandles.catch(() => []);
       const [oiRows, klineRows, lsRows, topRows] = await Promise.all([
         fetchJson(`${FAPI}/futures/data/openInterestHist?symbol=${sym}&period=1h&limit=80`),
-        fetchJson(`${FAPI}/fapi/v1/klines?symbol=${sym}&interval=1h&limit=200`),
+        hourlyCandles,
         optional('account_ratio', `${FAPI}/futures/data/globalLongShortAccountRatio?symbol=${sym}&period=1h&limit=1`),
         PROTOCOL.account_ratio.coins.includes(sym) ? optional('top_positions', `${FAPI}/futures/data/topLongShortPositionRatio?symbol=${sym}&period=1h&limit=1`) : null
       ]);
@@ -386,6 +393,21 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
       if (r.errors.length) log(`swing-turns: ${r.errors.slice(0, 4).join('; ')}`);
     } catch (e) { log(`swing-turns failed: ${e?.message || e}`); }
   }
+  // Long cycle, same daily step and the same daily candles (Kwame, 2026-12-06): markers crossed, and the Monday card.
+  let cycles = [], cycleCard = null;
+  next.cycle = mem.cycle || {};
+  if (cycle) {
+    try {
+      const r = await cycleCheck({ fetchJson: fetchDaily, prev: next.cycle, now });
+      next.cycle = r.cycle; cycleCard = r.card;
+      const snap = next.cycle.BTCUSDT?.snap, previousHourly = mem.cycle?.btcHourly;
+      cycles = r.events.filter(e => !(e.type === 'oneThird' && previousHourly?.topDate === snap?.topDate && previousHourly?.[e.stage]));
+      const hourly = btcThirdHourly(await btcHourly, snap, previousHourly, now);
+      next.cycle.btcHourly = hourly.mem;
+      cycles.push(...hourly.events);
+      if (r.errors.length) log(`cycle-watch: ${r.errors.slice(0, 4).join('; ')}`);
+    } catch (e) { log(`cycle-watch failed: ${e?.message || e}`); }
+  }
   const pushable = (sym) => pushMode === 'all' || (pushMode === 'tracked' && TRACKED.includes(sym));
   const toPush = [
     ...events.filter((e) => e.window === 24 && pushable(e.sym)).map((e) => ({ e, n: formatBuild(e, cfg) })),
@@ -418,6 +440,15 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
     if (await send(n)) pushed.push(...swings);
     else failed.push({ title: n.title, message: `${n.message}\n(Delayed: first attempt ${iso(now).slice(11, 16)} UTC failed.)`, created: now });
   }
+  // long-cycle markers, then the Monday card; each its own push, retried like the others
+  if (cycles.length && post && pushMode !== 'off') {
+    const n = formatCycleEvents(cycles);
+    if (await send(n)) pushed.push(...cycles);
+    else failed.push({ title: n.title, message: `${n.message}\n(Delayed: first attempt ${iso(now).slice(11, 16)} UTC failed.)`, created: now });
+  }
+  if (cycleCard && post && pushMode !== 'off') {
+    if (!(await send(cycleCard))) failed.push({ title: cycleCard.title, message: `${cycleCard.message}\n(Delayed: first attempt ${iso(now).slice(11, 16)} UTC failed.)`, created: now });
+  }
   // daily digest: first run of each UTC day, only when something is building
   let digest = null;
   const today = iso(now).slice(0, 10);
@@ -433,7 +464,7 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
   }
   const runAt = iso(now);
   const pushedSet = new Set(pushed);
-  for (const x of [...events, ...unwinds, ...accounts, ...crosses, ...swings]) {
+  for (const x of [...events, ...unwinds, ...accounts, ...crosses, ...swings, ...cycles]) {
     appendFileSync(monthFile(dataDir, 'events', now), JSON.stringify({ run_at: runAt, protocol: PROTOCOL.id, ...x, t_iso: iso(x.t), tracked: TRACKED.includes(x.sym), pushed: pushedSet.has(x) }) + '\n');
   }
   next.pending = failed.slice(-PENDING_MAX);
@@ -442,8 +473,8 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
   appendFileSync(monthFile(dataDir, 'states', now), JSON.stringify({ run_at: runAt, protocol: PROTOCOL.id, config_window_end: cfg.quantile_window_end, coins: compact, breadth: { 24: { SHORT: breadth[24].SHORT, LONG: breadth[24].LONG }, 72: { SHORT: breadth[72].SHORT, LONG: breadth[72].LONG } }, digest: digest ? digest.title : null }) + '\n');
   saveMem(dataDir, next);
   const errs = states.filter((s) => s.error);
-  log(`positioning-watch ${runAt}: ${states.length - errs.length}/${states.length} coins, builds ${events.length}, unwinds ${unwinds.length}, account extremes ${accounts.length}${crosses.length ? `, MA crosses ${crosses.map((c) => `${short(c.sym)} ${c.type}`).join(' ')}` : ''}${swings.length ? `, swing turns ${swings.map((x) => `${short(x.sym)} ${x.phase}`).join(' ')}` : ''}, pushed ${pushed.length}${digest ? ', digest' : ''}${next.pending.length ? `, pending ${next.pending.length}` : ''}${states.some((s) => s.missing) ? `, context missing: ${states.filter((s) => s.missing).map((s) => short(s.sym)).join(' ')}` : ''}${errs.length ? `, errors: ${errs.slice(0, 5).map((s) => `${s.sym} ${s.error}`).join('; ')}` : ''}`);
-  return { states, events, unwinds, accounts, crosses, swings, pushed, digest, breadth };
+  log(`positioning-watch ${runAt}: ${states.length - errs.length}/${states.length} coins, builds ${events.length}, unwinds ${unwinds.length}, account extremes ${accounts.length}${crosses.length ? `, MA crosses ${crosses.map((c) => `${short(c.sym)} ${c.type}`).join(' ')}` : ''}${swings.length ? `, swing turns ${swings.map((x) => `${short(x.sym)} ${x.phase}`).join(' ')}` : ''}${cycles.length ? `, long-cycle ${cycles.map((x) => `${short(x.sym)} ${x.type}`).join(' ')}` : ''}${cycleCard ? ', cycle card' : ''}, pushed ${pushed.length}${digest ? ', digest' : ''}${next.pending.length ? `, pending ${next.pending.length}` : ''}${states.some((s) => s.missing) ? `, context missing: ${states.filter((s) => s.missing).map((s) => short(s.sym)).join(' ')}` : ''}${errs.length ? `, errors: ${errs.slice(0, 5).map((s) => `${s.sym} ${s.error}`).join('; ')}` : ''}`);
+  return { states, events, unwinds, accounts, crosses, swings, cycles, cycleCard, pushed, digest, breadth };
 }
 
 async function fetchJsonLive(url, tries = 3) {
