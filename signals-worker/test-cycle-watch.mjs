@@ -236,3 +236,24 @@ test('hourly lows warn during the day; a live candle and a repeated poll cannot 
   assert.deepEqual(btcThirdHourly(bars, snap, next.mem, start+3*hour).events, []);
   assert.equal(snap.third.closeBelow, undefined);
 });
+
+test('positioning delivers the hourly touch once even if BTC open interest is down', async (t) => {
+  const hour = 3600000, now = Date.parse('2026-12-06T08:14:00Z'), dir = mkdtempSync(join(tmpdir(), 'btc-third-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const baseFetch = fakeFetch(now, []);
+  const fetchJson = async url => {
+    if (url.includes('openInterestHist')) throw Error('HTTP 503');
+    if (url.includes('interval=1h')) {
+      const o = Date.parse('2026-12-06T07:00Z');
+      return [[o, 43500, 43600, 40500, 43200, 0, o+hour-1]];
+    }
+    return baseFetch(url);
+  };
+  const notices = [], args = { now, cfg: { coins: { BTCUSDT: {} } }, dataDir: dir, fetchJson,
+    post: async n => notices.push(n), log: () => {} };
+  const first = await runWatch(args);
+  assert.ok(first.cycles.some(e => e.stage === 'touch' && e.hourlyLow === 40500));
+  assert.ok(notices.some(n => n.title.includes('touched one-third')));
+  const again = await runWatch({ ...args, now: now + hour });
+  assert.equal(again.cycles.length, 0);
+});

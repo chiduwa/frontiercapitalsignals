@@ -343,7 +343,7 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
   const prem = new Map((Array.isArray(premAll) ? premAll : []).map((x) => [x.symbol, x]));
   const finfo = await venueContext('fundingInfo');
   const fhours = new Map((Array.isArray(finfo) ? finfo : []).map((x) => [x.symbol, num(x.fundingIntervalHours)]));
-  let btcHourly = [];
+  let btcHourly = Promise.resolve([]);
   const syms = Object.keys(cfg.coins).sort();
   const states = await pool(syms, CONCURRENCY, async (sym) => {
     if (Date.now() - started > MAX_RUN_MS) return { sym, error: 'run deadline' };
@@ -354,13 +354,14 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
         try { const r = await fetchJson(url); if (Array.isArray(r) && r.length) return r; } catch { /* recorded below */ }
         missing.push(label); return null;
       };
+      const hourlyCandles = Promise.resolve(fetchJson(`${FAPI}/fapi/v1/klines?symbol=${sym}&interval=1h&limit=200`));
+      if (sym === 'BTCUSDT') btcHourly = hourlyCandles.catch(() => []);
       const [oiRows, klineRows, lsRows, topRows] = await Promise.all([
         fetchJson(`${FAPI}/futures/data/openInterestHist?symbol=${sym}&period=1h&limit=80`),
-        fetchJson(`${FAPI}/fapi/v1/klines?symbol=${sym}&interval=1h&limit=200`),
+        hourlyCandles,
         optional('account_ratio', `${FAPI}/futures/data/globalLongShortAccountRatio?symbol=${sym}&period=1h&limit=1`),
         PROTOCOL.account_ratio.coins.includes(sym) ? optional('top_positions', `${FAPI}/futures/data/topLongShortPositionRatio?symbol=${sym}&period=1h&limit=1`) : null
       ]);
-      if (sym === 'BTCUSDT') btcHourly = klineRows;
       const st = coinState({ sym, oiRows, klineRows, prem: prem.get(sym), ls: Array.isArray(lsRows) ? lsRows.at(-1) : null, topPos: Array.isArray(topRows) ? topRows.at(-1) : null, fundingHours: Array.isArray(finfo) ? (fhours.get(sym) || 8) : null, cfg, now });
       return missing.length && !st.error ? { ...st, missing: missing.sort() } : st;
     } catch (e) {
@@ -401,7 +402,7 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
       next.cycle = r.cycle; cycleCard = r.card;
       const snap = next.cycle.BTCUSDT?.snap, previousHourly = mem.cycle?.btcHourly;
       cycles = r.events.filter(e => !(e.type === 'oneThird' && previousHourly?.topDate === snap?.topDate && previousHourly?.[e.stage]));
-      const hourly = btcThirdHourly(btcHourly, snap, previousHourly, now);
+      const hourly = btcThirdHourly(await btcHourly, snap, previousHourly, now);
       next.cycle.btcHourly = hourly.mem;
       cycles.push(...hourly.events);
       if (r.errors.length) log(`cycle-watch: ${r.errors.slice(0, 4).join('; ')}`);
