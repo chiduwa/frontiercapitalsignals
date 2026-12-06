@@ -92,7 +92,7 @@ export async function binanceDaily(fetchJson, sym, now) {
   const closed = (Array.isArray(k) ? k : []).filter((r) => Number(r[6]) < now);
   return { key: sym, label: sym.replace(/USDT$/, ''), dates: closed.map((r) => isoDay(Number(r[0]))), closes: closed.map((r) => Number(r[4])), source: 'Binance futures' };
 }
-async function totalDaily(fetchJson, now) {
+export async function totalDaily(fetchJson, now) {
   const end = Math.floor(now / 1000), start = end - 1500 * 86400;
   const d = await fetchJson(`${CMC}?format=chart_crypto_details&interval=1d&timeStart=${start}&timeEnd=${end}`);
   const by = new Map();

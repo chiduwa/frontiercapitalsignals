@@ -1,0 +1,41 @@
+{
+  "source": "fcs-forecasting-lab E049 (claude-opus-5.5, results commit 4580c9d): results/btc_cycles.csv, results/ath_cycles.csv, results/next_halving.json. Past cycles = completed falls of 70% or more from an all-time high (daily closes; BTC/ETH/XLM from CoinMarketCap and Binance history, total market from CoinMarketCap). Descriptive history, not tested odds.",
+  "halvings": ["2012-11-28", "2016-07-09", "2020-05-11", "2024-04-20"],
+  "topDaysAfterHalving": [371, 525, 546, 534],
+  "nextHalving": { "early": "2028-04-12", "late": "2028-05-17", "basis": "block 1,050,000 from tip 979,020 on 2026-12-06 at 600 s and at the recent 642 s average (mempool.space)" },
+  "assets": {
+    "BTCUSDT": {
+      "label": "BTC",
+      "past": [
+        { "top": "2013-12-04", "topPrice": 1132.01, "low": "2015-01-14", "lowPrice": 171.41, "fall": 0.848579, "days": 406, "lowX200w": null },
+        { "top": "2017-12-16", "topPrice": 19102.7, "low": "2018-12-15", "lowPrice": 3211.72, "fall": 0.831871, "days": 364, "lowX200w": 1.01474 },
+        { "top": "2021-11-08", "topPrice": 67525.8, "low": "2022-11-21", "lowPrice": 15781.3, "fall": 0.766293, "days": 378, "lowX200w": 0.657723 }
+      ]
+    },
+    "ETHUSDT": {
+      "label": "ETH",
+      "past": [
+        { "top": "2015-08-07", "topPrice": 2.77212, "low": "2015-10-20", "lowPrice": 0.434829, "fall": 0.843142, "days": 74, "lowX200w": null },
+        { "top": "2018-01-13", "topPrice": 1388.02, "low": "2018-12-15", "lowPrice": 83.76, "fall": 0.939655, "days": 336, "lowX200w": null },
+        { "top": "2021-11-08", "topPrice": 4807.98, "low": "2022-06-18", "lowPrice": 995.13, "fall": 0.793025, "days": 222, "lowX200w": 0.834153 }
+      ]
+    },
+    "XLMUSDT": {
+      "label": "XLM",
+      "allTimeHigh": { "date": "2018-01-03", "price": 0.896227 },
+      "past": [
+        { "top": "2014-12-26", "topPrice": 0.00621266, "low": "2016-05-27", "lowPrice": 0.00144432, "fall": 0.76752, "days": 518, "lowX200w": null },
+        { "top": "2017-05-21", "topPrice": 0.0608433, "low": "2017-09-21", "lowPrice": 0.0106001, "fall": 0.825781, "days": 123, "lowX200w": null },
+        { "top": "2018-01-03", "topPrice": 0.896227, "low": "2020-03-12", "lowPrice": 0.03174, "fall": 0.964585, "days": 799, "lowX200w": 0.291001 }
+      ]
+    },
+    "TOTAL": {
+      "label": "Total crypto market",
+      "past": [
+        { "top": "2013-12-04", "topPrice": 15936100000, "low": "2015-01-14", "lowPrice": 3102020000, "fall": 0.805346, "days": 406, "lowX200w": null },
+        { "top": "2018-01-07", "topPrice": 828537000000, "low": "2018-12-15", "lowPrice": 102091000000, "fall": 0.876782, "days": 342, "lowX200w": 0.883999 },
+        { "top": "2021-11-08", "topPrice": 2919710000000, "low": "2022-11-21", "lowPrice": 788136000000, "fall": 0.730064, "days": 378, "lowX200w": 0.837341 }
+      ]
+    }
+  }
+}
