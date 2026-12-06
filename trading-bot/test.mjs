@@ -842,7 +842,12 @@ check('an unknown equity does not manufacture a loss reading',
   const xlm = (h) => touchOdds({ markPrice: 0.2, level: 0.2 * 0.985, sdHourly: 0.01, hours: h });
   check('touch odds grow with time', xlm(1) < xlm(4) && xlm(4) < xlm(24));
   check('touch odds match the fitted model at 1h (2 Phi(-b / (0.84 sd)))',
-    Math.abs(xlm(1) - 2 * normCdf(-Math.log(1 / 0.985) / 0.84 / 0.01)) < 1e-9, xlm(1));
+    Math.abs(xlm(1) - 2 * normCdf(-0.015 / 0.84 / 0.01)) < 1e-9, xlm(1));
+  const farOdds = 2 * normCdf(-0.10 / (0.54 * 0.02 * Math.sqrt(24)));
+  for (const level of [90, 110]) {
+    const estimate = touchOdds({ markPrice: 100, level, sdHourly: 0.02, hours: 24 });
+    check('10% fractional barrier uses the fitted scale at level ' + level, Math.abs(estimate - farOdds) < 1e-12);
+  }
   check('touch odds are capped at 1', touchOdds({ markPrice: 1, level: 0.999, sdHourly: 0.05, hours: 24 }) <= 1);
   check('no odds without volatility', touchOdds({ markPrice: 1, level: 0.9, sdHourly: null, hours: 1 }) === null);
   check('24h scale is interpolated between the 2% and 10% fits and held flat outside',

@@ -56,7 +56,7 @@ export const PROTOCOL = Object.freeze({
   // Replay of these rules on the 11 coins, about 5 weeks to 2026-12-06 (forecasting lab log, 12-06):
   // ranges marked reliable held 80.4% (1h), 79.6% (4h), 76.2% (24h); the rest 76.3/76.4/74.5%. Picking
   // the method by its last 24 scores was no better than one fixed method (all seven within about 1%).
-  backtest: 'Backtest, 5 weeks to 12-06: ranges marked reliable held 80% at 1h and 4h, 76% at 24h.'
+  backtest: 'Selected ranges held in 81% / 78% / 78% of July-Oct coin forecasts (1h / 4h / 24h). Five weeks to Dec 6: 80% / 80% / 76%.'
 });
 // Stablecoins and gold tokens are not part of "the market" for a swing forecast.
 const NON_MARKET = new Set(['USDT', 'USDC', 'DAI', 'USDE', 'FDUSD', 'TUSD', 'USDD', 'PYUSD', 'USD1', 'USDS', 'BUSD', 'FRAX',
@@ -124,7 +124,12 @@ export function methodVariances(bars) {
   const day = rolling(r2, 24, 1), week = rolling(r2, 168, 1), month = rolling(r2, 720, 1);
   const har = new Float64Array(n).fill(NaN);
   for (let i = 0; i < n; i++) if (finite(day[i]) && finite(week[i])) har[i] = finite(month[i]) ? (day[i] + week[i] + month[i]) / 3 : (day[i] + week[i]) / 2;
-  const hasRange = bars.slice(1).filter((b) => b.h > b.l).length > 0.9 * (n - 1);
+  const parkinson = ewma(pk.map((x) => finite(x) ? x : 0), 0.985, 1);
+  let usable = 0;
+  for (let i = 1; i < n; i++) {
+    if (finite(pk[i])) usable++;
+    if (usable <= 0.9 * i) parkinson[i] = NaN;
+  }
   const F = todTable(bars, r);
   const adj = new Float64Array(n).fill(NaN);
   for (let i = 1; i < n; i++) adj[i] = r2[i] / (F[i][hourOf(bars[i].t)] ** 2);
@@ -132,7 +137,7 @@ export function methodVariances(bars) {
     r, F,
     v: {
       ewma1d: ewma(r2, 0.97, 1), ewma2d: ewma(r2, 0.985, 1), day, week, har,
-      parkinson: hasRange ? ewma(pk.map((x) => (finite(x) ? x : 0)), 0.985, 1) : new Float64Array(n).fill(NaN),
+      parkinson,
       ewma2d_tod: ewma(adj, 0.985, 1)
     }
   };
@@ -234,13 +239,23 @@ export function marketIndex(seriesBySym, supply) {
 
 // Ranges already pushed: { asset, H, t, lo, hi }. Scores those whose horizon has passed.
 export function settleSent(sent, closeAt, nowMs) {
-  const keep = [], settled = [];
+  const keep = [], settled = [], unscored = [];
   for (const s of sent || []) {
-    const c = closeAt(s.asset, s.t + s.H * HOUR);
-    if (c == null) { if (nowMs - s.t < (s.H + 48) * HOUR) keep.push(s); continue; }
+    const target = s.t + s.H * HOUR;
+    if (target > nowMs) { keep.push(s); continue; }
+    if (s.asset === MARKET && !s.basket) {
+      unscored.push({ ...s, reason: 'forecast predates saved index weights' });
+      continue;
+    }
+    const c = closeAt(s.asset, target, s.basket);
+    if (!finite(c) || c <= 0) {
+      if (nowMs - target < 48 * HOUR) keep.push(s);
+      else unscored.push({ ...s, reason: 'settlement close unavailable' });
+      continue;
+    }
     settled.push({ ...s, close: c, held: c >= s.lo && c <= s.hi });
   }
-  return { keep, settled };
+  return { keep, settled, unscored };
 }
 
 // ---- wording ----------------------------------------------------------------------------------------
@@ -275,15 +290,19 @@ export function formatDigest(results, tally, nowMs, P = PROTOCOL) {
     if (parts.length) lines.push(`${label(res.asset)} ${fmtPrice(res.price)}: ${parts.join(' | ')}`);
   }
   const body = [
-    'Where each price should close after 1h / 4h / 24h, 4 times in 5. Ranges only, not direction.',
+    'Target coverage about 80% for closing prices. Ranges only, not direction.',
+    'Target closes (UTC): ' + P.horizons.map((H) => `${H}h ${new Date(nowMs + H * HOUR).toISOString().slice(5, 16).replace('T', ' ')}`).join(', ') + '.',
     ...lines
   ];
-  if (notYet.length) body.push(`Not reliable right now (hits in last 24): ${notYet.join(', ')}.`);
+  if (notYet.length) body.push(`Below the recent hit threshold or unavailable (hits in last 24): ${notYet.join(', ')}.`);
   const rec = P.horizons.filter((H) => tally?.[H]?.total).map((H) => `${H}h ${tally[H].held}/${tally[H].total}`);
   body.push(rec.length ? `Pushed ranges that held so far: ${rec.join(', ')}.` : 'Pushed ranges that held so far: none settled yet.');
+  const missing = P.horizons.reduce((sum, H) => sum + (tally?.[H]?.unscored || 0), 0);
+  if (missing) body.push(`Issued ranges without a verifiable closing price or basket: ${missing}.`);
   body.push(P.backtest);
-  body.push('Market = top 20 coins by market cap, stablecoins excluded.');
-  return { title: `Ranges ${hh} UTC: ${reliableCells} of ${cells} reliable`, message: body.join('\n') };
+  const market = results.find((r) => r.asset === MARKET && !r.error);
+  if (market) body.push(`Market basket: ${market.memberCount} of up to ${P.market_members} eligible coins; weights fixed at issue.`);
+  return { title: `Ranges ${hh} UTC: ${reliableCells} of ${cells} met the recent hit threshold`, message: body.join('\n') };
 }
 
 // ---- the job ----------------------------------------------------------------------------------------
@@ -313,30 +332,48 @@ export async function runWatch({ fetchJson, readSupply, post, dataDir, now = Dat
       .sort((a, b) => b[1] * mark.get(b[0]) - a[1] * mark.get(a[0])).slice(0, P.market_members).map(([s]) => s);
   } catch (e) { log(`range-watch market members: ${e.message || e}`); }
 
-  const syms = [...new Set([...ASSETS, ...members])];
+  const mem = loadMem(dataDir);
+  const targetT = Math.floor(now / HOUR) * HOUR;
+  const owed = (mem.sent || []).flatMap((s) => Object.keys(s.basket || {}));
+  const syms = [...new Set([...ASSETS, ...members, ...owed])];
   const series = Object.fromEntries((await pool(syms, 6, async (s) => {
     try { return [s, await klines(s)]; } catch (e) { log(`range-watch ${s}: ${e.message || e}`); return [s, []]; }
   })));
   // A member short of the window would cut the index's history to its own; drop it instead.
-  const full = members.filter((s) => contiguous(series[s]).length >= P.history_hours * 0.9);
+  const full = members.filter((s) => series[s].at(-1)?.t === targetT && contiguous(series[s]).length >= P.history_hours * 0.9);
   const index = marketIndex(Object.fromEntries(full.map((s) => [s, contiguous(series[s])])), supply);
 
   const results = [];
   for (const a of [...ASSETS, MARKET]) {
     const bars = a === MARKET ? index : series[a];
+    if (bars.length && bars.at(-1).t !== targetT) {
+      results.push({ asset: a, error: 'latest completed hour unavailable' });
+      continue;
+    }
     const f = forecastSeries(bars, P);
-    results.push(f.error ? { asset: a, error: f.error } : { asset: a, t: f.t, price: f.price, horizons: f.horizons, bars: f.bars });
+    results.push(f.error ? { asset: a, error: f.error } : { asset: a, t: f.t, price: f.price, horizons: f.horizons, bars: f.bars, ...(a === MARKET ? { memberCount: full.length } : {}) });
   }
 
   // Settle ranges already pushed.
-  const mem = loadMem(dataDir);
-  const closeAt = (asset, t) => {
-    const r = results.find((x) => x.asset === asset);
-    const b = r?.bars?.find((x) => x.t === t);
-    return b ? b.c : null;
+  const closes = Object.fromEntries(Object.entries(series).map(([asset, bars]) =>
+    [asset, new Map(bars.map((bar) => [bar.t, bar.c]))]));
+  const closeAt = (asset, t, basket) => {
+    if (asset !== MARKET) return closes[asset]?.get(t);
+    let total = 0;
+    for (const [symbol, quantity] of Object.entries(basket)) {
+      const price = closes[symbol]?.get(t);
+      if (!(price > 0)) return null;
+      total += quantity * price;
+    }
+    return total;
   };
-  const { keep, settled } = settleSent(mem.sent, closeAt, now);
+  const { keep, settled, unscored } = settleSent(mem.sent, closeAt, now);
+  if (unscored.length) appendFileSync(monthFile(dataDir, 'unscored', now), unscored.map((s) => JSON.stringify(s)).join('\n') + '\n');
   const tally = mem.tally || {};
+  for (const s of unscored) {
+    tally[s.H] ??= { held: 0, total: 0 };
+    tally[s.H].unscored = (tally[s.H].unscored || 0) + 1;
+  }
   for (const s of settled) {
     tally[s.H] = tally[s.H] || { held: 0, total: 0 };
     tally[s.H].total++; if (s.held) tally[s.H].held++;
@@ -348,33 +385,33 @@ export async function runWatch({ fetchJson, readSupply, post, dataDir, now = Dat
 
   const latestT = Math.max(...results.filter((r) => finite(r.t)).map((r) => r.t));
   const hourUtc = new Date(latestT).getUTCHours();
-  const due = finite(latestT) && P.digest_hours.includes(hourUtc) && mem.lastDigestT !== latestT;
+  const due = finite(latestT) && P.digest_hours.includes(hourUtc);
   let pushed = false, digest = null;
-  if ((due || forceDigest) && finite(latestT)) {
+  if ((due || forceDigest) && finite(latestT) && mem.lastDigestT !== latestT) {
     digest = formatDigest(slim, tally, latestT, P);
     const newSent = [];
     for (const r of slim) for (const H of P.horizons) {
       const f = r.horizons?.[H];
-      if (f?.reliable) newSent.push({ asset: r.asset, H, t: r.t, model: f.model, price: r.price, lo: f.lo, hi: f.hi });
+      if (f?.reliable) newSent.push({ asset: r.asset, H, t: r.t, model: f.model, price: r.price, lo: f.lo, hi: f.hi,
+        ...(r.asset === MARKET ? { basket: Object.fromEntries(full.map((s) => [s, supply[s]])) } : {}) });
     }
     if (post) {
       try { await post(digest); pushed = true; } catch (e) { log(`range-watch push failed: ${e.message || e}`); }
     }
     if (pushed || !post) {
-      keep.push(...newSent);
-      appendFileSync(monthFile(dataDir, 'digests', now), JSON.stringify({ at: new Date(now).toISOString(), t: latestT, pushed, ...digest, sent: newSent }) + '\n');
-      mem.lastDigestT = latestT;
+      if (pushed) { keep.push(...newSent); mem.lastDigestT = latestT; }
+      appendFileSync(monthFile(dataDir, 'digests', now), JSON.stringify({ at: new Date(now).toISOString(), t: latestT, pushed, ...digest, sent: pushed ? newSent : [] }) + '\n');
     }
   }
   mem.sent = keep; mem.tally = tally;
   saveMem(dataDir, mem);
 
   const cells = slim.flatMap((r) => (r.horizons ? P.horizons.map((H) => r.horizons[H]).filter(Boolean) : []));
-  log(`range-watch ${new Date(latestT).toISOString()}: ${slim.filter((r) => !r.error).length}/${slim.length} series, `
+  log(`range-watch ${new Date(targetT).toISOString()}: ${slim.filter((r) => !r.error).length}/${slim.length} series, `
     + `market members ${full.length}, reliable ${cells.filter((c) => c.reliable).length}/${cells.length}, settled ${settled.length}`
     + `${digest ? `, digest ${pushed ? 'pushed' : 'not pushed'}` : ''}`
     + `${slim.filter((r) => r.error).length ? `, errors: ${slim.filter((r) => r.error).map((r) => `${r.asset} ${r.error}`).join('; ')}` : ''}`);
-  return { results: slim, digest, pushed, settled, members: full };
+  return { results: slim, digest, pushed, settled, unscored, members: full };
 }
 
 async function fetchJsonLive(url, tries = 3) {
@@ -419,6 +456,6 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   const push = process.env.RANGE_PUSH !== 'off';
   runWatch({ fetchJson: fetchJsonLive, readSupply: readSupplyLive, post: push && topic ? ntfyPoster(topic) : null, dataDir,
     forceDigest: process.env.RANGE_FORCE_DIGEST === '1' })
-    .then(() => process.exit(0))
+    .then(({ results }) => process.exit(results.some((r) => !r.error) ? 0 : 1))
     .catch((e) => { console.error(`range-watch failed: ${e?.stack || e}`); process.exit(1); });
 }

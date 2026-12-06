@@ -16,7 +16,7 @@
 //     P(price touches a level b away within H hours) = 2 Phi(-b / (c x sd_h x sqrt(H)))
 //
 // sd_h is the standard deviation of the last 24 closed hourly log returns and
-// b is the log distance to the level. c was fitted on 2025 and scored on 2026
+// b is the fractional price move from the mark to the level. c was fitted on 2025 and scored on 2026
 // hours: it beat the volatility-fifths card in 12 of 14 cases and in all 14 of
 // the top-5% volatility cases. Fitted values (XLM, 24-hour volatility):
 // 2% within 1h 0.84, within 4h 0.90, within 24h 1.14; 10% within 24h 0.54.
@@ -58,7 +58,7 @@ export function hourlySd(closes, n = 24) {
 
 export function touchOdds({ markPrice, level, sdHourly, hours }) {
   if (!(markPrice > 0) || !(level > 0) || !(sdHourly > 0) || !(hours > 0)) return null;
-  const b = Math.abs(Math.log(level / markPrice));
+  const b = Math.abs(level - markPrice) / markPrice;
   const c = touchScale(hours, b);
   return Math.min(1, 2 * normCdf(-b / (c * sdHourly * Math.sqrt(hours))));
 }
@@ -120,7 +120,7 @@ export function buildLiquidationPush({ symbol, side, metrics, odds, sdHourly }) 
   if (odds) {
     lines.push(`Chance price touches the liquidation price at the last 24 hours' volatility `
       + `(hourly sd ${pct(sdHourly * 100, 2)}): within 1h ${oddsText(odds[1])}, 4h ${oddsText(odds[4])}, 24h ${oddsText(odds[24])}.`);
-    lines.push('Rough: these odds missed the 12-02 XLM drop that started from a calm day.');
+    lines.push('These estimates use XLM downside data. They missed the 12-02 XLM drop that started from a calm day.');
   } else {
     lines.push('Touch odds unavailable (no recent hourly prices).');
   }

@@ -195,11 +195,10 @@ export function alertTitle(symbol, move, summary) {
   return summary.agreement === 'mixed' ? `${head}, reversing${context}` : `${head}${context}`;
 }
 
-async function pushAlert({ title, body, up }) {
-  const topic = process.env.NTFY_TOPIC;
-  if (!topic) return;
+export async function pushAlert({ title, body, up }, { topic = process.env.NTFY_TOPIC, fetchImpl = fetch } = {}) {
+  if (!topic) return false;
   try {
-    await fetch(`https://ntfy.sh/${encodeURIComponent(topic)}`, {
+    const res = await fetchImpl(`https://ntfy.sh/${encodeURIComponent(topic)}`, {
       method: 'POST',
       headers: {
         Title: title,
@@ -209,8 +208,11 @@ async function pushAlert({ title, body, up }) {
       body,
       signal: AbortSignal.timeout(10000)
     });
+    if (!res.ok) throw new Error(`ntfy HTTP ${res.status}`);
+    return true;
   } catch (e) {
     console.log(`    (alert delivery failed: ${String(e && e.message).slice(0, 60)})`);
+    return false;
   }
 }
 
@@ -661,7 +663,7 @@ async function main() {
       if (!verdict.alert) continue;
       const { title, body } = buildAlert(symbol, move, history.get(symbol), nowMs);
       console.log(`    ALERT (${verdict.reason}): ${title}`);
-      await pushAlert({ title, body, up: move.direction === 'up' });
+      if (!await pushAlert({ title, body, up: move.direction === 'up' })) continue;
       const record = { episodeId: move.episodeId, movePct: move.movePct, alertedAtMs: nowMs,
         recent: [...recentAlerts(last, nowMs), nowMs] };
       alertState.set(symbol, record);

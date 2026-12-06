@@ -86,11 +86,12 @@ test('pushed ranges settle once their hour has passed', () => {
 test('digest: only reliable ranges, a not-yet list, the record, no direction, no em dashes', () => {
   const f = (H, reliable) => ({ H, reliable, lo: 98, hi: 102, pct80: 2, hits: reliable ? 20 : 15, of: 24 });
   const d = formatDigest([{ asset: 'BTC', price: 100, horizons: { 1: f(1, true), 4: f(4, false), 24: f(24, true) } }, { asset: 'MARKET', error: 'only 10 hours of history' }],
-    { 1: { held: 3, total: 4 } }, Date.parse('2026-12-06T08:00:00Z'));
-  assert.equal(d.title, 'Ranges 08:00 UTC: 2 of 3 reliable');
+    { 1: { held: 3, total: 4, unscored: 2 } }, Date.parse('2026-12-06T08:00:00Z'));
+  assert.equal(d.title, 'Ranges 08:00 UTC: 2 of 3 met the recent hit threshold');
   assert.match(d.message, /BTC 100\.0: 1h 98\.0-102\.0 \(\+\/-2\.0%\) \| 24h 98\.0-102\.0/);
-  assert.match(d.message, /Not reliable right now \(hits in last 24\): BTC 4h 15\/24, Market \(only 10 hours of history\)\./);
+  assert.match(d.message, /Below the recent hit threshold or unavailable \(hits in last 24\): BTC 4h 15\/24, Market \(only 10 hours of history\)\./);
   assert.match(d.message, /held so far: 1h 3\/4\./);
+  assert.match(d.message, /verifiable closing price or basket: 2/);
   assert.match(d.message, /not direction/);
   assert.doesNotMatch(d.title + d.message, /—/);
   assert.match(d.title, /^[\x20-\x7e]+$/);
@@ -129,4 +130,56 @@ test('runWatch: digest pushed once per digest hour, ranges logged, then settled 
   const tally = JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8')).tally;
   assert.equal(tally[1].total, sent1h);
   assert.ok(readdirSync(dir).some((f) => f.startsWith('runs-')) && readdirSync(dir).some((f) => f.startsWith('digests-')));
+});
+
+test('missing OHLC cannot retroactively qualify Parkinson forecasts', () => {
+  const b = sim(900, 0.01);
+  const sparse = b.map((x, i) => i < 80 ? { ...x, h: x.c, l: x.c } : x);
+  assert.ok(Number.isNaN(methodVariances(sparse).v.parkinson[300]));
+  assert.ok(Number.isFinite(methodVariances(sparse).v.parkinson[899]));
+});
+
+test('settles the issued basket after supply and membership change, even without fresh forecasts', async (t) => {
+  const { writeFileSync } = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'range-basket-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const issued = T0, target = issued + HOUR, calls = [];
+  const base = { asset: 'MARKET', H: 1, t: issued, price: 99, lo: 95, hi: 105 };
+  writeFileSync(join(dir, 'state.json'), JSON.stringify({ sent: [
+    { ...base, basket: { OLD: 10, BTC: 2 } }, base
+  ] }));
+  const fetchJson = async (url) => {
+    if (url.includes('premiumIndex')) return [{ symbol: 'BTCUSDT', markPrice: '50' }];
+    const sym = new URL(url).searchParams.get('symbol');
+    calls.push(sym);
+    const price = sym === 'OLDUSDT' ? 8 : 10;
+    return [[0, 0, price, price, price, 0, target - 1]];
+  };
+  const r = await runWatch({ fetchJson, readSupply: async () => ({ BTC: 500 }), post: null,
+    now: target + 2 * HOUR, dataDir: dir, log: () => {} });
+  assert.ok(calls.includes('OLDUSDT'));
+  assert.deepEqual(r.settled.map(x => [x.close, x.held]), [[100, true]]);
+  assert.equal(r.unscored.length, 1);
+  assert.match(r.unscored[0].reason, /weights/);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, 'state.json'))).tally[1], { held: 1, total: 1, unscored: 1 });
+  assert.ok(r.results.every(x => x.error));
+  assert.equal(r.digest, null);
+});
+
+test('a preview leaves the same hour available for actual delivery', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'range-preview-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const end = T0 + 8 * HOUR, b = sim(280, 0.01, 7, end);
+  const raw = b.map(x => [x.t-HOUR, x.c, x.h, x.l, x.c, 0, x.t-1]);
+  const opts = { dataDir: dir, now: end+300000, readSupply: async () => ({}), log: () => {},
+    P: { ...PROTOCOL, horizons: [1], reliable: { ...PROTOCOL.reliable, min_hits: 0, min_recent: 0 } },
+    fetchJson: async url => url.includes('BTCUSDT') ? raw : [] };
+  const dry = await runWatch({ ...opts, post: null });
+  assert.ok(dry.digest);
+  assert.equal(JSON.parse(readFileSync(join(dir, 'state.json'))).sent.length, 0);
+  let accepted = 0;
+  await runWatch({ ...opts, post: async () => { accepted++; } });
+  await runWatch({ ...opts, forceDigest: true, post: async () => { accepted++; } });
+  assert.equal(accepted, 1);
+  assert.equal(JSON.parse(readFileSync(join(dir, 'state.json'))).sent.length, 1);
 });

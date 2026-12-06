@@ -10,7 +10,7 @@
 // price move inside it (r = 0.910 over 804k bars). The fixtures below now set
 // both columns, and several set them in OPPOSITE directions on purpose: that is
 // the case the old code got wrong in production.
-import { classifyMove, detectMove, shouldAlert, buildAlert, EXPECTED_RECOVERY, MOVE_PCT_TRIGGER,
+import { pushAlert, classifyMove, detectMove, shouldAlert, buildAlert, EXPECTED_RECOVERY, MOVE_PCT_TRIGGER,
   OI_DECISIVE_CONTRACTS_PCT, ALERT_COOLDOWN_MIN, decomposeOi, formatOiVsPrice,
   shouldPersistTick, updateHotUntil, TICK_PERSIST_EVERY_SEC, HOT_EXCURSION_PCT, HOT_HOLD_MIN,
   RESOLVE_AFTER_MIN, MOVE_LOOKBACK_MIN, alertTriggerPct, recentSdPct, recentAlerts, alertTitle } from './scripts/oi-sampler.mjs';
@@ -365,6 +365,15 @@ console.log('\n--- the comparison, rendered ---\n' + words + '\n');
   check('the flushing symbol keeps full resolution from the excursion through its scoring window',
     flushStored === 180 - 92, `${flushStored}`);
 }
+
+const sampleNotice = { title: 'Test', body: 'Test delivery', up: false };
+for (const status of [200, 429, 503]) {
+  const sent = await pushAlert(sampleNotice, {
+    topic: 'test', fetchImpl: async () => ({ ok: status === 200, status })
+  });
+  check(`delivery status ${status} only spends the budget when accepted`, sent === (status === 200));
+}
+check('an unset topic cannot spend the budget', !await pushAlert(sampleNotice, { topic: '' }));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

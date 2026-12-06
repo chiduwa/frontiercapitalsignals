@@ -1595,6 +1595,7 @@ async function maybePushLiquidation(symbol, side, assessment, nowIso, pushState)
     const msg = buildLiquidationPush({ symbol, side, metrics: m, odds, sdHourly: sd });
     const sent = await pushNtfy(msg);
     log('foreign_position_push', { symbol, side, reason: decision.reason, sent: sent.sent, title: msg.title, odds });
+    if (!sent.sent) return;
   }
   if (pushState && decision.state && JSON.stringify(decision.state) !== JSON.stringify(last)) {
     pushState.set(symbol, decision.state);
