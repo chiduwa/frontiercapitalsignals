@@ -99,7 +99,7 @@ test('hourly run: a death cross at the latest close is pushed once, with the oth
   const sol = c.slice(0, x.i + 1), dir = mkdtempSync(join(tmpdir(), 'ma-cross-'));
   try {
     const sent = [], calls = [], post = async (n) => { sent.push(n); };
-    const r1 = await runWatch({ fetchJson: fakeFetch(NOW, sol, calls), post, dataDir: dir, now: NOW, cfg: { coins: {} }, log: () => {} });
+    const r1 = await runWatch({ fetchJson: fakeFetch(NOW, sol, calls), post, dataDir: dir, now: NOW, cfg: { coins: {} }, log: () => {}, story: false });
     assert.equal(r1.crosses.length, 1);
     assert.equal(sent.length, 1);
     assert.match(sent[0].title, /^SOL death cross/);
@@ -113,13 +113,13 @@ test('hourly run: a death cross at the latest close is pushed once, with the oth
     assert.deepEqual(rows.map((r) => [r.kind, r.sym, r.type, r.pushed]), [['ma_cross', 'SOLUSDT', 'death', true]]);
 
     calls.length = 0;
-    const r2 = await runWatch({ fetchJson: fakeFetch(NOW + 3_600_000, sol, calls), post, dataDir: dir, now: NOW + 3_600_000, cfg: { coins: {} }, log: () => {} });
+    const r2 = await runWatch({ fetchJson: fakeFetch(NOW + 3_600_000, sol, calls), post, dataDir: dir, now: NOW + 3_600_000, cfg: { coins: {} }, log: () => {}, story: false });
     assert.equal(r2.crosses.length, 0, 'the same close is not checked twice');
     assert.equal(sent.length, 1);
     assert.equal(calls.filter((u) => u.includes('interval=1d') || u.includes('coinmarketcap')).length, 0, 'no daily fetches until the next close');
 
     const quiet = mkdtempSync(join(tmpdir(), 'ma-cross-off-'));
-    const r3 = await runWatch({ fetchJson: fakeFetch(NOW, sol, []), post, dataDir: quiet, now: NOW, cfg: { coins: {} }, pushMode: 'off', log: () => {} });
+    const r3 = await runWatch({ fetchJson: fakeFetch(NOW, sol, []), post, dataDir: quiet, now: NOW, cfg: { coins: {} }, pushMode: 'off', log: () => {}, story: false });
     assert.equal(r3.crosses.length, 1, 'shadow mode still records the cross');
     assert.equal(sent.length, 1, 'but pushes nothing');
     rmSync(quiet, { recursive: true, force: true });

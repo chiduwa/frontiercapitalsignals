@@ -165,14 +165,14 @@ test('runWatch: fetch to ledger to push; tracked only; one digest a day; no repe
   const posts = [];
   const post = async (n) => { posts.push(n); };
   const cfg2 = { ...cfg, coins: { XLMUSDT: cfg.coins.XLMUSDT, FOOUSDT: cfg.coins.FOOUSDT } };   // explicit two-coin universe (Codex E028 review)
-  const r1 = await runWatch({ fetchJson: async (u) => make(T)(u), post, dataDir: dir, now: T + 14 * 60_000, cfg: cfg2, log: () => {} });
+  const r1 = await runWatch({ fetchJson: async (u) => make(T)(u), post, dataDir: dir, now: T + 14 * 60_000, cfg: cfg2, log: () => {}, story: false });
   assert.equal(r1.events.filter((e) => e.window === 24).length, 2);   // both coins build
   assert.equal(r1.pushed.length, 1);                                  // only the tracked coin pushes
   assert.ok(TRACKED.includes(r1.pushed[0].sym));
   assert.equal(posts.length, 2);                                      // the build push and the first digest of the day
   assert.match(posts[0].title, /XLM: open interest \+[\d.]+% as price fell/);
   assert.match(posts[1].title, /Positioning digest: 2 short builds/);
-  const r2 = await runWatch({ fetchJson: async (u) => make(T + HOUR)(u), post, dataDir: dir, now: T + HOUR + 14 * 60_000, cfg: cfg2, log: () => {} });
+  const r2 = await runWatch({ fetchJson: async (u) => make(T + HOUR)(u), post, dataDir: dir, now: T + HOUR + 14 * 60_000, cfg: cfg2, log: () => {}, story: false });
   assert.equal(r2.pushed.length, 0);
   assert.equal(posts.length, 2);
   const files = readdirSync(dir).sort();
@@ -184,7 +184,7 @@ test('runWatch: fetch to ledger to push; tracked only; one digest a day; no repe
   const dir2 = mkdtempSync(join(tmpdir(), 'fcs-positioning-test-'));
   t.after(() => rmSync(dir2, { recursive: true, force: true }));
   const before = posts.length;
-  await runWatch({ fetchJson: async (u) => make(T)(u), post: null, dataDir: dir2, now: T + 14 * 60_000, cfg: cfg2, pushMode: 'off', log: () => {} });
+  await runWatch({ fetchJson: async (u) => make(T)(u), post: null, dataDir: dir2, now: T + 14 * 60_000, cfg: cfg2, pushMode: 'off', log: () => {}, story: false });
   assert.equal(posts.length, before);
 });
 
@@ -271,14 +271,14 @@ test('runWatch: an extreme BTC account ratio pushes once and triggers the digest
   };
   const btcOnly = { ...cfg, coins: { BTCUSDT: cfg.coins.BTCUSDT } };
   const posts = [], post = async (n) => { posts.push(n); };
-  const r1 = await runWatch({ fetchJson: async (u) => make(T, 3.995)(u), post, dataDir: dir, now: T + 14 * 60_000, cfg: btcOnly, log: () => {} });
+  const r1 = await runWatch({ fetchJson: async (u) => make(T, 3.995)(u), post, dataDir: dir, now: T + 14 * 60_000, cfg: btcOnly, log: () => {}, story: false });
   assert.equal(r1.events.length, 0);
   assert.equal(r1.accounts.length, 1);
   assert.equal(posts.length, 2);
   assert.match(posts[0].title, /BTC: accounts unusually long/);
   assert.match(posts[1].title, /accounts extreme: BTC/);
   assert.match(posts[1].message, /Accounts long per short, rank in each coin's history: BTC 4\.00 \(top 0\.2%\)/);
-  await runWatch({ fetchJson: async (u) => make(T + HOUR, 4.01)(u), post, dataDir: dir, now: T + HOUR + 14 * 60_000, cfg: btcOnly, log: () => {} });
+  await runWatch({ fetchJson: async (u) => make(T + HOUR, 4.01)(u), post, dataDir: dir, now: T + HOUR + 14 * 60_000, cfg: btcOnly, log: () => {}, story: false });
   assert.equal(posts.length, 2);
   const ev = readFileSync(join(dir, 'events-2026-12.ndjson'), 'utf8').trim().split('\n').map(JSON.parse);
   assert.deepEqual(ev.map((e) => [e.kind, e.sym, e.zone, e.pushed]), [['accounts', 'BTCUSDT', 'HIGH', true]]);
@@ -302,27 +302,27 @@ test('runWatch: a failed account feed keeps the build; a failed push is retried 
   const xlm = { ...cfg, coins: { XLMUSDT: cfg.coins.XLMUSDT } };
   const posts = []; let down = true;
   const post = async (n) => { if (down) throw new Error('ntfy 503'); posts.push(n); };
-  const r1 = await runWatch({ fetchJson: async (u) => make(T)(u), post, dataDir: dir, now: T + 14 * 60_000, cfg: xlm, log: () => {} });
+  const r1 = await runWatch({ fetchJson: async (u) => make(T)(u), post, dataDir: dir, now: T + 14 * 60_000, cfg: xlm, log: () => {}, story: false });
   assert.equal(r1.events.filter((e) => e.window === 24).length, 1);   // build kept although the account feed failed
   assert.equal(r1.pushed.length, 0);
   const st = readFileSync(join(dir, 'states-2026-12.ndjson'), 'utf8').trim().split('\n').map(JSON.parse);
   assert.deepEqual(st[0].coins[0].missing, ['account_ratio']);
   assert.ok(!('error' in st[0].coins[0]));
   down = false;   // next hour: delivery works; the undelivered build note and digest go out, marked delayed
-  await runWatch({ fetchJson: async (u) => make(T + HOUR)(u), post, dataDir: dir, now: T + HOUR + 14 * 60_000, cfg: xlm, log: () => {} });
+  await runWatch({ fetchJson: async (u) => make(T + HOUR)(u), post, dataDir: dir, now: T + HOUR + 14 * 60_000, cfg: xlm, log: () => {}, story: false });
   assert.equal(posts.length, 2);
   assert.match(posts[0].title, /XLM: open interest/);
   assert.match(posts[0].message, /Delayed: first attempt \d\d:\d\d UTC failed/);
   assert.match(posts[1].title, /Positioning digest/);
-  await runWatch({ fetchJson: async (u) => make(T + 2 * HOUR)(u), post, dataDir: dir, now: T + 2 * HOUR + 14 * 60_000, cfg: xlm, log: () => {} });
+  await runWatch({ fetchJson: async (u) => make(T + 2 * HOUR)(u), post, dataDir: dir, now: T + 2 * HOUR + 14 * 60_000, cfg: xlm, log: () => {}, story: false });
   assert.equal(posts.length, 2);   // delivered once, not again
   // a note that never gets through is dropped after 6h
   const dir2 = mkdtempSync(join(tmpdir(), 'fcs-positioning-test-'));
   t.after(() => rmSync(dir2, { recursive: true, force: true }));
   down = true;
-  await runWatch({ fetchJson: async (u) => make(T)(u), post, dataDir: dir2, now: T + 14 * 60_000, cfg: xlm, log: () => {} });
+  await runWatch({ fetchJson: async (u) => make(T)(u), post, dataDir: dir2, now: T + 14 * 60_000, cfg: xlm, log: () => {}, story: false });
   down = false;
-  await runWatch({ fetchJson: async (u) => make(T + 7 * HOUR)(u), post, dataDir: dir2, now: T + 7 * HOUR + 14 * 60_000, cfg: xlm, log: () => {} });
+  await runWatch({ fetchJson: async (u) => make(T + 7 * HOUR)(u), post, dataDir: dir2, now: T + 7 * HOUR + 14 * 60_000, cfg: xlm, log: () => {}, story: false });
   assert.equal(posts.length, 2);
 });
 
