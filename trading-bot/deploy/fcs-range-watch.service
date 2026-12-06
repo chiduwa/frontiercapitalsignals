@@ -1,0 +1,34 @@
+[Unit]
+Description=FrontierCapitalSignals: hourly range watch (1h/4h/24h price ranges per coin and the market, scored; ntfy digest every 4 hours)
+Documentation=https://github.com/chiduwa/frontiercapitalsignals/blob/main/signals-worker/scripts/range-watch.mjs
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=fcsbot
+Group=fcsbot
+WorkingDirectory=/opt/fcs/signals-worker
+EnvironmentFile=/etc/fcs-trading-bot.env
+StateDirectory=fcs-range-watch
+Environment=RANGE_DATA_DIR=/var/lib/fcs-range-watch
+ExecStart=/usr/bin/node scripts/range-watch.mjs
+TimeoutStartSec=300
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=fcs-range-watch

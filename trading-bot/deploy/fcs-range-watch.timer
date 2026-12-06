@@ -1,0 +1,13 @@
+[Unit]
+Description=Range watch every hour at :06 UTC (the hourly bar has closed; digest at 00, 04, 08, 12, 16, 20 UTC)
+Documentation=https://github.com/chiduwa/frontiercapitalsignals/blob/main/signals-worker/scripts/range-watch.mjs
+
+[Timer]
+# :06 reads the hour just closed; clear of :02 flash shadow and account journal, :04 fuel shadow, :05 bot and sampler, :07 collector, :14 positioning, :37 updater, :43 policy.
+OnCalendar=*:06 UTC
+AccuracySec=30s
+Persistent=false
+Unit=fcs-range-watch.service
+
+[Install]
+WantedBy=timers.target
