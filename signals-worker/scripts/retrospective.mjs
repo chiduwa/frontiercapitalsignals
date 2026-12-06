@@ -1553,6 +1553,9 @@ async function main() {
       lead_hours: move && move.detected ? move.leadHours : null,
       gain_to_peak_pct: move && move.detected ? move.gainToPeakPct : null,
       max_drawdown_pct: move && move.detected ? move.maxDrawdownPct : null,
+      // For the push text only (not a D1 column): the early-move watch's bar before the peak, if any hour met it.
+      alert_bar_at: move ? move.alertBarAt ?? null : null,
+      alert_bar_lead_hours: move ? move.alertBarLeadHours ?? null : null,
       always_tracked: trigger.alwaysTracked ? 1 : 0,
       trigger_threshold_pct: trigger.thresholdPct,
       trigger_basis: trigger.basis,
@@ -1633,15 +1636,26 @@ async function main() {
     console.log(`  ${r.cause.padEnd(16)} n=${String(r.n).padStart(4)} (${(r.n / total * 100).toFixed(0)}%)  avg move ${(r.avg_move_pct || 0).toFixed(1)}%  avg available from first tell ${(r.avg_available_pct || 0).toFixed(1)}%  avg lead ${(r.avg_lead_hours || 0).toFixed(0)}h`);
   }
 
-  // Notify only on what is actionable: moves that WERE detectable in
-  // advance and still were not called. A move with no volume warning is
-  // not a lesson, it is just a move.
+  // Notify on the moves the board did not call that had a volume tell before them. Forecasting lab E050
+  // (2026-12-06) replayed this tell forward on every Binance perp: 2.5x volume on a rising hour fires about
+  // 134 times a day on coins trading $5M+ and is followed by a 12% rise only about 1 in 6 times (ordinary
+  // hour 15%), so "visible before the peak" is hindsight. The early-move watch (scripts/move-watch.mjs) pushes
+  // the version that does warn: 5x volume on a 5%+ hour. Each line says which of the two this move had.
   const actionable = rows.filter((r) => r.cause !== 'caught' && r.detected === 1 && (r.gain_to_peak_pct || 0) >= MIN_ACTIONABLE_GAIN_PCT);
   if (actionable.length) {
     const top = actionable.sort((a, b) => (b.gain_to_peak_pct || 0) - (a.gain_to_peak_pct || 0)).slice(0, 5);
+    const bar = (r) => {
+      if (!r.alert_bar_at) return 'no completed early-move alert bar before the peak';
+      const closed = new Date(new Date(r.alert_bar_at).getTime() + 3600000).toISOString().slice(11, 16);
+      const lead = Math.round(r.alert_bar_lead_hours) - 1;
+      const timing = lead < 0 ? 'the peak was in that same bar' : `${lead}h before the peak hour began`;
+      return `met the early-move alert bar (5x volume, 5%+ hour) at the ${closed} UTC close; ${timing}`;
+    };
     await notify(
-      `Retrospective: ${actionable.length} detectable move${actionable.length === 1 ? '' : 's'} missed`,
-      top.map((r) => `${r.symbol} ${r.move_pct >= 0 ? '+' : ''}${r.move_pct.toFixed(0)}% — ${r.cause}; volume tell ${r.surge_ratio.toFixed(1)}x was visible ${Math.round(r.lead_hours)}h before the peak (+${r.gain_to_peak_pct.toFixed(0)}% from there)`).join('\n')
+      `Retrospective: ${actionable.length} move${actionable.length === 1 ? '' : 's'} the board did not call`,
+      top.map((r) => `${r.symbol} ${r.move_pct >= 0 ? '+' : ''}${r.move_pct.toFixed(0)}% (${r.cause}): ${r.surge_ratio.toFixed(1)}x volume ${Math.round(r.lead_hours)}h before the peak, +${r.gain_to_peak_pct.toFixed(0)}% from there; `
+        + bar(r)).join('\n')
+        + '\n\nA 2.5x tell alone fires about 134 times a day across perps; about 1 in 6 is followed by a 12% rise (lab E050).'
     );
   }
   console.log(`\nretrospective: ${rows.length} episodes recorded, ${actionable.length} were detectable-but-missed; ${featureRows.length} lagged technique observations across ${correlationEvidence.length} miss-conditioned cells; ${seasonalLeadLag.observations} all-outcome seasonal lead/lag observations across ${seasonalLeadLag.evidence.length} research-only cells`);

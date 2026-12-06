@@ -4143,4 +4143,13 @@ check('the loader only aggregates independent, version-matched composite outcome
   && /model_version = \? AND label_version = \?/.test(reliabilitySource));
 
 console.log(failures === 0 ? '\nWORKER INTEGRATION OK\n' : `\n${failures} CHECK(S) FAILED\n`);
+{
+  const bars = Array.from({ length: 49 }, (_, i) => ({
+    openTime: new Date(Date.UTC(2026, 11, 1, i)).toISOString(),
+    open: 100, close: i === 48 ? 106 : 100, quoteVolume: i === 48 ? 1000 : i < 24 ? 100 : 300
+  }));
+  check('early-move bar on ISO timestamps uses the midpoint median', mod.earliestAlertBar(bars)?.ratio === 5);
+  bars[48].openTime = new Date(Date.UTC(2026, 11, 1, 80)).toISOString();
+  check('early-move volume from before a long data gap cannot trigger a retrospective warning', mod.earliestAlertBar(bars) === null);
+}
 process.exit(failures === 0 ? 0 : 1);

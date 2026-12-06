@@ -25,6 +25,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync, renameSync, exi
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { decouplingChain, scoreDecoupling, DECOUPLING_UNIVERSE, hourStart } from './decoupling-watch.mjs';
+import { runMoveStep, MW } from './move-watch.mjs';
 
 const HOUR = 3_600_000, DAY = 86_400_000;
 const FAPI = 'https://fapi.binance.com';
@@ -125,7 +126,7 @@ async function pool(items, n, fn, gapMs = 0) {
 }
 const newRecord = () => ({ n: 0, big: 0, kept: 0, baseSum: 0 });
 
-export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), log = console.log, gapMs = 60, fillGapMs = SW.fillGapMs, P = SW }) {
+export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), log = console.log, gapMs = 60, fillGapMs = SW.fillGapMs, P = SW, MP = MW, moveWatch = true }) {
   mkdirSync(join(dataDir, 'bars'), { recursive: true });
   const statePath = join(dataDir, 'state.json');
   const st = loadJson(statePath, {});
@@ -136,12 +137,13 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), log
 
   // Universe, refreshed once a UTC day: crypto perps by 30-day mean daily volume, plus the named coins.
   const today = Math.floor(now / DAY) * DAY;
-  if (!st.universe || st.universe.asof !== today) {
+  // (A universe without the volume map predates the early-move watch: refresh it so the move watch has its coins.)
+  if (!st.universe || st.universe.asof !== today || (moveWatch && !st.universe.volume)) {
     const perps = cryptoPerps(await fetchJson(`${FAPI}/fapi/v1/exchangeInfo`));
     if (!perps.length) throw new Error('exchangeInfo returned no crypto USDT perpetuals');
     const previousMembers = new Set(st.universe?.symbols);
     st.universe = { asof: today, symbols: perps.filter(s => previousMembers.has(s)), named: namedPerps(perps),
-      perps: perps.length, pendingVolume: perps };
+      perps: perps.length, pendingVolume: perps, volume: { ...(st.universe?.volume || {}) }, perpList: perps };
   }
   const u = st.universe;
   if (u.pendingVolume?.length) {
@@ -152,7 +154,9 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), log
       try {
         const daily = await fetchJson(`${FAPI}/fapi/v1/klines?symbol=${s}USDT&interval=1d&limit=31`);
         if (!Array.isArray(daily)) throw new Error('daily candles unavailable');
-        if (namedSet.has(s) || meanDailyVolume(daily, now, P) >= P.minDailyVolume) eligible.add(s);
+        const v = meanDailyVolume(daily, now, P);
+        u.volume ??= {}; u.volume[s] = v;
+        if (namedSet.has(s) || v >= P.minDailyVolume) eligible.add(s);
         else eligible.delete(s);
       } catch { failed.push(s); }
     }, gapMs);
@@ -161,34 +165,48 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), log
     log(`standout-watch universe: ${u.symbols.length} of ${u.perps} crypto perps, ${failed.length} volume reads pending`);
   }
   const universe = st.universe.symbols, named = new Set(st.universe.named);
+  // The early-move watch's coins: every crypto perp from $1M a day (failed volume reads keep yesterday's figure).
+  const perpSet = new Set(st.universe.perpList || []);
+  const moveUniverse = moveWatch ? Object.entries(st.universe.volume || {})
+    .filter(([s, v]) => v >= MP.minDailyVolume && (!perpSet.size || perpSet.has(s))).map(([s]) => s).sort() : [];
 
   // Hourly candles, cached per coin: after the first fill only the new hours are fetched.
   const bars = {}, oldest = now - P.cacheHours * HOUR;
-  const fetchSymbols = new Set(universe);
-  for (const flag of st.open) for (const symbol of flag.universe || []) fetchSymbols.add(symbol);
+  const fetchSymbols = new Set(universe), inUniverse = new Set(universe);
+  for (const flag of st.open) for (const symbol of flag.universe || []) { fetchSymbols.add(symbol); inUniverse.add(symbol); }
+  for (const s of moveUniverse) fetchSymbols.add(s);
+  for (const o of st.move?.open || []) {
+    fetchSymbols.add(o.symbol);
+    for (const peer of o.peers || []) fetchSymbols.add(peer);
+  }
   await pool([...fetchSymbols], 3, async (s) => {
     const p = join(dataDir, 'bars', `${s}.json`);
     let cached = loadJson(p, []).filter((b) => b[0] >= oldest);
     const lastOpen = cached.length ? cached[cached.length - 1][0] : null;
     const missing = lastOpen == null ? P.cacheHours : Math.ceil((now - lastOpen) / HOUR) + 1;
-    const fill = missing > 100;   // first sight of the coin, or a long outage: page back over the whole window
+    // First sight of the coin, a long outage, or a cache from before 2026-12-06 without open/high/low (refilled once):
+    // page back over the whole window.
+    const fill = missing > 100 || (moveWatch && cached.some((b) => b.length < 6));
     try {
       const rows = [];
       let endTime = null;
-      for (let page = 0; page < (fill ? 3 : 1); page++) {
+      // Coins only the early-move watch needs keep about 1,000 hours (it reads 48 back and 48 forward).
+      const pages = fill ? (inUniverse.has(s) ? 3 : 1) : 1;
+      for (let page = 0; page < pages; page++) {
         const limit = fill ? 1000 : Math.max(2, missing);
         const k = await fetchJson(`${FAPI}/fapi/v1/klines?symbol=${s}USDT&interval=1h&limit=${limit}${endTime != null ? `&endTime=${endTime}` : ''}`);
         if (!Array.isArray(k) || !k.length) break;
         rows.unshift(...k);
-        if (!fill || k.length < limit || rows.length >= P.cacheHours || Number(k[0][0]) <= oldest) break;
+        if (!fill || page + 1 >= pages || k.length < limit || rows.length >= P.cacheHours || Number(k[0][0]) <= oldest) break;
         endTime = Number(k[0][0]) - 1;
       }
       const m = new Map(cached.map((b) => [b[0], b]));
-      for (const x of rows) if (Number(x[6]) < now) m.set(Number(x[0]), [Number(x[0]), Number(x[4]), Number(x[7])]);
+      // [open time, close, quote volume, open, high, low]; rows cached before 2026-12-06 have only the first three.
+      for (const x of rows) if (Number(x[6]) < now) m.set(Number(x[0]), [Number(x[0]), Number(x[4]), Number(x[7]), Number(x[1]), Number(x[2]), Number(x[3])]);
       cached = [...m.values()].filter((b) => b[0] >= oldest).sort((a, b) => a[0] - b[0]);
       saveJson(p, cached);
     } catch (e) { log(`standout-watch ${s}: ${e.message || e}`); }
-    bars[s] = cached.map(([openTime, close, quoteVolume]) => ({ openTime, close, quoteVolume }));
+    bars[s] = cached.map(([openTime, close, quoteVolume, open, high, low]) => ({ openTime, close, quoteVolume, open, high, low }));
     return fill ? fillGapMs : gapMs;
   }, gapMs);
 
@@ -252,12 +270,19 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), log
   }
   for (const [k, t] of Object.entries(st.logged)) if (now - t > 4 * DAY) delete st.logged[k];
 
+  // The early-move watch (E050) on the same bars; its failure never stops the stand-out watch.
+  let move = null;
+  if (moveWatch) {
+    try { move = await runMoveStep({ bars, symbols: moveUniverse.filter((s) => bars[s]?.length), volume: st.universe.volume || {}, st, post, dataDir, now, log, P: MP }); }
+    catch (e) { log(`move-watch failed: ${e?.stack || e}`); }
+  }
+
   saveJson(statePath, st);
   const fmt = (f) => `${f.symbol} ${f.side > 0 ? '+' : '-'}z${Math.abs(f.excessZ).toFixed(1)}`;
   log(`standout-watch ${new Date(hourStart(now) - HOUR).toISOString()}: ${chain.evaluated}/${universe.length} coins evaluated, `
     + `new flags ${fresh.length} (${fresh.map(fmt).join(', ') || 'none'}), pushed ${pushedKeys.size} (today ${st.pushedToday}/${P.pushPerDay}), `
     + `scored ${scoredNow.length}, record ahead ${st.record.ahead.big}/${st.record.ahead.n} big, behind ${st.record.behind.big}/${st.record.behind.n} big`);
-  return { universe, fresh, chosen, pushed: [...pushedKeys], scoredNow, record: st.record, evaluated: chain.evaluated };
+  return { universe, fresh, chosen, pushed: [...pushedKeys], scoredNow, record: st.record, evaluated: chain.evaluated, moveUniverse, move };
 }
 
 async function fetchJsonLive(url, tries = 3) {

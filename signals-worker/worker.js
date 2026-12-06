@@ -2766,6 +2766,7 @@ export function describeMissedMove(bars, {
   // 17:00 bar was both the volume spike and a +7.3% close) still resolves.
   const searchable = bars.slice(0, Math.min(bars.length, ep.peakIndex + 1));
   const surge = earliestDetectableSurge(searchable, { fromIndex: from });
+  const alertBar = earliestAlertBar(searchable, { fromIndex: from });
   const entryIdx = surge ? surge.index : ep.startIndex;
   const entry = bars[entryIdx];
   const peak = bars[ep.peakIndex];
@@ -2789,8 +2790,32 @@ export function describeMissedMove(bars, {
     gainToPeakPct: ((peak.high / entry.close) - 1) * 100,
     gainToLastPct: ((last.close / entry.close) - 1) * 100,
     maxDrawdownPct: ((trough.low / entry.close) - 1) * 100,
-    leadHours: (new Date(peak.openTime) - new Date(surge ? surge.at : ep.startAt)) / 3600000
+    leadHours: (new Date(peak.openTime) - new Date(surge ? surge.at : ep.startAt)) / 3600000,
+    // The early-move watch's bar (scripts/move-watch.mjs, lab E050): 5x volume on an hour that moved 5%+ either way.
+    alertBarAt: alertBar ? alertBar.at : null,
+    alertBarRatio: alertBar ? alertBar.ratio : null,
+    alertBarMovePct: alertBar ? alertBar.movePct : null,
+    alertBarLeadHours: alertBar ? (new Date(peak.openTime) - new Date(alertBar.at)) / 3600000 : null
   };
+}
+
+// The first hour, from `fromIndex` on, that met the early-move watch's bar: quote volume 5x the median of the previous
+// 48 hours (zero-volume hours left out, 24 needed) and an open-to-close move of 5% or more either way. Lab E050: in
+// 2025-26 such hours were followed by a 12%+ move within 48 hours 69% of the time (ordinary hour 28%), about as often
+// down as up. Null when no hour did, which is the common case: about 3 in 10 big moves had one beforehand.
+export function earliestAlertBar(bars, { baselineHours = 48, minBaseline = 24, minRatio = 5, minMove = 0.05, fromIndex = 0 } = {}) {
+  if (!Array.isArray(bars)) return null;
+  for (let i = Math.max(1, fromIndex); i < bars.length; i++) {
+    const earliest = new Date(bars[i].openTime).getTime() - baselineHours * 3600000;
+    const vols = bars.slice(Math.max(0, i - baselineHours), i).filter((b) => new Date(b.openTime).getTime() >= earliest).map((b) => b.quoteVolume).filter((v) => Number.isFinite(v) && v > 0).sort((a, b) => a - b);
+    if (vols.length < minBaseline) continue;
+    const bar = bars[i], mid = Math.floor(vols.length / 2);
+    const med = vols.length % 2 ? vols[mid] : (vols[mid - 1] + vols[mid]) / 2;
+    if (!Number.isFinite(bar.quoteVolume) || !(bar.open > 0) || !(bar.close > 0)) continue;
+    const ratio = bar.quoteVolume / med, move = bar.close / bar.open - 1;
+    if (ratio >= minRatio && Math.abs(move) >= minMove) return { index: i, at: bar.openTime, ratio, movePct: move * 100 };
+  }
+  return null;
 }
 
 // Why a mover was missed. Deliberately a small, closed vocabulary rather
