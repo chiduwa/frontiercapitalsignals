@@ -466,7 +466,7 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
   if (storyRes?.card) {
     const sent = storyRes.push && post && pushMode !== 'off' ? await send({ title: storyRes.card.title, message: storyRes.card.message }) : false;
     if (storyRes.push && post && pushMode !== 'off' && !sent) failed.push({ title: storyRes.card.title, message: `${storyRes.card.message}\n(Delayed: first attempt ${iso(now).slice(11, 16)} UTC failed.)`, created: now });
-    appendFileSync(monthFile(dataDir, 'story', now), JSON.stringify({ run_at: iso(now), key: storyRes.card.key, title: storyRes.card.title, message: storyRes.card.message, push: storyRes.push, sent }) + '\n');
+    appendFileSync(monthFile(dataDir, 'story', now), JSON.stringify({ run_at: iso(now), key: storyRes.card.key, title: storyRes.card.title, message: storyRes.card.message, seen: storyRes.card.seen, push: storyRes.push, sent }) + '\n');
   }
   // daily digest: first run of each UTC day, only when something is building
   let digest = null;

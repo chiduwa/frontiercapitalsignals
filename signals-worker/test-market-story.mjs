@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { weekState, latestDvol, composeStory, storyStep, STORY } from './scripts/market-story.mjs';
+import { weekState, latestDvol, composeStory, storyStep, plainDate, STORY } from './scripts/market-story.mjs';
 import { runWatch } from './scripts/positioning-watch.mjs';
 
 const DAY = 86_400_000, HOUR = 3_600_000;
@@ -71,38 +71,45 @@ test('latestDvol: reads only the tail of the month file, skips a cut line, and d
 const SNAP = { fall: 0.654, top: 124628.5, topDate: '2025-10-06', days: 425, third: { level: 41542.83, approach: '2026-12-05', touch: '2026-12-05' } };
 const SWING = { state: 0, since: '2026-11-12', pivotDate: '2026-09-21', pivot: 86578.7 };
 
-test('composeStory: short lines, dated inputs, history and size, no direction words; missing inputs drop out', () => {
+test('composeStory: plain words, one short fact a line, no trading terms, no direction words; missing inputs drop out', () => {
   const daily = series(crashed());
   const H = Date.parse('2026-12-08T00:00:00Z');   // Binance hours close on the hour
   const hourly = [[H - 2 * HOUR, '71', '72', '69.5', '71.5', '0', H - HOUR - 1], [H - HOUR, '71.5', '73', '71', '72.5', '0', H - 1]];
   const c = composeStory({ daily, snap: SNAP, swing: SWING, hourly, dvol: { dvol: 90.12, at: NOW - HOUR }, now: NOW });
   const lines = c.message.split('\n');
-  assert.equal(lines.length, 7);
-  assert.match(lines[0], /^Years: 65% below its record close of \$124,629 \(2025-10-06\), day 425 since\. It touched one third of that high \(\$41,543\) on 2026-12-05, with no daily close below it\.$/);
-  assert.match(lines[1], /^Months: falling phase since 2026-11-12, 100% below/);   // synthetic closes against a BTC pivot: wording only
-  assert.match(lines[2], /^This week: broke below its lowest close of the prior 180 days \(\$90\.00, .*\) on .*, down 26% in three days to .*; the .* close of \$70\.00 is the lowest since\.$/);
-  assert.match(lines[3], /^Latest: \$72\.50 at 00:00 UTC 2026-12-08, \+4\.3% from the 2026-12-07 intraday low of \$69\.50, below the broken floor\.$/);
-  assert.match(lines[4], /^History: of 8 earlier crash weeks in Bitcoin bears \(2011-2022\), 2 were the next year's lowest close, 2 came within 1% of it, and 4 were followed by a further 14-60% fall\.$/);
-  assert.match(lines[5], /^Size: options price a one-day scale of about 4\.7% \(DVOL 90, 23:14 UTC\)\. Size, not direction\.$/);
-  assert.equal(lines[6], 'Description and history, not a forecast (lab E051).');
-  assert.equal(c.title, 'Story: Bitcoin at new closing lows after breaking $90.00');
-  assert.equal(c.key, `bear|0|falling|${daily.dates[243]}|touched`);
+  assert.deepEqual(lines, [
+    '65% below its record close ($124,629, Oct 6, 2025). Dipped to a third of it ($41,543) on Dec 5 but closed above.',
+    'Down 100% from its Sep 21 peak ($86,579), with no 15% bounce since.',   // synthetic closes against a BTC peak: wording only
+    'Closed below $90.00 (its lowest close of the previous 6 months) on Dec 6, then fell 26% in 3 days. The Dec 7 close, $70.00, is the lowest since.',
+    'Now $72.50 (00:00 UTC), 4% above the Dec 7 low.',
+    'After 8 similar crashes in past bear markets: 4 were at or within 1% of the bottom, 4 fell another 14-60%.',
+    'Typical daily move now: about 4.7%, up or down.',
+    'History, not a forecast.'
+  ]);
+  assert.equal(c.title, 'Bitcoin: lowest close since falling below $90.00');
+  assert.equal(c.key, `bear|0|falling|${daily.dates[243]}|touched`, 'same headline key as before the rewording: no extra push on deploy');
+  assert.deepEqual(c.seen, { cycle: undefined, close: '2026-12-07', latest: '2026-12-08T00:00:00.000Z', dvol: new Date(NOW - HOUR).toISOString() });
   for (const txt of [c.title, c.message]) {
     assert.ok(/^[\x20-\x7e\n]*$/.test(txt), 'ASCII only, no em dash');
     assert.doesNotMatch(txt, /\b(will|should|buy|sell|bullish|bearish|expect)\b/i);
+    assert.doesNotMatch(txt, /floor|swing|phase|rebound|DVOL|support|capitulat|intraday/i, 'no trading terms');
   }
-  assert.ok(Buffer.byteLength(c.title + c.message) < 1500);
+  assert.ok(Buffer.byteLength(c.title + c.message) < 800);
 
   // no cycle snapshot, no swing, no hourly, stale options: those lines go, and size falls back to recent closes
   const bare = composeStory({ daily, snap: null, swing: null, hourly: [], dvol: null, now: NOW });
-  assert.doesNotMatch(bare.message, /Years:|Months:|Latest:|History:|DVOL/);
-  assert.match(bare.message, /Size: daily moves over the last 30 closes had a standard deviation of \d+\.\d%\. Size, not direction\./);
-  // a closing break vs a touch are distinct in the key and the text
+  assert.doesNotMatch(bare.message, /record close|peak|Now \$|bear markets|move now/);
+  assert.match(bare.message, /Typical daily move lately: about \d+\.\d%, up or down\./);
+  // a closing break vs a dip are distinct in the key and the text
   const below = composeStory({ daily, snap: { ...SNAP, third: { ...SNAP.third, closeBelow: '2026-12-07' } }, swing: SWING, hourly: [], dvol: null, now: NOW });
-  assert.match(below.message, /closed below one third of that high \(\$41,543\) on 2026-12-07/);
+  assert.match(below.message, /Closed below a third of it \(\$41,543\) on Dec 7\./);
   assert.ok(below.key.endsWith('|closedBelow'));
-  assert.equal(composeStory({ daily: series([...crashed(), 74]), snap: SNAP, swing: SWING, now: NOW }).title, 'Story: Bitcoin rebounding below the broken $90.00 floor');
-  assert.equal(composeStory({ daily: series([...crashed(), 80, 91]), snap: SNAP, swing: SWING, now: NOW }).title, 'Story: Bitcoin closed back above the broken $90.00 floor');
+  const up = composeStory({ daily: series([...crashed(), 74]), snap: SNAP, swing: SWING, now: NOW });
+  assert.equal(up.title, 'Bitcoin: up from its low, still under $90.00');
+  assert.match(up.message, /Closed below \$90\.00 \(its lowest close of the previous 6 months\) on Dec 5\. Now 6% above the lowest close since \(\$70\.00, Dec 6\), still under \$90\.00\./);
+  assert.equal(composeStory({ daily: series([...crashed(), 80, 91]), snap: SNAP, swing: SWING, now: NOW }).title, 'Bitcoin: back above $90.00');
+  assert.equal(plainDate('2025-10-06', NOW), 'Oct 6, 2025');
+  assert.equal(plainDate('2026-12-05', NOW), 'Dec 5');
 });
 
 test('storyStep: first run pushes; the same close is never re-read; a new headline pushes; Monday weekly; at most 2 a day', () => {
@@ -150,7 +157,7 @@ test('runWatch: the story is pushed once per close, recorded, and a failed send 
     const base = { dataDir: dir, marketLogDir: mlog, cfg: { coins: {} }, log: () => {}, maCross: false, swing: false, cycle: false, story: true };
     const r1 = await runWatch({ ...base, fetchJson: fakeFetch(crashed(), NOW, calls), post, now: NOW });
     assert.equal(r1.story.push, 'first');
-    assert.equal(sent.filter((n) => n.title.startsWith('Story:')).length, 1);
+    assert.equal(sent.filter((n) => n.title.startsWith('Bitcoin')).length, 1);
     const ledger = readFileSync(join(dir, 'story-2026-12.ndjson'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     assert.equal(ledger.length, 1); assert.equal(ledger[0].sent, true);
     // next hour: no daily fetch for the story, no second push
@@ -158,7 +165,7 @@ test('runWatch: the story is pushed once per close, recorded, and a failed send 
     const r2 = await runWatch({ ...base, fetchJson: fakeFetch(crashed(), NOW + HOUR, calls), post, now: NOW + HOUR });
     assert.equal(r2.story, null);
     assert.equal(calls.slice(n1).filter((u) => u.includes('interval=1d')).length, 0);
-    assert.equal(sent.filter((n) => n.title.startsWith('Story:')).length, 1);
+    assert.equal(sent.filter((n) => n.title.startsWith('Bitcoin')).length, 1);
 
     // a failed send: state saved, the message waits in pending and goes out next hour exactly once
     const dir2 = mkdtempSync(join(tmpdir(), 'story-fail-'));
@@ -167,10 +174,10 @@ test('runWatch: the story is pushed once per close, recorded, and a failed send 
     await runWatch({ ...base, dataDir: dir2, fetchJson: fakeFetch(crashed(), NOW), post: flaky, now: NOW });
     const mem = JSON.parse(readFileSync(join(dir2, 'state.json'), 'utf8'));
     assert.equal(mem.story.pushes, 1);
-    assert.equal(mem.pending.filter((p) => p.title.startsWith('Story:')).length, 1);
+    assert.equal(mem.pending.filter((p) => p.title.startsWith('Bitcoin')).length, 1);
     fail = false;
     await runWatch({ ...base, dataDir: dir2, fetchJson: fakeFetch(crashed(), NOW + HOUR), post: flaky, now: NOW + HOUR });
-    assert.equal(sent2.filter((n) => n.title.startsWith('Story:')).length, 1);
+    assert.equal(sent2.filter((n) => n.title.startsWith('Bitcoin')).length, 1);
     assert.match(sent2[0].message, /Delayed: first attempt 00:14 UTC failed/);
     rmSync(dir2, { recursive: true, force: true });
   } finally { rmSync(dir, { recursive: true, force: true }); rmSync(mlog, { recursive: true, force: true }); }

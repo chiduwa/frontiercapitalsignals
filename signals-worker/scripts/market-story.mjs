@@ -97,71 +97,87 @@ export function latestDvol(dir, now, P = STORY) {
 const thirdStage = (t) => (!t ? 'none' : t.reclaim ? 'reclaimed' : t.closeBelow ? 'closedBelow' : t.touch ? 'touched' : 'none');
 const arcBand = (fall) => (!fin(fall) ? 'none' : fall >= 0.5 ? 'bear' : fall >= 0.2 ? 'correction' : 'nearHigh');
 
-/** The story: headline key (closes only), title and the short narrative. */
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** "Dec 5" in the current year, "Oct 6, 2025" otherwise. */
+export function plainDate(d, now) {
+  const [y, m, day] = d.split('-').map(Number);
+  return `${MON[m - 1]} ${day}${y === new Date(now).getUTCFullYear() ? '' : `, ${y}`}`;
+}
+const whole = (x) => `${Math.round(Math.abs(x) * 100)}%`;
+
+/**
+ * The story in plain words (Kwame 12-06: "as concise as possible, also explain what such phrases lke rebounding below broken
+ * floor"): no trading terms, each line one short fact. The headline key (closes only) and the states are unchanged.
+ * The times of the inputs go to the ledger (`seen`), not the text, except the latest price's hour.
+ */
 export function composeStory({ daily, snap, swing, hourly, dvol, prevWeek = null, now, P = STORY }) {
   const wk = daily ? weekState(daily, prevWeek, P) : null;
-  const lines = [];
-  // Years
+  const D = (d) => plainDate(d, now);
+  const lines = [], seen = {};
+  // Big picture: distance from the record close, and one third of it
   if (snap && fin(snap.fall)) {
-    let y = `Years: ${pc(snap.fall)} below its record close of ${money(snap.top)} (${snap.topDate}), day ${snap.days} since.`;
+    let y = `${whole(snap.fall)} below its record close (${money(snap.top)}, ${D(snap.topDate)}).`;
     const t = snap.third;
-    if (t?.reclaim) y += ` It closed back above one third of that high (${money(t.level)}) on ${t.reclaim}.`;
-    else if (t?.closeBelow) y += ` It closed below one third of that high (${money(t.level)}) on ${t.closeBelow}.`;
-    else if (t?.touch) y += ` It touched one third of that high (${money(t.level)}) on ${t.touch}, with no daily close below it.`;
+    if (t?.reclaim) y += ` Closed back above a third of it (${money(t.level)}) on ${D(t.reclaim)}.`;
+    else if (t?.closeBelow) y += ` Closed below a third of it (${money(t.level)}) on ${D(t.closeBelow)}.`;
+    else if (t?.touch) y += ` Dipped to a third of it (${money(t.level)}) on ${D(t.touch)} but closed above.`;
     lines.push(y);
+    seen.cycle = snap.date;
   }
-  // Months
+  // Months: the 15% swing phase, in words
   const last = daily ? daily.closes.at(-1) : null;
   if (swing && fin(swing.pivot) && fin(last) && (swing.state === 0 || swing.state === 1)) {
     lines.push(swing.state === 0
-      ? `Months: falling phase since ${swing.since}, ${pc(1 - last / swing.pivot)} below the ${swing.pivotDate} swing high of ${money(swing.pivot)}.`
-      : `Months: rising phase since ${swing.since}, ${pc(last / swing.pivot - 1)} above the ${swing.pivotDate} swing low of ${money(swing.pivot)}.`);
+      ? `Down ${whole(1 - last / swing.pivot)} from its ${D(swing.pivotDate)} peak (${money(swing.pivot)}), with no 15% bounce since.`
+      : `Up ${whole(last / swing.pivot - 1)} from its ${D(swing.pivotDate)} low (${money(swing.pivot)}), with no 15% drop since.`);
   }
-  // This week (closes)
+  // This week, from daily closes. "Floor" = the lowest close of the prior 6 months, set 20+ days before the break.
   if (wk) {
-    const crash = wk.crash ? `, down ${pc(wk.crash.fall)} in three days to ${wk.crash.date}` : '';
-    const floor = wk.brk ? `its lowest close of the prior 180 days (${money(wk.brk.support)}, ${wk.brk.supportDate})` : '';
+    const sup = wk.brk ? money(wk.brk.support) : '';
+    const crash = wk.crash ? `, then fell ${whole(wk.crash.fall)} in 3 days` : '';
     lines.push(
-      wk.state === 'falling' ? `This week: broke below ${floor} on ${wk.brk.date}${crash}; the ${wk.date} close of ${money(wk.close)} is the lowest since.`
-      : wk.state === 'rebounding' ? `This week: broke below ${floor} on ${wk.brk.date}${crash}; the ${wk.date} close of ${money(wk.close)} is ${sgn(wk.close / wk.low - 1)} above the ${wk.lowDate} low close, still below that floor.`
-      : wk.state === 'reclaimed' ? `This week: broke below ${floor} on ${wk.brk.date} and closed back above it on ${wk.reclaimDate}.`
-      : wk.state === 'newLows' ? `This week: closing at new 180-day lows, ${sgn(wk.chg7)} over 7 daily closes${crash}.`
-      : `This week: ${sgn(wk.chg7)} over 7 daily closes to ${wk.date}${crash}.`);
+      wk.state === 'falling' ? `Closed below ${sup} (its lowest close of the previous 6 months) on ${D(wk.brk.date)}${crash}. The ${D(wk.date)} close, ${money(wk.close)}, is the lowest since.`
+      : wk.state === 'rebounding' ? `Closed below ${sup} (its lowest close of the previous 6 months) on ${D(wk.brk.date)}. Now ${whole(wk.close / wk.low - 1)} above the lowest close since (${money(wk.low)}, ${D(wk.lowDate)}), still under ${sup}.`
+      : wk.state === 'reclaimed' ? `Fell below ${sup} (its lowest close of the previous 6 months) on ${D(wk.brk.date)}; closed back above it on ${D(wk.reclaimDate)}.`
+      : wk.state === 'newLows' ? `Lowest close in 6 months; ${wk.chg7 >= 0 ? 'up' : 'down'} ${whole(wk.chg7)} in 7 days${crash}.`
+      : `${wk.chg7 >= 0 ? 'Up' : 'Down'} ${whole(wk.chg7)} in 7 days${crash}.`);
+    seen.close = wk.date;
   }
-  // Latest price (intraday, dated): the last closed hour against the lowest hourly low of the past 7 days
+  // Latest price, with its hour
   const rows = (Array.isArray(hourly) ? hourly : []).filter((r) => Number(r[6]) < now && fin(Number(r[4])));
   if (rows.length) {
     const lr = rows.at(-1), price = Number(lr[4]), at = Number(lr[6]) + 1;
     let lowRow = null;
     for (const r of rows) if (Number(r[0]) >= at - 7 * DAY && (!lowRow || Number(r[3]) < Number(lowRow[3]))) lowRow = r;
-    let latest = `Latest: ${money(price)} at ${hhmm(at)} UTC ${isoDay(at)}`;
-    if (lowRow) latest += `, ${sgn(price / Number(lowRow[3]) - 1)} from the ${isoDay(Number(lowRow[0]))} intraday low of ${money(Number(lowRow[3]))}`;
-    if (wk?.brk && wk.state !== 'reclaimed') latest += price > wk.brk.support ? ', back above the broken floor (not yet on a daily close)' : ', below the broken floor';
-    lines.push(`${latest}.`);
+    const lowPart = lowRow && price > Number(lowRow[3]) ? `, ${whole(price / Number(lowRow[3]) - 1)} above the ${D(isoDay(Number(lowRow[0])))} low` : '';
+    lines.push(`Now ${money(price)} (${hhmm(at)} UTC${isoDay(at) === isoDay(now) ? '' : ` ${D(isoDay(at))}`})${lowPart}.`);
+    seen.latest = new Date(at).toISOString();
   }
   // History, one line
   const past = EVIDENCE.assets.BTCUSDT.past;
   if (wk?.crashRecent && snap?.fall >= 0.5) {
-    lines.push('History: of 8 earlier crash weeks in Bitcoin bears (2011-2022), 2 were the next year\'s lowest close, 2 came within 1% of it, and 4 were followed by a further 14-60% fall.');
+    lines.push('After 8 similar crashes in past bear markets: 4 were at or within 1% of the bottom, 4 fell another 14-60%.');
   } else if (snap?.fall >= 0.5) {
-    lines.push(`History: the three completed halving-cycle bears fell ${past.map((p) => pc(p.fall)).sort().join(', ')} from their highs, with lows ${Math.min(...past.map((p) => p.days))}-${Math.max(...past.map((p) => p.days))} days after them.`);
+    lines.push(`The last 3 bear markets fell ${Math.round(Math.min(...past.map((p) => p.fall)) * 100)}-${Math.round(Math.max(...past.map((p) => p.fall)) * 100)}% from the record and bottomed ${Math.min(...past.map((p) => p.days))}-${Math.max(...past.map((p) => p.days))} days after it.`);
   }
   // Size, one line
-  if (dvol) lines.push(`Size: options price a one-day scale of about ${(dvol.dvol / Math.sqrt(365)).toFixed(1)}% (DVOL ${dvol.dvol.toFixed(0)}, ${hhmm(dvol.at)} UTC). Size, not direction.`);
-  else if (daily?.closes?.length > 31) {
+  if (dvol) {
+    lines.push(`Typical daily move now: about ${(dvol.dvol / Math.sqrt(365)).toFixed(1)}%, up or down.`);
+    seen.dvol = new Date(dvol.at).toISOString();
+  } else if (daily?.closes?.length > 31) {
     const c = daily.closes.slice(-31), r = c.slice(1).map((x, i) => Math.log(x / c[i])), m = r.reduce((a, b) => a + b, 0) / r.length;
     const sd = Math.sqrt(r.reduce((a, b) => a + (b - m) ** 2, 0) / (r.length - 1));
-    lines.push(`Size: daily moves over the last 30 closes had a standard deviation of ${(sd * 100).toFixed(1)}%. Size, not direction.`);
+    lines.push(`Typical daily move lately: about ${(sd * 100).toFixed(1)}%, up or down.`);
   }
-  lines.push('Description and history, not a forecast (lab E051).');
+  lines.push('History, not a forecast.');
   const key = [arcBand(snap?.fall), swing?.state ?? 'none', wk?.state ?? 'none', wk?.brk?.date ?? '', thirdStage(snap?.third)].join('|');
   const sup = wk?.brk ? money(wk.brk.support) : '';
-  const head = !wk ? 'Bitcoin' : wk.state === 'falling' ? `Bitcoin at new closing lows after breaking ${sup}`
-    : wk.state === 'rebounding' ? `Bitcoin rebounding below the broken ${sup} floor`
-    : wk.state === 'reclaimed' ? `Bitcoin closed back above the broken ${sup} floor`
-    : wk.state === 'newLows' ? 'Bitcoin at new 180-day closing lows'
-    : swing?.state === 0 ? 'Bitcoin in a falling phase' : swing?.state === 1 ? 'Bitcoin in a rising phase' : 'Bitcoin';
-  return { key, week: wk, title: `Story: ${head}`, message: lines.join('\n') };
+  const head = !wk ? 'Bitcoin' : wk.state === 'falling' ? `Bitcoin: lowest close since falling below ${sup}`
+    : wk.state === 'rebounding' ? `Bitcoin: up from its low, still under ${sup}`
+    : wk.state === 'reclaimed' ? `Bitcoin: back above ${sup}`
+    : wk.state === 'newLows' ? 'Bitcoin: lowest close in 6 months'
+    : swing?.state === 0 ? 'Bitcoin: still falling, no 15% bounce yet' : swing?.state === 1 ? 'Bitcoin: still rising, no 15% drop yet' : 'Bitcoin';
+  return { key, week: wk, seen, title: head, message: lines.join('\n') };
 }
 
 /**
