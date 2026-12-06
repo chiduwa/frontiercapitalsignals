@@ -111,26 +111,40 @@ export const ALERT_EXTENSION_PCT = 4;
 //
 // Two limits, on ALERTS only (detection and recording above are unchanged, so
 // flush_event keeps every 4% move for research):
-//  1. Per-coin trigger: the larger of 4% and ALERT_VOL_MULT x the coin's hourly
-//     standard deviation over the last 7 days. Replayed on the 7 days to
-//     2026-12-06 it leaves every coin under 1% hourly sd on 4% (BTC, ETH, SOL,
-//     XRP, XLM, NEAR, HBAR, ARB, ...) and raises EVAA to about 32%, ARIA to 11%,
-//     TRUMP to 8%, ZEC to 5.3%. Unreadable volatility falls back to 4%.
+//  1. Per-coin trigger: the larger of 4% and ALERT_VOL_MULT x the coin's recent
+//     hourly swing size, so the bar rises when a coin (or the whole market) has
+//     been swinging harder and settles back to 4% when it calms. Unreadable
+//     volatility falls back to 4%.
 //  2. At most ALERT_CAP alerts per coin in any ALERT_CAP_WINDOW_MIN.
-// Together: about 55 alerts in that week instead of 374.
+//
+// "Recent swing size" is an exponentially weighted hourly standard deviation
+// with lambda 0.985 (half-life about 46 hours: the last couple of days carry
+// most of the weight), Kwame's choice on 2026-12-06 over the first version's
+// flat 7-day window. Replayed on the 14 days to 12-06, at 4x: BTC's trigger
+// went 4.0% until 12-03, 4.5% on 12-04, 5.1% 12-05, 5.6% 12-06 (the flat window
+// still read 4.0% on 12-05 and would only fall a full week after the crash);
+// XLM 4.0 -> 5.5%, NEAR 4.0 -> 8.4%, EVAA about 23-60%. Alerts per week about
+// the same as the flat window (34 and 40 against 34 and 44). A one-day
+// half-life (lambda 0.97) was jumpier and rose fast enough to hold back the
+// first moves of a sudden selloff. Same recursion as the lab's E046 hourly band.
 export const ALERT_VOL_MULT = 4;
-export const ALERT_VOL_HOURS = 168;
+export const ALERT_VOL_LAMBDA = 0.985;
+// Hours of history fetched per firing: 400 (one klines call, weight 2) leaves
+// the starting value under 0.5% of the weight.
+export const ALERT_VOL_HOURS = 400;
 export const ALERT_CAP = 3;
 export const ALERT_CAP_WINDOW_MIN = 360;
 
-// Sample sd, in percent, of the log returns of the given closes (oldest first).
-export function hourlySdPct(closes) {
+// Recent hourly swing size, in percent: var = lambda var + (1 - lambda) r^2 over
+// the log returns of the given closes (oldest first), started from the mean
+// squared return of the first 24.
+export function recentSdPct(closes, lambda = ALERT_VOL_LAMBDA) {
   const c = (closes || []).map(Number).filter((v) => v > 0);
   if (c.length < 25) return null;
   const r = [];
   for (let i = 1; i < c.length; i++) r.push(Math.log(c[i] / c[i - 1]));
-  const m = r.reduce((a, b) => a + b, 0) / r.length;
-  const v = r.reduce((a, b) => a + (b - m) ** 2, 0) / (r.length - 1);
+  let v = r.slice(0, 24).reduce((a, b) => a + b * b, 0) / 24;
+  for (const x of r.slice(24)) v = lambda * v + (1 - lambda) * x * x;
   return v > 0 ? Math.sqrt(v) * 100 : null;
 }
 
@@ -549,16 +563,16 @@ async function main() {
     if (s) s.hotUntilTs = Math.max(s.hotUntilTs ?? 0, Number(e.first_ts) + HOT_HOLD_MIN * 60000);
   }
 
-  // Each coin's alert trigger for this firing, from its last 7 days of hourly
-  // closes. One klines request per symbol per firing (weight 2); a failure
-  // leaves that coin on the 4% floor.
+  // Each coin's alert trigger for this firing, from its recent hourly swings.
+  // One klines request per symbol per firing (weight 2); a failure leaves that
+  // coin on the 4% floor.
   const triggers = new Map();
   await Promise.all(symbols.map(async (symbol) => {
     try {
       const k = await fapi('/fapi/v1/klines', { symbol: `${symbol}USDT`, interval: '1h', limit: ALERT_VOL_HOURS + 2 });
       const nowTs = Date.now();
       const closes = (Array.isArray(k) ? k : []).filter((x) => Number(x[6]) < nowTs).slice(-(ALERT_VOL_HOURS + 1)).map((x) => Number(x[4]));
-      triggers.set(symbol, alertTriggerPct(hourlySdPct(closes)));
+      triggers.set(symbol, alertTriggerPct(recentSdPct(closes)));
     } catch { triggers.set(symbol, MOVE_PCT_TRIGGER); }
   }));
   const raised = [...triggers].filter(([, t]) => t > MOVE_PCT_TRIGGER).sort((a, b) => b[1] - a[1]);

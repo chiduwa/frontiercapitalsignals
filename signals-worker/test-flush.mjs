@@ -13,7 +13,7 @@
 import { classifyMove, detectMove, shouldAlert, buildAlert, EXPECTED_RECOVERY, MOVE_PCT_TRIGGER,
   OI_DECISIVE_CONTRACTS_PCT, ALERT_COOLDOWN_MIN, decomposeOi, formatOiVsPrice,
   shouldPersistTick, updateHotUntil, TICK_PERSIST_EVERY_SEC, HOT_EXCURSION_PCT, HOT_HOLD_MIN,
-  RESOLVE_AFTER_MIN, MOVE_LOOKBACK_MIN, alertTriggerPct, hourlySdPct, recentAlerts, alertTitle } from './scripts/oi-sampler.mjs';
+  RESOLVE_AFTER_MIN, MOVE_LOOKBACK_MIN, alertTriggerPct, recentSdPct, recentAlerts, alertTitle } from './scripts/oi-sampler.mjs';
 import { formatPct } from './scripts/price-change.mjs';
 import { findFlushes, dedupeEpisodes } from './scripts/flush-research.mjs';
 import { planEntry, continuationCall, ENTRY_DEPTH_PCT, STOP_DEPTH_PCT } from './scripts/flush-entry.mjs';
@@ -260,9 +260,18 @@ console.log('\n== per-coin trigger and cap (2026-12-06, EVAA flood) ==');
 check('a coin under 1% hourly sd keeps the 4% trigger', alertTriggerPct(0.55) === 4 && alertTriggerPct(1.0) === 4);
 check('a wild coin needs 4 hourly sds', Math.abs(alertTriggerPct(7.92) - 31.68) < 1e-9);
 check('unreadable volatility falls back to 4%', alertTriggerPct(null) === 4 && alertTriggerPct(NaN) === 4);
-check('hourly sd needs at least 24 returns', hourlySdPct(Array(24).fill(1)) === null);
-check('hourly sd of alternating +-2% log returns is 2%',
-  Math.abs(hourlySdPct(Array.from({ length: 169 }, (_, i) => 100 * Math.exp(i % 2 ? 0.01 : -0.01))) - 2) < 0.02);
+check('swing size needs at least 24 returns', recentSdPct(Array(24).fill(1)) === null);
+// Closes from a list of hourly log returns.
+const path = (rets) => rets.reduce((a, x) => { a.push(a[a.length - 1] * Math.exp(x)); return a; }, [100]);
+const alt = (n, size) => Array.from({ length: n }, (_, i) => (i % 2 ? size : -size));
+check('steady 1% hourly swings read 1%', Math.abs(recentSdPct(path(alt(400, 0.01))) - 1) < 1e-9);
+// The point of weighting: two days of 3% swings after two weeks of 0.5% ones
+// lift the estimate most of the way, where a flat 7-day sd barely moves...
+const burst = recentSdPct(path([...alt(350, 0.005), ...alt(48, 0.03)]));
+check('the last two days of bigger swings lift the trigger', burst > 2 && alertTriggerPct(burst) > 8, burst);
+// ...and a burst a week ago has mostly faded.
+const faded = recentSdPct(path([...alt(200, 0.005), ...alt(48, 0.03), ...alt(150, 0.005)]));
+check('a week-old burst has mostly faded', faded < 1 && alertTriggerPct(faded) === 4, faded);
 const evaa = (id, pct) => ({ episodeId: id, movePct: pct, direction: 'up' });
 check('a move under the coin\'s trigger stays quiet even on first sight',
   shouldAlert(null, evaa('up|1', 12), now, { triggerPct: 31.7 }).alert === false);
