@@ -210,9 +210,11 @@ export function contextLines(key, s) {
   lines.push(`${name(key)} ${money(s.price)} (${s.date}): ${pc(s.fall)} below its cycle high (${money(s.top)}, ${s.topDate}), day ${s.days}; ${pc(1 - s.fall)} of the high.`);
   if (s.third) {
     const v = s.third;
-    lines.push(`BTC one-third level ${money(v.level)} through the ${s.date} daily candle. ${v.touch ? 'First touched ' + v.touch : 'Awaiting the first recorded touch'}. `
-      + (v.closeBelow ? `First daily close at or below on ${v.closeBelow}. ` : 'Daily closes have stayed above it. ')
-      + (v.reclaim ? `First subsequent close above on ${v.reclaim}.` : v.approach ? `First close within 5% above the level or lower on ${v.approach}.` : 'Approach alert at ' + money(v.level * 1.05) + '.'));
+    lines.push(`One third of the BTC high: ${money(v.level)} (daily candles to ${s.date}). `
+      + (v.approach ? `First daily close within 5% of it: ${v.approach}. ` : `No daily close within 5% of it yet (${money(v.level * 1.05)}). `)
+      + (v.touch ? `First touched: ${v.touch}. ` : 'Not touched yet. ')
+      + (v.closeBelow ? `First daily close at or below it: ${v.closeBelow}.` : 'No daily close at or below it yet.')
+      + (v.reclaim ? ` First daily close back above it: ${v.reclaim}.` : ''));
   }
   if (key === 'XLMUSDT') {
     const ath = EVIDENCE.assets.XLMUSDT.allTimeHigh;

@@ -215,7 +215,7 @@ test('one-third watch distinguishes approach, intraday touch, closing break and 
     if (n === 4) {
       assert.equal(state.third.level, 100);
       assert.ok(state.third.touch && !state.third.closeBelow);
-      assert.match(formatCard({ BTCUSDT: r.mem.snap }, start + n * DAY).message, /First touched .*Daily closes have stayed above/);
+      assert.match(formatCard({ BTCUSDT: r.mem.snap }, start + n * DAY).message, /First touched: .*No daily close at or below it yet/);
     }
     prev = r.mem;
   }
