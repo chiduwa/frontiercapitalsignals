@@ -1644,9 +1644,13 @@ async function main() {
   const actionable = rows.filter((r) => r.cause !== 'caught' && r.detected === 1 && (r.gain_to_peak_pct || 0) >= MIN_ACTIONABLE_GAIN_PCT);
   if (actionable.length) {
     const top = actionable.sort((a, b) => (b.gain_to_peak_pct || 0) - (a.gain_to_peak_pct || 0)).slice(0, 5);
-    const bar = (r) => (r.alert_bar_at
-      ? `met the early-move alert bar (5x volume, 5%+ hour) at ${new Date(r.alert_bar_at).toISOString().slice(11, 16)} UTC, ${Math.round(r.alert_bar_lead_hours)}h before the peak`
-      : 'never met the early-move alert bar (5x volume, 5%+ hour) before the peak');
+    const bar = (r) => {
+      if (!r.alert_bar_at) return 'no completed early-move alert bar before the peak';
+      const closed = new Date(new Date(r.alert_bar_at).getTime() + 3600000).toISOString().slice(11, 16);
+      const lead = Math.round(r.alert_bar_lead_hours) - 1;
+      const timing = lead < 0 ? 'the peak was in that same bar' : `${lead}h before the peak hour began`;
+      return `met the early-move alert bar (5x volume, 5%+ hour) at the ${closed} UTC close; ${timing}`;
+    };
     await notify(
       `Retrospective: ${actionable.length} move${actionable.length === 1 ? '' : 's'} the board did not call`,
       top.map((r) => `${r.symbol} ${r.move_pct >= 0 ? '+' : ''}${r.move_pct.toFixed(0)}% (${r.cause}): ${r.surge_ratio.toFixed(1)}x volume ${Math.round(r.lead_hours)}h before the peak, +${r.gain_to_peak_pct.toFixed(0)}% from there; `

@@ -2806,9 +2806,11 @@ export function describeMissedMove(bars, {
 export function earliestAlertBar(bars, { baselineHours = 48, minBaseline = 24, minRatio = 5, minMove = 0.05, fromIndex = 0 } = {}) {
   if (!Array.isArray(bars)) return null;
   for (let i = Math.max(1, fromIndex); i < bars.length; i++) {
-    const vols = bars.slice(Math.max(0, i - baselineHours), i).map((b) => b.quoteVolume).filter((v) => Number.isFinite(v) && v > 0).sort((a, b) => a - b);
+    const earliest = new Date(bars[i].openTime).getTime() - baselineHours * 3600000;
+    const vols = bars.slice(Math.max(0, i - baselineHours), i).filter((b) => new Date(b.openTime).getTime() >= earliest).map((b) => b.quoteVolume).filter((v) => Number.isFinite(v) && v > 0).sort((a, b) => a - b);
     if (vols.length < minBaseline) continue;
-    const bar = bars[i], med = vols[Math.floor(vols.length / 2)];
+    const bar = bars[i], mid = Math.floor(vols.length / 2);
+    const med = vols.length % 2 ? vols[mid] : (vols[mid - 1] + vols[mid]) / 2;
     if (!Number.isFinite(bar.quoteVolume) || !(bar.open > 0) || !(bar.close > 0)) continue;
     const ratio = bar.quoteVolume / med, move = bar.close / bar.open - 1;
     if (ratio >= minRatio && Math.abs(move) >= minMove) return { index: i, at: bar.openTime, ratio, movePct: move * 100 };

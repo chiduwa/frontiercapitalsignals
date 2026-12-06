@@ -60,7 +60,11 @@ export const MW_EVIDENCE = Object.freeze({
 // ---- pure parts ------------------------------------------------------------------------------------
 
 const pos = (x) => Number.isFinite(x) && x > 0;
-const median = (xs) => { const s = xs.slice().sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
+function median(xs) {
+  const values = xs.slice().sort((a, b) => a - b);
+  const mid = Math.floor(values.length / 2);
+  return values.length % 2 ? values[mid] : (values[mid - 1] + values[mid]) / 2;
+}
 
 // The tell at bar i: this hour's quote volume over the median of the previous 48 closed hours (zero-volume hours left
 // out, at least 24 needed, as the retrospective's earliestDetectableSurge), and the hour's move, open to close.
@@ -69,7 +73,7 @@ export function hourTell(bars, i, P = MW) {
   const b = bars[i];
   if (!b || !pos(b.close) || !Number.isFinite(b.quoteVolume)) return null;
   const vols = [];
-  for (let k = Math.max(0, i - P.baselineHours); k < i; k++) if (pos(bars[k].quoteVolume)) vols.push(bars[k].quoteVolume);
+  for (let k = Math.max(0, i - P.baselineHours); k < i; k++) if (bars[k].openTime >= b.openTime - P.baselineHours * HOUR && pos(bars[k].quoteVolume)) vols.push(bars[k].quoteVolume);
   if (vols.length < P.minBaseline) return null;
   const open = pos(b.open) ? b.open : (i > 0 && pos(bars[i - 1].close) ? bars[i - 1].close : null);
   if (!open) return null;
@@ -106,7 +110,7 @@ export function scanMoves(bars, symbols, { nowMs, volume = {}, lastFire = {}, lo
   for (const c of cands) {
     const last = lastFire[c.symbol];
     const since = last ? c.openTime - Date.parse(last.at) : Infinity;
-    const upgrade = last && since < P.cooldownHours * HOUR && c.tier === 'A' && last.tier === 'B' && !last.upgraded;
+    const upgrade = last && since > 0 && since < P.cooldownHours * HOUR && c.tier === 'A' && last.tier === 'B' && !last.upgraded;
     if (since < P.cooldownHours * HOUR && !upgrade) continue;
     lastFire[c.symbol] = upgrade ? { ...last, upgraded: true, upgradeAt: c.at } : { at: c.at, tier: c.tier, upgraded: false };
     fires.push({ ...c, upgrade: !!upgrade });
@@ -216,14 +220,22 @@ export function digestAlert(fires, record = null, P = MW) {
   const list = fires.slice().sort((a, b) => Math.abs(b.move) - Math.abs(a.move));
   const shown = list.slice(0, P.digestMax), more = list.length - shown.length;
   const names = shown.slice(0, 3).map((f) => f.symbol).join(', ');
-  const title = `Moves building: ${names}${list.length > 3 ? ` +${list.length - 3} more` : ''} (5x volume, 5-10% hours)`;
+  const includesStrong = list.some(f => f.tier === 'A');
+  const title = `Moves building: ${names}${list.length > 3 ? ` +${list.length - 3} more` : ''} (5x volume, ${includesStrong ? '5%+ hours' : '5-10% hours'})`;
   const k5 = MW_EVIDENCE['up|5M+|B'], d5 = MW_EVIDENCE['down|5M+|B'], k1 = MW_EVIDENCE['up|1-5M|B'], d1 = MW_EVIDENCE['down|1-5M|B'];
   const lines = shown.map((f) => `${f.symbol} ${signed(f.move)} in the ${utcHour(f.at)} hour on ${f.ratio.toFixed(1)}x volume, ${px(f.close)}${f.band === '1-5M' ? ' (under $5M a day)' : ''}`);
   if (more > 0) lines.push(`and ${more} more in the log`);
   lines.push('');
-  lines.push(`History (2025-26): hours like these were followed by a 12%+ move within 48 hours ${pct(Math.min(d5.big, k5.big))}-${pct(Math.max(d5.big, k5.big))} of the time on coins trading $5M+ a day `
+  lines.push(`History (2025-26): 5-10% hours were followed by a 12%+ move within 48 hours ${pct(Math.min(d5.big, k5.big))}-${pct(Math.max(d5.big, k5.big))} of the time on coins trading $5M+ a day `
     + `(ordinary hour ${pct(k5.base)}) and ${pct(Math.min(d1.big, k1.big))}-${pct(Math.max(d1.big, k1.big))} under $5M (ordinary ${pct(k1.base)}), about as often up as down.`);
-  lines.push(liveLine(record?.B, 'these lists'));
+  if (includesStrong) {
+    for (const key of new Set(list.filter(f => f.tier === 'A').map(evidenceKey))) {
+      const ev = MW_EVIDENCE[key];
+      const [side, band] = key.split('|');
+      lines.push(`10%+ ${side} hours, ${band} USD/day: ${pct(ev.big)} of ${ev.n} moved 12%+ within 48 hours.`);
+    }
+  }
+  lines.push(liveLine(record?.B, '5-10% fires'));
   lines.push('Size, not direction.');
   return { title: ascii(title), message: lines.join('\n') };
 }
@@ -237,6 +249,7 @@ export async function runMoveStep({ bars, symbols, volume, st, post, dataDir, no
   const m = st.move ??= {};
   m.lastFire ??= {}; m.logged ??= {}; m.open ??= []; m.pending ??= []; m.digest ??= [];
   m.record ??= { A: newRec(now), B: newRec(now) };
+  m.startedAt ??= Date.parse(m.record.A.since) || now;
   const dayKey = new Date(now).toISOString().slice(0, 10);
   if (m.pushDay !== dayKey) { m.pushDay = dayKey; m.pushedToday = 0; }
 
@@ -245,7 +258,7 @@ export async function runMoveStep({ bars, symbols, volume, st, post, dataDir, no
   m.open = m.open.filter((o) => {
     const age = now - Date.parse(o.at);
     if (age < (P.windowHours + 1) * HOUR) return true;
-    const sc = scoreFire(bars, symbols.includes(o.symbol) ? symbols : [...symbols, o.symbol], o, P);
+    const sc = scoreFire(bars, o.peers || (symbols.includes(o.symbol) ? symbols : [...symbols, o.symbol]), o, P);
     if (!sc) { if (age < P.scoreGiveUpHours * HOUR) return true; scoredNow.push({ ...o, unscored: true, scoredAt: new Date(now).toISOString() }); return false; }
     const r = m.record[o.tier];
     r.n++; r.big += sc.big ? 1 : 0; r.up += sc.up ? 1 : 0; r.down += sc.down ? 1 : 0; r.baseSum += sc.baseRate ?? 0;
@@ -272,6 +285,12 @@ export async function runMoveStep({ bars, symbols, volume, st, post, dataDir, no
     try { await post({ ...moveAlert(f, m.record), tags: 'zap' }); m.pushedToday++; sentKeys.add(`${f.symbol}|${f.at}`); }
     catch (e) { failed.push(f); log(`move-watch push failed: ${e.message || e}`); }
   }
+  for (const f of retry) {
+    if (!sentKeys.has(`${f.symbol}|${f.at}`)) continue;
+    const open = m.open.find(o => o.at === f.at && o.symbol === f.symbol);
+    if (open) open.pushed = true;
+    appendFileSync(monthFile(dataDir, 'moves-deliveries', now), JSON.stringify({ symbol: f.symbol, at: f.at, deliveredAt: new Date(now).toISOString() }) + '\n');
+  }
   m.pending = [...new Map([...retry, ...failed].map((f) => [`${f.symbol}|${f.at}`, f])).values()].filter((f) => !sentKeys.has(`${f.symbol}|${f.at}`));
   // Tier A fires the cap held back (or all of them while tier A is demoted) go to the digest instead of being dropped.
   const toDigest = fires.filter((f) => (f.tier === 'B' && gate.B.on) || (f.tier === 'A' && (!gate.A.on || (!chosen.includes(f) && !m.pending.includes(f)))));
@@ -293,7 +312,7 @@ export async function runMoveStep({ bars, symbols, volume, st, post, dataDir, no
   }
   for (const f of fires) {
     m.logged[`${f.symbol}|${f.at}`] = now;
-    m.open.push({ symbol: f.symbol, at: f.at, close: f.close, ratio: f.ratio, move: f.move, tier: f.tier, band: f.band, pushed: sentKeys.has(`${f.symbol}|${f.at}`) });
+    m.open.push({ peers: symbols, symbol: f.symbol, at: f.at, close: f.close, ratio: f.ratio, move: f.move, tier: f.tier, band: f.band, pushed: sentKeys.has(`${f.symbol}|${f.at}`) });
   }
   for (const [k, t] of Object.entries(m.logged)) if (now - t > 4 * DAY) delete m.logged[k];
   for (const [s, v] of Object.entries(m.lastFire)) if (now - Date.parse(v.at) > 2 * DAY) delete m.lastFire[s];
@@ -301,11 +320,11 @@ export async function runMoveStep({ bars, symbols, volume, st, post, dataDir, no
   // 5. The daily scorecard at the first run after 00:00 UTC: the fires of the day whose windows have just closed, the
   //    ordinary hours of that day, and the big moves that came with no fire.
   let summary = null;
-  if (hourUtc === 0 && m.summaryDay !== dayKey) {
-    summary = dailyScorecard({ bars, symbols, now, P, dataDir, gate, record: m.record });
+  if (m.summaryDay !== dayKey && Math.floor(now / DAY) * DAY - P.windowHours * HOUR > m.startedAt) {
+    summary = dailyScorecard({ bars, symbols, now, P, dataDir, gate, record: m.record, startedAt: m.startedAt });
     if (summary && post) {
       try { await post({ ...summary.alert, tags: 'bar_chart' }); m.summaryDay = dayKey; } catch (e) { log(`move-watch scorecard failed: ${e.message || e}`); }
-    } else m.summaryDay = dayKey;
+    } else if (summary && !post) m.summaryDay = dayKey;
     if (summary) appendFileSync(monthFile(dataDir, 'moves-scorecard', now), JSON.stringify({ ...summary.stats, at: new Date(now).toISOString() }) + '\n');
   }
   log(`move-watch: ${symbols.length} coins, fires ${fires.length} (${fires.map((f) => `${f.symbol} ${f.tier}${signed(f.move, 0)}`).join(', ') || 'none'}), `
@@ -315,16 +334,17 @@ export async function runMoveStep({ bars, symbols, volume, st, post, dataDir, no
 }
 
 // The day being scored is the UTC day that ended 48 hours before this run's hour (its 48-hour windows have all closed).
-export function dailyScorecard({ bars, symbols, now, P = MW, dataDir = null, gate = null, record = null, fireLog = null }) {
-  const top = Math.floor(now / HOUR) * HOUR, d1 = top - P.windowHours * HOUR, d0 = d1 - DAY;
+export function dailyScorecard({ bars, symbols, now, P = MW, dataDir = null, gate = null, record = null, fireLog = null, startedAt = null }) {
+  const midnight = Math.floor(now / DAY) * DAY, d1 = midnight - P.windowHours * HOUR, d0 = d1 - DAY;
+  const firstWarning = d0 - P.windowHours * HOUR;
   const day = new Date(d0).toISOString().slice(0, 10);
   let fires = fireLog;
   if (!fires && dataDir) {
     fires = [];
-    for (const ms of new Set([d0 - DAY, d0, d1 - 1].map((x) => new Date(x).toISOString().slice(0, 7)))) {
+    for (const ms of new Set([firstWarning, d0, d1 - 1, now].map((x) => new Date(x).toISOString().slice(0, 7)))) {
       try {
         const txt = readText(join(dataDir, `moves-${ms}.ndjson`));
-        for (const l of txt.split('\n')) if (l) { const x = JSON.parse(l); if (Date.parse(x.at) >= d0 - DAY && Date.parse(x.at) < d1) fires.push(x); }
+        for (const l of txt.split('\n')) if (l) { const x = JSON.parse(l); if (Date.parse(x.at) >= firstWarning && Date.parse(x.at) < d1) fires.push(x); }
       } catch { /* no log yet */ }
     }
   }
@@ -358,7 +378,7 @@ export function dailyScorecard({ bars, symbols, now, P = MW, dataDir = null, gat
     const bs = bars[s] || [], fired = firedHours.get(s) || []; let lastHit = -Infinity;
     for (let i = P.windowHours; i < bs.length; i++) {
       const ms = bs[i].openTime;
-      if (ms < d0 - DAY) continue;
+      // Seed the 24-hour cooldown from all available cached bars, including the previous UTC days.
       if (ms >= d1) break;
       const b = bs[i];
       if (!pos(b.high) || !pos(b.low) || bs[i - P.windowHours].openTime !== ms - P.windowHours * HOUR) continue;
@@ -382,11 +402,12 @@ export function dailyScorecard({ bars, symbols, now, P = MW, dataDir = null, gat
   const line = (k, label) => { const t = tally[k]; return t.n ? `${label}: ${t.n} scored, ${t.big} followed by a 12%+ move within 48 hours (${t.up} up, ${t.down} down).` : `${label}: none.`; };
   const lines = [
     `Early-move watch, fires on ${day} (UTC), now that their 48 hours have closed:`,
-    line('A', 'Pushed one by one (10%+ hours)'),
-    line('B', 'Listed in digests (5-10% hours)'),
+    line('A', 'Tier A fires (10%+ hours)'),
+    line('B', 'Tier B fires (5-10% hours)'),
     stats.base != null ? `Ordinary coin-hours that day: ${pct(stats.base)} were followed by a 12%+ move (${symbols.length} coins).` : 'Ordinary coin-hours: not enough bars yet.',
-    `Big moves that day (12%+ from the 48-hour low or high): ${moves}; ${warned} had a fire in the 48 hours before. In 2025-26 about 3 in 10 big moves had one in the 48 hours before (E050); the rest came without a 5x tell or with it on the hour itself.`
+    `Big moves that day (12%+ from the 48-hour low or high): ${moves}; ${warned} had a fire in the 48 hours before. In the $5M+ historical study, 28% had an earlier fire. This watch includes $1M+ coins and uses a shared cooldown across both directions.`
   ];
+  if (startedAt != null && startedAt > firstWarning) lines.push(`Partial warning history: monitoring began ${new Date(startedAt).toISOString().slice(0, 16)} UTC.`);
   if (misses.length) lines.push(`Largest without one: ${misses.slice(0, 3).map((x) => `${x.symbol} ${signed(x.move, 0)} (busiest hour in the 24 before it: ${x.bestRatio.toFixed(1)}x volume)`).join(', ')}.`);
   if (gate) lines.push(`Gate: one-by-one alerts ${gate.A.on ? 'on' : 'DEMOTED to the digest'} (${gate.A.why}); digests ${gate.B.on ? 'on' : 'DEMOTED to the log'} (${gate.B.why}).`);
   if (record?.A?.n || record?.B?.n) lines.push(`All scored so far: one-by-one ${record.A.big} of ${record.A.n}, digests ${record.B.big} of ${record.B.n}.`);

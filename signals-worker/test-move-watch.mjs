@@ -166,7 +166,7 @@ test('the step: tier A pushed at once, tier B in the 4-hourly digest, every fire
     const card = sent.slice(n0).find((x) => /^Early-move scorecard/.test(x.title));
     assert.ok(card, 'scorecard sent');
     assert.match(card.title, /^Early-move scorecard 2026-12-13: \d+ of 3 fires moved 12%\+$/);
-    assert.match(card.message, /Pushed one by one \(10%\+ hours\): 2 scored, 1 followed by a 12%\+ move/);
+    assert.match(card.message, /Tier A fires \(10%\+ hours\): 2 scored, 1 followed by a 12%\+ move/);
     assert.match(card.message, /Big moves that day \(12%\+ from the 48-hour low or high\): \d+; \d+ had a fire in the 48 hours before/);
     assert.ok(!/—/.test(card.message));
     assert.ok(existsSync(join(dir, 'moves-scorecard-2026-12.ndjson')));
@@ -199,6 +199,7 @@ test('the step: the daily cap sends the overflow to the digest; a failed push is
       assert.equal(st.move.pushedToday, 1);
       await runMoveStep({ bars, symbols: coins, volume, st, post, dataDir: dir, now: now + HOUR, log: () => {} });
       assert.equal(st.move.pending.length, 0);
+      assert.ok(st.move.open.filter(f => f.tier === 'A').every(f => f.pushed));
       assert.equal(st.move.pushedToday, 2);
       assert.deepEqual(sent.map((x) => x.title.split(':')[0]).sort(), ['DUD', 'SPIKE']);
     } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -283,4 +284,29 @@ test('runWatch: the move watch covers every perp from $1M a day, keeps OHLC in t
     const r3 = await runWatch({ fetchJson, post: async () => {}, dataDir: dir, now: now0 + 2 * HOUR, log: () => {}, gapMs: 0, fillGapMs: 0, moveWatch: false });
     assert.equal(r3.move, null); assert.deepEqual(r3.moveUniverse, []);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a warning 47 hours earlier is counted when read from the previous month on disk', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'move-month-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const start = Date.parse('2026-11-26T00:00Z'), jump = Date.parse('2026-12-01T04:00Z');
+  const bs = Array.from({ length: 216 }, (_, i) => {
+    const openTime = start + i * HOUR;
+    return { openTime, open: 100, close: 100, high: openTime === jump ? 115 : 101, low: 99, quoteVolume: 100 };
+  });
+  const fire = { at: new Date(jump - 47 * HOUR).toISOString(), symbol: 'X', tier: 'B' };
+  writeFileSync(join(dir, 'moves-2026-11.ndjson'), JSON.stringify(fire) + '\n');
+  const report = dailyScorecard({ dataDir: dir, bars: { X: bs }, symbols: ['X'], now: Date.parse('2026-12-04T02:03Z') });
+  assert.equal(report.stats.day, '2026-12-01');
+  assert.equal(report.stats.moves, 1);
+  assert.equal(report.stats.warned, 1);
+});
+
+test('the volume ratio uses the middle pair and only preceding clock hours', () => {
+  const bs = flat(49);
+  for (let i = 0; i < 48; i++) bs[i].quoteVolume = i < 24 ? 100 : 300;
+  bs[48].quoteVolume = 1000;
+  assert.equal(hourTell(bs, 48).ratio, 5);
+  bs[48].openTime += 30 * HOUR;
+  assert.equal(hourTell(bs, 48), null);
 });

@@ -175,7 +175,10 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), log
   const fetchSymbols = new Set(universe), inUniverse = new Set(universe);
   for (const flag of st.open) for (const symbol of flag.universe || []) { fetchSymbols.add(symbol); inUniverse.add(symbol); }
   for (const s of moveUniverse) fetchSymbols.add(s);
-  for (const o of st.move?.open || []) fetchSymbols.add(o.symbol);
+  for (const o of st.move?.open || []) {
+    fetchSymbols.add(o.symbol);
+    for (const peer of o.peers || []) fetchSymbols.add(peer);
+  }
   await pool([...fetchSymbols], 3, async (s) => {
     const p = join(dataDir, 'bars', `${s}.json`);
     let cached = loadJson(p, []).filter((b) => b[0] >= oldest);
