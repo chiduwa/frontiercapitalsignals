@@ -53,22 +53,44 @@ function contiguousTail(s) {
   return { dates: s.dates.slice(start), closes: s.closes.slice(start) };
 }
 
+// A new high starts a new record. Daily lows establish touches; only completed closes can confirm or reclaim.
+function thirdOfHigh(top, topDate, dates, closes, lows, previous) {
+  const level = top / 3;
+  const seen = previous?.topDate === topDate ? { ...previous.third, level } : { level };
+  for (let i = 0; i < dates.length; i++) {
+    const date = dates[i], close = closes[i];
+    if (date <= topDate) continue;
+    if (close <= level * 1.05) seen.approach ??= date;
+    if (close <= level || (finite(lows?.[i]) && lows[i] > 0 && lows[i] <= level)) seen.touch ??= date;
+    if (close <= level) seen.closeBelow ??= date;
+    if (seen.closeBelow && date > seen.closeBelow && close > level) seen.reclaim ??= date;
+  }
+  return seen;
+}
+
 /** Where one series stands: its cycle high, the fall, the days, the low so far, the 200-week average. Null if short. */
-export function cycleState(key, s, P = CW) {
+export function cycleState(key, s, P = CW, previous = null) {
   const t = contiguousTail(s);
   if (!t || t.closes.length < P.window) return null;
   const c = t.closes.slice(-P.window - 400), dates = t.dates.slice(-P.window - 400), n = c.length;
   let hi = 0;
-  for (let i = 1; i < n; i++) if (c[i] >= c[hi]) hi = i;
-  let lo = hi;
-  for (let i = hi; i < n; i++) if (c[i] <= c[lo]) lo = i;
-  const date = dates[n - 1], price = c[n - 1], top = c[hi], w200 = smaAt(c, P.window, n - 1);
+  for (let i = 1; i < n; i++) if (c[i] > c[hi]) hi = i;
+  // Once an observed high rolls off the exchange history, keep using it until a higher close.
+  const retainTop = previous?.topDate < dates[0] && previous.top >= c[hi];
+  const top = retainTop ? previous.top : c[hi], topDate = retainTop ? previous.topDate : dates[hi];
+  let lo = retainTop ? 0 : hi;
+  for (let i = lo; i < n; i++) if (c[i] <= c[lo]) lo = i;
+  const previousLow = previous?.low ?? previous?.top * (1 - previous?.maxFall);
+  const retainLow = previous?.topDate === topDate && previous.lowDate < dates[0] && previousLow < c[lo];
+  const low = retainLow ? previousLow : c[lo], lowDate = retainLow ? previous.lowDate : dates[lo];
+  const date = dates[n - 1], price = c[n - 1], w200 = smaAt(c, P.window, n - 1);
   const st = {
-    key, date, price, topDate: dates[hi], top, fall: 1 - price / top, maxFall: 1 - c[lo] / top, lowDate: dates[lo], low: c[lo],
-    days: Math.round((dayMs(date) - dayMs(dates[hi])) / DAY), daysSinceLow: Math.round((dayMs(date) - dayMs(dates[lo])) / DAY),
+    key, date, price, topDate, top, fall: 1 - price / top, maxFall: 1 - low / top, lowDate, low,
+    days: Math.round((dayMs(date) - dayMs(topDate)) / DAY), daysSinceLow: Math.round((dayMs(date) - dayMs(lowDate)) / DAY),
     w200: finite(w200) ? w200 : null, x200w: finite(w200) ? price / w200 : null, dataFrom: dates[0]
   };
   if (key === 'BTCUSDT') {
+    st.third = thirdOfHigh(top, topDate, dates, c, s.lows?.slice(-n), previous);
     const last = [...EVIDENCE.halvings].reverse().find((h) => h <= date);
     st.halving = last; st.halvingDay = Math.round((dayMs(date) - dayMs(last)) / DAY);
     const w = EVIDENCE.topDaysAfterHalving; st.inTopWindow = st.halvingDay >= Math.min(...w) && st.halvingDay <= Math.max(...w);
@@ -85,12 +107,18 @@ export function cycleEvents(st, prev) {
   const marks = timingMarks(st.key).filter((m) => st.days >= m);
   const below = st.x200w != null ? st.x200w < 1 : null;
   const snap = { date: st.date, price: st.price, top: st.top, topDate: st.topDate, fall: st.fall, maxFall: st.maxFall, days: st.days,
-    lowDate: st.lowDate, daysSinceLow: st.daysSinceLow, w200: st.w200, x200w: st.x200w, halvingDay: st.halvingDay ?? null };
+    third: st.third, low: st.low, lowDate: st.lowDate, daysSinceLow: st.daysSinceLow, w200: st.w200, x200w: st.x200w, halvingDay: st.halvingDay ?? null };
   const mem = { date: st.date, topDate: st.topDate, levels, marks, below200w: below, inTopWindow: st.inTopWindow ?? null, snap };
   const same = prev && prev.topDate === st.topDate;
   if (!same) return { mem, events: [], fresh: true };
   const base = { kind: 'cycle', sym: st.key, t: dayMs(st.date), date: st.date, state: st };
   const events = [];
+  if (st.third) {
+    for (const stage of ['approach', 'touch', 'closeBelow', 'reclaim']) {
+      const observed = st.third[stage];
+      if (observed && observed > prev.date && !prev.snap?.third?.[stage]) events.push({ ...base, type: 'oneThird', stage, observed });
+    }
+  }
   const newLevels = levels.filter((l) => !(prev.levels || []).some((x) => Math.abs(x - l) < 1e-9));
   if (newLevels.length) events.push({ ...base, type: 'depth', level: Math.max(...newLevels) });
   const newMarks = marks.filter((m) => !(prev.marks || []).includes(m));
@@ -98,6 +126,26 @@ export function cycleEvents(st, prev) {
   if (below != null && prev.below200w != null && below !== prev.below200w) events.push({ ...base, type: 'w200', below });
   if (st.inTopWindow != null && prev.inTopWindow != null && st.inTopWindow !== prev.inTopWindow) events.push({ ...base, type: 'halving', inside: st.inTopWindow });
   return { mem, events, fresh: false };
+}
+
+// Use the positioning watch's existing hourly BTC candles to report an approach or touch before the daily close.
+export function btcThirdHourly(rows, snap, prev, now) {
+  if (!snap?.third) return { mem: prev, events: [] };
+  const mem = prev?.topDate === snap.topDate ? { ...prev } : { topDate: snap.topDate };
+  const events = [];
+  const firstHour = dayMs(snap.date) + DAY;
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const open = Number(row[0]), end = Number(row[6]), low = Number(row[3]);
+    if (!finite(open) || end !== open + 3600000 - 1 || open < firstHour || end >= now || !(low > 0)) continue;
+    for (const [stage, price] of [['approach', snap.third.level * 1.05], ['touch', snap.third.level]]) {
+      if (mem[stage] || snap.third[stage] || low > price) continue;
+      const observed = new Date(end + 1).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+      mem[stage] = observed;
+      events.push({ kind: 'cycle', type: 'oneThird', sym: 'BTCUSDT', stage, observed,
+        date: isoDay(open), t: end + 1, state: snap, hourlyLow: low });
+    }
+  }
+  return { mem, events };
 }
 
 /**
@@ -113,11 +161,17 @@ export async function cycleCheck({ fetchJson, prev = {}, now, keys = CYCLE_KEYS 
     let s;
     try { s = key === 'TOTAL' ? await totalDaily(fetchJson, now) : await binanceDaily(fetchJson, key, now); }
     catch (e) { errors.push(`${key} ${String(e?.message || e).slice(0, 80)}`); if (key === 'TOTAL') cycle.TOTAL = { ...(cycle.TOTAL || {}), checkedAt: now }; continue; }
-    const st = cycleState(key, s);
+    const st = cycleState(key, s, CW, prev[key]?.snap);
     if (!st) {
       // too short or broken: this close is checked (no hourly refetch); the cycle memory is kept as it was
       errors.push(`${key} short or broken series (${s?.closes?.length ?? 0} closes)`);
-      cycle[key] = { ...(cycle[key] || {}), date: s?.dates?.at(-1) || yesterday, ...(key === 'TOTAL' ? { checkedAt: now } : {}) };
+      const lastDate = s?.dates?.at(-1);
+      cycle[key] = { ...(cycle[key] || {}), ...(lastDate && lastDate > (cycle[key]?.date || '') ? { date: lastDate } : {}),
+        ...(key === 'TOTAL' ? { checkedAt: now } : {}) };
+      continue;
+    }
+    if (st.date <= (prev[key]?.snap?.date || '')) {
+      if (key === 'TOTAL') cycle[key] = { ...cycle[key], checkedAt: now };
       continue;
     }
     const r = cycleEvents(st, prev[key]);
@@ -151,16 +205,25 @@ const yr = (d) => d.slice(0, 4);
 export function contextLines(key, s) {
   const past = EVIDENCE.assets[key].past, n = past.length;
   const deeper = past.filter((p) => p.fall > s.maxFall + 1e-9);
+  const ties = past.filter((p) => Math.abs(p.fall - s.maxFall) <= 1e-9).length;
   const lines = [];
   lines.push(`${name(key)} ${money(s.price)} (${s.date}): ${pc(s.fall)} below its cycle high (${money(s.top)}, ${s.topDate}), day ${s.days}; ${pc(1 - s.fall)} of the high.`);
+  if (s.third) {
+    const v = s.third;
+    lines.push(`BTC one-third level ${money(v.level)} through the ${s.date} daily candle. ${v.touch ? 'First touched ' + v.touch : 'Awaiting the first recorded touch'}. `
+      + (v.closeBelow ? `First daily close at or below on ${v.closeBelow}. ` : 'Daily closes have stayed above it. ')
+      + (v.reclaim ? `First subsequent close above on ${v.reclaim}.` : v.approach ? `First close within 5% above the level or lower on ${v.approach}.` : 'Approach alert at ' + money(v.level * 1.05) + '.'));
+  }
   if (key === 'XLMUSDT') {
     const ath = EVIDENCE.assets.XLMUSDT.allTimeHigh;
-    lines.push(`Its all-time high, ${money(ath.price)} on ${ath.date}, has not been regained (${pc(1 - s.price / ath.price)} below).`);
+    const ref = `The historical all-time closing high was ${money(ath.price)} on ${ath.date}`;
+    lines.push(s.price >= ath.price ? `${ref}. This close is at or above it.`
+      : `${ref}. This close is ${pc(1 - s.price / ath.price)} below it. The cycle-high comparison uses the monitored daily closes.`);
   }
   lines.push(`Past falls of 70%+ (n=${n}): ${past.map((p) => `${pc(p.fall)} (${yr(p.low)}, low on day ${p.days})`).join(', ')}. Those lows were ${past.map((p) => pc(1 - p.fall)).join(', ')} of the high.`);
   lines.push(deeper.length === n
     ? `All ${n} went deeper than this fall has so far (deepest close ${pc(s.maxFall)} down, ${s.lowDate}).`
-    : deeper.length === 0
+    : deeper.length === 0 && !ties
       ? `This fall (deepest close ${pc(s.maxFall)} down) is now deeper than all ${n}.`
       : `${deeper.length} of ${n} went deeper than this fall has so far (deepest close ${pc(s.maxFall)} down, ${s.lowDate}).`);
   const dmin = Math.min(...past.map((p) => p.days)), dmax = Math.max(...past.map((p) => p.days));
@@ -184,12 +247,17 @@ const FOOT = 'History, not tested odds: three past cycles each, and it does not 
 export function formatCycleEvents(events) {
   const what = (e) => {
     const s = e.state, nm = name(e.sym);
+    if (e.type === 'oneThird') {
+      const stage = { approach: 'approached', touch: 'touched', closeBelow: 'closed at or below', reclaim: 'closed back above' };
+      return `BTC ${stage[e.stage]} one-third of its high (${money(s.third.level)}, ${e.observed})`;
+    }
     if (e.type === 'depth') {
       const p = EVIDENCE.assets[e.sym].past.find((x) => Math.abs(+x.fall.toFixed(4) - e.level) < 1e-9);
-      return `${nm} now ${pc(e.level)}+ below its cycle high${p ? `, as deep as the ${yr(p.low)} low` : ''}`;
+      return `${nm} reached the ${Number((e.level * 100).toFixed(2))}% drawdown marker${p ? `, as deep as the ${yr(p.low)} low` : ''}`;
     }
     if (e.type === 'timing') {
       const dmax = Math.max(...EVIDENCE.assets[e.sym].past.map((p) => p.days));
+      if (s.days === dmax) return `${nm} day ${s.days} since its high, matching the latest past cycle low`;
       return e.mark >= dmax ? `${nm} day ${s.days} since its high, later than every past cycle low` : `${nm} day ${s.days} since its high, inside the days past lows came`;
     }
     if (e.type === 'w200') return `${nm} ${e.below ? 'closed below' : 'closed back above'} its 200-week average`;
@@ -199,6 +267,9 @@ export function formatCycleEvents(events) {
   const lines = [];
   for (const k of [...new Set(events.map((e) => e.sym))]) {
     const e = events.find((x) => x.sym === k);
+    for (const h of events.filter(x => x.sym === k && x.hourlyLow)) {
+      lines.push(`Hour ending ${h.observed}: low ${money(h.hourlyLow)}, ${h.stage === 'touch' ? 'touched the one-third level' : 'within the 5% approach band'}. Last daily close is dated ${e.state.date}.`);
+    }
     lines.push(...contextLines(k, e.state), '');
   }
   lines.push(FOOT);

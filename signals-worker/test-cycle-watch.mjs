@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { EVIDENCE, CYCLE_KEYS, depthLevels, timingMarks, cycleState, cycleEvents, cycleCheck, formatCycleEvents, formatCard, contextLines } from './scripts/cycle-watch.mjs';
+import { btcThirdHourly, CW, EVIDENCE, CYCLE_KEYS, depthLevels, timingMarks, cycleState, cycleEvents, cycleCheck, formatCycleEvents, formatCard, contextLines } from './scripts/cycle-watch.mjs';
 import { runWatch } from './scripts/positioning-watch.mjs';
 
 const DAY = 86_400_000;
@@ -66,7 +66,7 @@ test('events: first sight is silent; each marker crossed later is reported once;
 
   const c = cycleEvents(st({ date: '2026-12-20', days: 414, fall: 0.78, maxFall: 0.78 }), b.mem);
   assert.deepEqual(c.events.map((e) => [e.type, e.level]), [['depth', 0.7663]]);
-  assert.match(formatCycleEvents(c.events).title, /^Long cycle: BTC now 77%\+ below its cycle high, as deep as the 2022 low$/);
+  assert.match(formatCycleEvents(c.events).title, /^Long cycle: BTC reached the 76\.63% drawdown marker, as deep as the 2022 low$/);
 
   const d = cycleEvents(st({ date: '2027-01-20', days: 445, fall: 0.40, maxFall: 0.78, x200w: 1.05 }), c.mem);
   assert.deepEqual(d.events.map((e) => [e.type, e.below]), [['w200', false]]);
@@ -96,7 +96,7 @@ test('wording: history with n, no calls, no em dash, ASCII, under the ntfy size 
   assert.match(card.message, /this is day 425, later than all 3, and this close is the lowest since the high\./);
   assert.match(card.message, /200-week average \$68,000; price 0\.63x of it\. Past lows: 1\.01x \(2018\), 0\.66x \(2022\)\./);
   assert.match(card.message, /Halving clock: day 959 after the 2024-04-20 halving\. Past tops came on days 371-546/);
-  assert.match(card.message, /all-time high, \$0\.896 on 2018-01-03, has not been regained/);
+  assert.match(card.message, /historical all-time closing high was \$0\.896 on 2018-01-03/);
   assert.match(card.message, /XLM[^\n]*\n[^\n]*\n[^\n]*\n2 of 3 went deeper than this fall has so far \(deepest close 82% down/);
   assert.match(card.message, /Total crypto market \$1\.59T \(2026-12-04\)/);
   assert.match(card.message, /History, not tested odds: three past cycles each, and it does not say when\./);
@@ -184,4 +184,55 @@ test('a series too short for the 200-week average is checked once per close, not
   calls.length = 0;
   await cycleCheck({ fetchJson: short, prev: r1.cycle, now: NOW + 3_600_000 });
   assert.equal(calls.length, 0);
+});
+
+test('rolling history and an equal retest preserve the observed high and deepest close', () => {
+  const values = Array(1500).fill(60); values[0] = 100; values[1] = 30;
+  const first = cycleState('XLMUSDT', series('XLMUSDT', values));
+  const later = [...values.slice(2), 100, 80];
+  const next = cycleState('XLMUSDT', series('XLMUSDT', later, NOW + 2 * DAY), CW, cycleEvents(first).mem.snap);
+  assert.equal(next.topDate, first.topDate);
+  assert.equal(next.lowDate, first.lowDate);
+  assert.equal(next.low, 30);
+  later[1499] = 101;
+  const higher = cycleState('XLMUSDT', series('XLMUSDT', later, NOW + 2 * DAY), CW, next);
+  assert.equal(higher.top, 101);
+  assert.equal(higher.days, 0);
+});
+
+test('one-third watch distinguishes approach, intraday touch, closing break and recovery exactly once', () => {
+  const start = Date.UTC(2020, 0, 1);
+  const quotes = n => {
+    const closes = [300, 180, 104, 103, 99, 101, 98, 102].slice(0, n);
+    return { dates: closes.map((_, i) => isoDay(start + i * DAY)), closes, lows: [295, 175, 102, 98, 95, 98, 96, 96].slice(0,n) };
+  };
+  let prev;
+  const stages = [];
+  for (let n = 2; n <= 8; n++) {
+    const state = cycleState('BTCUSDT', quotes(n), { window: 2 }, prev?.snap);
+    const r = cycleEvents(state, prev);
+    stages.push(...r.events.filter(e => e.type === 'oneThird').map(e => e.stage));
+    if (n === 4) {
+      assert.equal(state.third.level, 100);
+      assert.ok(state.third.touch && !state.third.closeBelow);
+      assert.match(formatCard({ BTCUSDT: r.mem.snap }, start + n * DAY).message, /First touched .*Daily closes have stayed above/);
+    }
+    prev = r.mem;
+  }
+  assert.deepEqual(stages, ['approach','touch','closeBelow','reclaim']);
+  const restarted = cycleEvents(cycleState('BTCUSDT', quotes(8), { window: 2 }, prev.snap), prev);
+  assert.deepEqual(restarted.events, []);
+});
+
+test('hourly lows warn during the day; a live candle and a repeated poll cannot issue a warning', () => {
+  const hour = 3600000, start = Date.UTC(2026, 11, 5);
+  const snap = { ...st({ date: '2026-12-04' }), third: { level: 100 } };
+  const row = (i, low) => [start+i*hour, 110, 115, low, 109, 0, start+(i+1)*hour-1];
+  const bars = [row(0,104),row(1,99)];
+  const first = btcThirdHourly(bars, snap, null, start+hour);
+  assert.deepEqual(first.events.map(e => e.stage), ['approach']);
+  const next = btcThirdHourly(bars, snap, first.mem, start+2*hour);
+  assert.deepEqual(next.events.map(e => e.stage), ['touch']);
+  assert.deepEqual(btcThirdHourly(bars, snap, next.mem, start+3*hour).events, []);
+  assert.equal(snap.third.closeBelow, undefined);
 });

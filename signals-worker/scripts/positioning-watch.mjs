@@ -26,7 +26,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { maCrossCheck, formatCrosses } from './ma-cross.mjs';
 import { swingCheck, formatSwings } from './swing-turns.mjs';
-import { cycleCheck, formatCycleEvents } from './cycle-watch.mjs';
+import { btcThirdHourly, cycleCheck, formatCycleEvents } from './cycle-watch.mjs';
 
 const HOUR = 3_600_000;
 const FAPI = 'https://fapi.binance.com';
@@ -343,6 +343,7 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
   const prem = new Map((Array.isArray(premAll) ? premAll : []).map((x) => [x.symbol, x]));
   const finfo = await venueContext('fundingInfo');
   const fhours = new Map((Array.isArray(finfo) ? finfo : []).map((x) => [x.symbol, num(x.fundingIntervalHours)]));
+  let btcHourly = [];
   const syms = Object.keys(cfg.coins).sort();
   const states = await pool(syms, CONCURRENCY, async (sym) => {
     if (Date.now() - started > MAX_RUN_MS) return { sym, error: 'run deadline' };
@@ -359,6 +360,7 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
         optional('account_ratio', `${FAPI}/futures/data/globalLongShortAccountRatio?symbol=${sym}&period=1h&limit=1`),
         PROTOCOL.account_ratio.coins.includes(sym) ? optional('top_positions', `${FAPI}/futures/data/topLongShortPositionRatio?symbol=${sym}&period=1h&limit=1`) : null
       ]);
+      if (sym === 'BTCUSDT') btcHourly = klineRows;
       const st = coinState({ sym, oiRows, klineRows, prem: prem.get(sym), ls: Array.isArray(lsRows) ? lsRows.at(-1) : null, topPos: Array.isArray(topRows) ? topRows.at(-1) : null, fundingHours: Array.isArray(finfo) ? (fhours.get(sym) || 8) : null, cfg, now });
       return missing.length && !st.error ? { ...st, missing: missing.sort() } : st;
     } catch (e) {
@@ -396,7 +398,12 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
   if (cycle) {
     try {
       const r = await cycleCheck({ fetchJson: fetchDaily, prev: next.cycle, now });
-      next.cycle = r.cycle; cycles = r.events; cycleCard = r.card;
+      next.cycle = r.cycle; cycleCard = r.card;
+      const snap = next.cycle.BTCUSDT?.snap, previousHourly = mem.cycle?.btcHourly;
+      cycles = r.events.filter(e => !(e.type === 'oneThird' && previousHourly?.topDate === snap?.topDate && previousHourly?.[e.stage]));
+      const hourly = btcThirdHourly(btcHourly, snap, previousHourly, now);
+      next.cycle.btcHourly = hourly.mem;
+      cycles.push(...hourly.events);
       if (r.errors.length) log(`cycle-watch: ${r.errors.slice(0, 4).join('; ')}`);
     } catch (e) { log(`cycle-watch failed: ${e?.message || e}`); }
   }
