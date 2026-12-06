@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { crossHistory, flipIfFlat, evaluateSeries, formatCrosses, maCrossCheck, smaAt } from './scripts/ma-cross.mjs';
-import { runWatch, TRACKED } from './scripts/positioning-watch.mjs';
+import { runWatch, TRACKED, SWING_SYMS } from './scripts/positioning-watch.mjs';
 
 const DAY = 86_400_000;
 const NOW = Date.parse('2026-12-03T00:14:00Z');
@@ -104,7 +104,9 @@ test('hourly run: a death cross at the latest close is pushed once, with the oth
     assert.equal(sent.length, 1);
     assert.match(sent[0].title, /^SOL death cross/);
     assert.match(sent[0].message, /Now: golden BTC, ETH, XLM, XRP, HYPE, HBAR, ARB, total market; death SOL\./);
-    assert.equal(calls.filter((u) => u.includes('fapi.binance.com') && u.includes('interval=1d')).length, TRACKED.length);
+    // one daily request per coin, shared by the cross check and the swing check (the tracked coins plus NEAR)
+    assert.equal(calls.filter((u) => u.includes('fapi.binance.com') && u.includes('interval=1d')).length, SWING_SYMS.length);
+    assert.equal(new Set(calls.filter((u) => u.includes('fapi.binance.com') && u.includes('interval=1d'))).size, SWING_SYMS.length);
     assert.equal(calls.filter((u) => u.includes('coinmarketcap')).length, 1);
     const ledger = readdirSync(dir).filter((f) => f.startsWith('events-'));
     const rows = readFileSync(join(dir, ledger[0]), 'utf8').trim().split('\n').map((l) => JSON.parse(l));

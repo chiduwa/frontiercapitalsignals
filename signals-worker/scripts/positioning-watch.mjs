@@ -22,10 +22,13 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync, renameSync, exi
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { maCrossCheck, formatCrosses } from './ma-cross.mjs';
+import { swingCheck, formatSwings } from './swing-turns.mjs';
 
 const HOUR = 3_600_000;
 const FAPI = 'https://fapi.binance.com';
 export const TRACKED = Object.freeze(['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XLMUSDT', 'XRPUSDT', 'HYPEUSDT', 'HBARUSDT', 'ARBUSDT']);
+// 15% swing turns (L33): the tracked coins plus NEAR, which Kwame trades.
+export const SWING_SYMS = Object.freeze([...TRACKED, 'NEARUSDT']);
 export const PROTOCOL = Object.freeze({
   id: 'positioning-watch-v1',
   source: 'fcs-forecasting-lab E028 (registered definitions), decision L28',
@@ -325,7 +328,7 @@ async function pool(items, n, fn) {
   return out;
 }
 
-export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pushMode = 'tracked', cfg = JSON.parse(readFileSync(CONFIG_PATH, 'utf8')), log = console.log, maCross = true }) {
+export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pushMode = 'tracked', cfg = JSON.parse(readFileSync(CONFIG_PATH, 'utf8')), log = console.log, maCross = true, swing = maCross }) {
   mkdirSync(dataDir, { recursive: true });
   const started = Date.now();
   const venueContext = async (endpoint) => {
@@ -363,12 +366,25 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
   // 50/200-day crosses for the tracked coins and the total market, once per new UTC daily close (Kwame, 2026-12-03).
   let crosses = [];
   next.ma = mem.ma || {};
+  // the cross and swing checks read the same daily candles: one request per URL per run
+  const daily = new Map();
+  const fetchDaily = (url) => { if (!daily.has(url)) daily.set(url, fetchJson(url)); return daily.get(url); };
   if (maCross) {
     try {
-      const r = await maCrossCheck({ fetchJson, prev: next.ma, now, syms: TRACKED });
+      const r = await maCrossCheck({ fetchJson: fetchDaily, prev: next.ma, now, syms: TRACKED });
       next.ma = r.ma; crosses = r.events;
       if (r.errors.length) log(`ma-cross: ${r.errors.slice(0, 4).join('; ')}`);
     } catch (e) { log(`ma-cross failed: ${e?.message || e}`); }
+  }
+  // 15% swing turns, same daily step (L33, Kwame 2026-12-06): a push when a coin's falling or rising phase is confirmed.
+  let swings = [];
+  next.swing = mem.swing || {};
+  if (swing) {
+    try {
+      const r = await swingCheck({ fetchJson: fetchDaily, prev: next.swing, now, syms: SWING_SYMS });
+      next.swing = r.swing; swings = r.events;
+      if (r.errors.length) log(`swing-turns: ${r.errors.slice(0, 4).join('; ')}`);
+    } catch (e) { log(`swing-turns failed: ${e?.message || e}`); }
   }
   const pushable = (sym) => pushMode === 'all' || (pushMode === 'tracked' && TRACKED.includes(sym));
   const toPush = [
@@ -396,6 +412,12 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
     if (await send(n)) pushed.push(...crosses);
     else failed.push({ title: n.title, message: `${n.message}\n(Delayed: first attempt ${iso(now).slice(11, 16)} UTC failed.)`, created: now });
   }
+  // a swing turn is its own push too (a description of the trend, with the tested record)
+  if (swings.length && post && pushMode !== 'off') {
+    const n = formatSwings(swings, next.swing);
+    if (await send(n)) pushed.push(...swings);
+    else failed.push({ title: n.title, message: `${n.message}\n(Delayed: first attempt ${iso(now).slice(11, 16)} UTC failed.)`, created: now });
+  }
   // daily digest: first run of each UTC day, only when something is building
   let digest = null;
   const today = iso(now).slice(0, 10);
@@ -411,7 +433,7 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
   }
   const runAt = iso(now);
   const pushedSet = new Set(pushed);
-  for (const x of [...events, ...unwinds, ...accounts, ...crosses]) {
+  for (const x of [...events, ...unwinds, ...accounts, ...crosses, ...swings]) {
     appendFileSync(monthFile(dataDir, 'events', now), JSON.stringify({ run_at: runAt, protocol: PROTOCOL.id, ...x, t_iso: iso(x.t), tracked: TRACKED.includes(x.sym), pushed: pushedSet.has(x) }) + '\n');
   }
   next.pending = failed.slice(-PENDING_MAX);
@@ -420,8 +442,8 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
   appendFileSync(monthFile(dataDir, 'states', now), JSON.stringify({ run_at: runAt, protocol: PROTOCOL.id, config_window_end: cfg.quantile_window_end, coins: compact, breadth: { 24: { SHORT: breadth[24].SHORT, LONG: breadth[24].LONG }, 72: { SHORT: breadth[72].SHORT, LONG: breadth[72].LONG } }, digest: digest ? digest.title : null }) + '\n');
   saveMem(dataDir, next);
   const errs = states.filter((s) => s.error);
-  log(`positioning-watch ${runAt}: ${states.length - errs.length}/${states.length} coins, builds ${events.length}, unwinds ${unwinds.length}, account extremes ${accounts.length}${crosses.length ? `, MA crosses ${crosses.map((c) => `${short(c.sym)} ${c.type}`).join(' ')}` : ''}, pushed ${pushed.length}${digest ? ', digest' : ''}${next.pending.length ? `, pending ${next.pending.length}` : ''}${states.some((s) => s.missing) ? `, context missing: ${states.filter((s) => s.missing).map((s) => short(s.sym)).join(' ')}` : ''}${errs.length ? `, errors: ${errs.slice(0, 5).map((s) => `${s.sym} ${s.error}`).join('; ')}` : ''}`);
-  return { states, events, unwinds, accounts, crosses, pushed, digest, breadth };
+  log(`positioning-watch ${runAt}: ${states.length - errs.length}/${states.length} coins, builds ${events.length}, unwinds ${unwinds.length}, account extremes ${accounts.length}${crosses.length ? `, MA crosses ${crosses.map((c) => `${short(c.sym)} ${c.type}`).join(' ')}` : ''}${swings.length ? `, swing turns ${swings.map((x) => `${short(x.sym)} ${x.phase}`).join(' ')}` : ''}, pushed ${pushed.length}${digest ? ', digest' : ''}${next.pending.length ? `, pending ${next.pending.length}` : ''}${states.some((s) => s.missing) ? `, context missing: ${states.filter((s) => s.missing).map((s) => short(s.sym)).join(' ')}` : ''}${errs.length ? `, errors: ${errs.slice(0, 5).map((s) => `${s.sym} ${s.error}`).join('; ')}` : ''}`);
+  return { states, events, unwinds, accounts, crosses, swings, pushed, digest, breadth };
 }
 
 async function fetchJsonLive(url, tries = 3) {
