@@ -21,7 +21,8 @@ import {
   acquireExecutionLease, releaseExecutionLease, loadState, saveState,
   recordEquity, recordTrade, logEquity, recordRiskAlert, tradeSummary, loadBotLossSummary,
   recordEntryIntent, updateEntryIntent, finalizeEntryIntent,
-  loadActiveEntryIntentSymbols, resolveMatureEntryIntentProposals
+  loadActiveEntryIntentSymbols, resolveMatureEntryIntentProposals,
+  LIQUIDATION_PUSH_KIND, loadNotificationState, saveNotificationState, clearNotificationState
 } from './state.mjs';
 import {
   getAccount, getOpenAlgoOrders, setLeverage, getMarkPrice, getDailyRangeStats,
@@ -33,8 +34,11 @@ import {
   isLegacyAssistedProtectionId, isFuturesBotOrderId, getOpenOrders,
   executedMarketOrder, protectionClientOrderIds, findOrderByClientId,
   marketOrderMatches, limitOrderMatches, isTerminalMarketOrder,
-  isTerminalEntryOrder
+  isTerminalEntryOrder, getHourlyCloses
 } from './binance.mjs';
+import {
+  liquidationPushDecision, buildLiquidationPush, hourlySd, touchOdds, pushNtfy
+} from './liquidation-push.mjs';
 import { fetchSignals, fetchScalp, buildCandidates, getFearGreed } from './signals.mjs';
 import { decideEntries } from './strategy.mjs';
 import {
@@ -1530,7 +1534,7 @@ async function recordShadow(decision, nowIso) {
 // Watch, do not touch. Manual/foreign positions are alert-only at every risk
 // level. There is intentionally no configuration switch that can turn these
 // observations into an order.
-async function watchForeignPosition(position, risk, equity, nowIso) {
+async function watchForeignPosition(position, risk, equity, nowIso, pushState) {
   const symbol = position.symbol;
   const side = Number(position.positionAmt) > 0 ? 'BUY' : 'SELL';
   const r = (risk && risk[symbol]) || {};
@@ -1538,6 +1542,9 @@ async function watchForeignPosition(position, risk, equity, nowIso) {
     symbol, side, markPrice: r.markPrice, liquidationPrice: r.liquidationPrice,
     unrealizedPnl: Number(position.unrealizedProfit), equity
   });
+
+  await maybePushLiquidation(symbol, side, assessment, nowIso, pushState)
+    .catch((e) => log('error_pushing_liquidation_warning', { symbol, error: e.message }));
 
   if (assessment.severity === 'none') {
     log('foreign_position_ok', { symbol, side, note: 'operator-managed; bot places no orders on it', ...assessment.metrics });
@@ -1553,6 +1560,46 @@ async function watchForeignPosition(position, risk, equity, nowIso) {
     raisedAt: nowIso, symbol, severity: assessment.severity, reason: assessment.reason,
     ...assessment.metrics, actionTaken
   }).catch((e) => log('error_recording_risk_alert', { symbol, error: e.message }));
+}
+
+// The phone half of watchForeignPosition (added 2026-12-06; before that these
+// readings only reached the journal and D1). Rules and wording live in
+// liquidation-push.mjs. `pushState` is this cycle's notification_state map, or
+// null when D1 could not be read: then only a position within 3% of
+// liquidation pushes, every cycle, because a missed push is the failure this
+// exists to prevent and a D1 outage should not silence it.
+const PUSH_WITHOUT_STATE_BELOW_PCT = 3;
+async function maybePushLiquidation(symbol, side, assessment, nowIso, pushState) {
+  const nowMs = Date.parse(nowIso);
+  const m = assessment.metrics;
+  const last = pushState ? (pushState.get(symbol) ?? null) : null;
+  let decision;
+  if (pushState) {
+    decision = liquidationPushDecision(last, {
+      severity: assessment.severity, side, distancePct: m.distanceToLiquidationPct,
+      extremePct: config.liquidationExtremePct
+    }, nowMs);
+  } else {
+    const close = assessment.severity === 'extreme' && Number.isFinite(m.distanceToLiquidationPct)
+      && m.distanceToLiquidationPct <= PUSH_WITHOUT_STATE_BELOW_PCT;
+    decision = { push: close, state: null, reason: 'push state unavailable' };
+  }
+  if (decision.push) {
+    let odds = null, sd = null;
+    try {
+      sd = hourlySd(await getHourlyCloses(symbol, 25));
+      if (sd && m.liquidationPrice > 0) {
+        odds = Object.fromEntries([1, 4, 24].map((h) => [h, touchOdds({ markPrice: m.markPrice, level: m.liquidationPrice, sdHourly: sd, hours: h })]));
+      }
+    } catch (e) { log('liquidation_push_odds_unavailable', { symbol, error: e.message }); }
+    const msg = buildLiquidationPush({ symbol, side, metrics: m, odds, sdHourly: sd });
+    const sent = await pushNtfy(msg);
+    log('foreign_position_push', { symbol, side, reason: decision.reason, sent: sent.sent, title: msg.title, odds });
+  }
+  if (pushState && decision.state && JSON.stringify(decision.state) !== JSON.stringify(last)) {
+    pushState.set(symbol, decision.state);
+    await saveNotificationState(LIQUIDATION_PUSH_KIND, symbol, decision.state, nowIso);
+  }
 }
 
 // What the trade actually earned, from Binance's own income ledger rather than
@@ -1656,6 +1703,11 @@ async function runCycle() {
   // against their intent, which is its own kind of loss. They are watched, and
   // spoken about only when a reading suggests a large loss is imminent.
   const ownPositions = [];
+  const liquidationPushState = await loadNotificationState(LIQUIDATION_PUSH_KIND).catch((e) => {
+    log('error_loading_liquidation_push_state', { error: e.message, action: 'only positions within 3% of liquidation push this cycle' });
+    return null;
+  });
+  const foreignSymbols = new Set();
   for (const p of openPositionsRaw) {
     if (state.openOrders[p.symbol]?.managedExit) continue;
     const actualSide = Number(p.positionAmt) > 0 ? 'BUY' : 'SELL';
@@ -1690,7 +1742,17 @@ async function runCycle() {
         symbol: p.symbol, error: error.message,
         action: 'operator-managed position remains excluded from stop/target/time-exit logic; exact cleanup retries next cycle'
       }));
-    await watchForeignPosition(p, risk, equity, nowIso);
+    foreignSymbols.add(p.symbol);
+    await watchForeignPosition(p, risk, equity, nowIso, liquidationPushState);
+  }
+  // A manual position that closed forgets its push history, so the next one on
+  // that symbol pushes when it first becomes extreme.
+  if (liquidationPushState) {
+    for (const symbol of liquidationPushState.keys()) {
+      if (foreignSymbols.has(symbol)) continue;
+      await clearNotificationState(LIQUIDATION_PUSH_KIND, symbol)
+        .catch((e) => log('error_clearing_liquidation_push_state', { symbol, error: e.message }));
+    }
   }
   await saveState(state);
   for (const p of ownPositions) {

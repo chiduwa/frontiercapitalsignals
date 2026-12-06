@@ -21,7 +21,7 @@
 //   OI_SAMPLE_DURATION_MIN (default 5), OI_TICK_RETENTION_DAYS (default 7)
 import { d1, d1Batch, chunk } from './d1-client.mjs';
 import { planEntry } from './flush-entry.mjs';
-import { summarise, formatSummary, formatHeadline, formatPct } from './price-change.mjs';
+import { summarise, formatSummary, formatPct } from './price-change.mjs';
 
 // Credentials are resolved when the loop actually runs, NOT at import. The
 // classifier below is the load-bearing logic and it is pure — a test suite
@@ -103,6 +103,41 @@ export const ALERT_COOLDOWN_MIN = 30;
 // one already alerted is worth interrupting someone for again.
 export const ALERT_EXTENSION_PCT = 4;
 
+// Second flood, 2026-11-29 to 12-06: 374 pushes in seven days, 192 of them for
+// EVAA, a coin whose hourly standard deviation was 7-8% (BTC's was 0.5-0.7%).
+// A fixed 4% five-minute trigger is a rare event for BTC and an every-few-
+// minutes event for a coin like that, and the 30-minute cooldown let it through
+// about 48 times a day.
+//
+// Two limits, on ALERTS only (detection and recording above are unchanged, so
+// flush_event keeps every 4% move for research):
+//  1. Per-coin trigger: the larger of 4% and ALERT_VOL_MULT x the coin's hourly
+//     standard deviation over the last 7 days. Replayed on the 7 days to
+//     2026-12-06 it leaves every coin under 1% hourly sd on 4% (BTC, ETH, SOL,
+//     XRP, XLM, NEAR, HBAR, ARB, ...) and raises EVAA to about 32%, ARIA to 11%,
+//     TRUMP to 8%, ZEC to 5.3%. Unreadable volatility falls back to 4%.
+//  2. At most ALERT_CAP alerts per coin in any ALERT_CAP_WINDOW_MIN.
+// Together: about 55 alerts in that week instead of 374.
+export const ALERT_VOL_MULT = 4;
+export const ALERT_VOL_HOURS = 168;
+export const ALERT_CAP = 3;
+export const ALERT_CAP_WINDOW_MIN = 360;
+
+// Sample sd, in percent, of the log returns of the given closes (oldest first).
+export function hourlySdPct(closes) {
+  const c = (closes || []).map(Number).filter((v) => v > 0);
+  if (c.length < 25) return null;
+  const r = [];
+  for (let i = 1; i < c.length; i++) r.push(Math.log(c[i] / c[i - 1]));
+  const m = r.reduce((a, b) => a + b, 0) / r.length;
+  const v = r.reduce((a, b) => a + (b - m) ** 2, 0) / (r.length - 1);
+  return v > 0 ? Math.sqrt(v) * 100 : null;
+}
+
+export function alertTriggerPct(sdPct, { floor = MOVE_PCT_TRIGGER, mult = ALERT_VOL_MULT } = {}) {
+  return Number.isFinite(sdPct) && sdPct > 0 ? Math.max(floor, mult * sdPct) : floor;
+}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Push via ntfy.sh, the same free topic-based transport scripts/notify.mjs
@@ -117,9 +152,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export function buildAlert(symbol, move, ticks, nowMs) {
   const summary = summarise(ticks, { nowTs: nowMs, horizonsMin: [5, 15, 60], rangeWindowMin: 60 });
 
-  const title = summary
-    ? formatHeadline(summary, { symbol })
-    : `${symbol}: ${formatPct(move.movePct)} ${move.direction === 'up' ? 'spike' : 'drop'}`;
+  const title = alertTitle(symbol, move, summary);
   const lines = [];
   if (summary) lines.push(formatSummary(summary, { symbol }));
   lines.push('');
@@ -132,6 +165,20 @@ export function buildAlert(symbol, move, ticks, nowMs) {
     + 'the open-interest reading either way: measured properly it did not predict what came '
     + 'next in testing, and measured in dollars it was mostly the price move again.');
   return { title, body: lines.join('\n') };
+}
+
+// The headline is the move that was detected, the excursion off the 5-minute
+// extreme. Until 2026-12-06 it was the fastest rung of the ladder (the change
+// since the tick nearest 5 minutes ago), which often read +1% on a push sent
+// for a 4%+ move. The longest rung follows for context, and when the horizons
+// disagree the title says so, as before.
+export function alertTitle(symbol, move, summary) {
+  const noun = move.direction === 'up' ? 'spike' : 'drop';
+  const head = `${symbol}: ${formatPct(move.movePct)} ${noun} in ${MOVE_LOOKBACK_MIN} min`;
+  if (!summary || !summary.rungs?.length) return head;
+  const slow = summary.rungs[summary.rungs.length - 1];
+  const context = summary.rungs.length > 1 ? ` (${slow.label} ${formatPct(slow.pct)})` : '';
+  return summary.agreement === 'mixed' ? `${head}, reversing${context}` : `${head}${context}`;
 }
 
 async function pushAlert({ title, body, up }) {
@@ -321,8 +368,35 @@ export function detectMove(ticks, { triggerPct = MOVE_PCT_TRIGGER, lookbackMin =
 // Should this detection interrupt someone? Pure, so the flood that prompted it
 // is a test case rather than something only production can reveal.
 // `last` is the previously alerted move for this symbol, or null.
-export function shouldAlert(last, move, nowMs, { cooldownMin = ALERT_COOLDOWN_MIN, extensionPct = ALERT_EXTENSION_PCT } = {}) {
+//
+// triggerPct is this coin's alert trigger (alertTriggerPct); a re-alert on the
+// same move needs it to have gone a further trigger's worth (never less than
+// extensionPct). Whatever the reason, no coin gets more than `cap` alerts in
+// `capWindowMin`; `last.recent` carries the times of the alerts in that window.
+export function shouldAlert(last, move, nowMs, {
+  cooldownMin = ALERT_COOLDOWN_MIN, extensionPct = ALERT_EXTENSION_PCT, triggerPct = MOVE_PCT_TRIGGER,
+  cap = ALERT_CAP, capWindowMin = ALERT_CAP_WINDOW_MIN
+} = {}) {
   if (!move) return { alert: false, reason: 'no move' };
+  if (Math.abs(move.movePct) < triggerPct) {
+    return { alert: false, reason: `under this coin's ${triggerPct.toFixed(1)}% alert trigger` };
+  }
+  const verdict = shouldAlertUncapped(last, move, nowMs, { cooldownMin, extensionPct: Math.max(extensionPct, triggerPct) });
+  if (!verdict.alert) return verdict;
+  const recent = recentAlerts(last, nowMs, capWindowMin);
+  if (recent.length >= cap) {
+    return { alert: false, reason: `cap: ${recent.length} alerts for this coin in the last ${capWindowMin / 60}h` };
+  }
+  return verdict;
+}
+
+export function recentAlerts(last, nowMs, capWindowMin = ALERT_CAP_WINDOW_MIN) {
+  const times = Array.isArray(last?.recent) ? last.recent
+    : (Number.isFinite(last?.alertedAtMs) ? [last.alertedAtMs] : []);
+  return times.filter((t) => Number.isFinite(t) && nowMs - t < capWindowMin * 60000);
+}
+
+function shouldAlertUncapped(last, move, nowMs, { cooldownMin, extensionPct }) {
   if (!last) return { alert: true, reason: 'first alert for this symbol' };
   if (last.episodeId === move.episodeId) {
     // Same move, still running. The only thing worth saying again is that it
@@ -475,6 +549,21 @@ async function main() {
     if (s) s.hotUntilTs = Math.max(s.hotUntilTs ?? 0, Number(e.first_ts) + HOT_HOLD_MIN * 60000);
   }
 
+  // Each coin's alert trigger for this firing, from its last 7 days of hourly
+  // closes. One klines request per symbol per firing (weight 2); a failure
+  // leaves that coin on the 4% floor.
+  const triggers = new Map();
+  await Promise.all(symbols.map(async (symbol) => {
+    try {
+      const k = await fapi('/fapi/v1/klines', { symbol: `${symbol}USDT`, interval: '1h', limit: ALERT_VOL_HOURS + 2 });
+      const nowTs = Date.now();
+      const closes = (Array.isArray(k) ? k : []).filter((x) => Number(x[6]) < nowTs).slice(-(ALERT_VOL_HOURS + 1)).map((x) => Number(x[4]));
+      triggers.set(symbol, alertTriggerPct(hourlySdPct(closes)));
+    } catch { triggers.set(symbol, MOVE_PCT_TRIGGER); }
+  }));
+  const raised = [...triggers].filter(([, t]) => t > MOVE_PCT_TRIGGER).sort((a, b) => b[1] - a[1]);
+  if (raised.length) console.log(`alert triggers above ${MOVE_PCT_TRIGGER}%: ${raised.map(([s, t]) => `${s} ${t.toFixed(1)}%`).join(', ')}`);
+
   const deadline = Date.now() + DURATION_MIN * 60000;
   const announced = new Set();
   const alertState = await loadAlertState(symbols);
@@ -553,12 +642,14 @@ async function main() {
       // Whether to interrupt someone is a separate decision from whether to
       // record. Recording is cheap and wants every distinct move; alerting is
       // expensive to the reader and wants only material ones.
-      const verdict = shouldAlert(alertState.get(symbol), move, nowMs);
+      const last = alertState.get(symbol);
+      const verdict = shouldAlert(last, move, nowMs, { triggerPct: triggers.get(symbol) ?? MOVE_PCT_TRIGGER });
       if (!verdict.alert) continue;
       const { title, body } = buildAlert(symbol, move, history.get(symbol), nowMs);
       console.log(`    ALERT (${verdict.reason}): ${title}`);
       await pushAlert({ title, body, up: move.direction === 'up' });
-      const record = { episodeId: move.episodeId, movePct: move.movePct, alertedAtMs: nowMs };
+      const record = { episodeId: move.episodeId, movePct: move.movePct, alertedAtMs: nowMs,
+        recent: [...recentAlerts(last, nowMs), nowMs] };
       alertState.set(symbol, record);
       await saveAlertState(symbol, record, new Date(nowMs).toISOString());
     }

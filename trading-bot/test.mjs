@@ -828,6 +828,77 @@ check('the assessment always carries the numbers behind it',
 check('an unknown equity does not manufacture a loss reading',
   assessRisk({ ...calm, equity: 0 }).metrics.unrealizedVsEquityPct === null);
 
+// Phone pushes for manual positions near liquidation (2026-12-06). Before this
+// the readings above reached the journal and D1 only.
+{
+  const { touchOdds, touchScale, hourlySd, normCdf, liquidationPushDecision, buildLiquidationPush, pushNtfy } =
+    await import('./src/liquidation-push.mjs');
+  check('normal CDF is accurate', Math.abs(normCdf(0) - 0.5) < 1e-7 && Math.abs(normCdf(-1.96) - 0.025) < 1e-4
+    && Math.abs(normCdf(1) - 0.841345) < 1e-5);
+  check('hourly sd needs 25 closes', hourlySd(Array(24).fill(1)) === null);
+  const closes = Array.from({ length: 25 }, (_, i) => 100 * Math.exp(0.01 * (i % 2 ? 1 : -1)));
+  check('hourly sd of alternating +-2% log returns is about 2%', Math.abs(hourlySd(closes) - 0.0204) < 0.001, hourlySd(closes));
+  // XLM 12-06 06:05 UTC: mark 1.5% above liquidation, hourly sd about 1%.
+  const xlm = (h) => touchOdds({ markPrice: 0.2, level: 0.2 * 0.985, sdHourly: 0.01, hours: h });
+  check('touch odds grow with time', xlm(1) < xlm(4) && xlm(4) < xlm(24));
+  check('touch odds match the fitted model at 1h (2 Phi(-b / (0.84 sd)))',
+    Math.abs(xlm(1) - 2 * normCdf(-Math.log(1 / 0.985) / 0.84 / 0.01)) < 1e-9, xlm(1));
+  check('touch odds are capped at 1', touchOdds({ markPrice: 1, level: 0.999, sdHourly: 0.05, hours: 24 }) <= 1);
+  check('no odds without volatility', touchOdds({ markPrice: 1, level: 0.9, sdHourly: null, hours: 1 }) === null);
+  check('24h scale is interpolated between the 2% and 10% fits and held flat outside',
+    touchScale(24, 0.01) === 1.14 && touchScale(24, 0.2) === 0.54
+      && touchScale(24, 0.05) < 1.14 && touchScale(24, 0.05) > 0.54 && touchScale(1, 0.05) === 0.84);
+
+  const t0 = Date.parse('2026-12-06T06:00:00Z'), min = 60000;
+  const ex = (d, side = 'BUY') => ({ severity: 'extreme', side, distancePct: d, extremePct: 12 });
+  let r = liquidationPushDecision(null, ex(10), t0);
+  check('first extreme reading pushes', r.push && r.state.distancePct === 10);
+  let st = r.state;
+  r = liquidationPushDecision(st, ex(8), t0 + 5 * min);
+  check('a smaller move inside extreme does not push again', !r.push && r.state === st);
+  r = liquidationPushDecision(st, ex(5), t0 + 10 * min);
+  check('distance halving pushes again even inside the hour', r.push && r.state.distancePct === 5);
+  st = r.state;
+  r = liquidationPushDecision(st, ex(2.4), t0 + 12 * min);
+  check('and again at the next halving', r.push);
+  r = liquidationPushDecision(st, ex(4, 'SELL'), t0 + 13 * min);
+  check('a position on the other side pushes', r.push && r.state.side === 'SELL');
+  r = liquidationPushDecision(st, { severity: 'warning', side: 'BUY', distancePct: 14, extremePct: 12 }, t0 + 20 * min);
+  check('hovering just outside extreme does not count as recovered', !r.push && !r.state.cleared);
+  r = liquidationPushDecision(st, { severity: 'none', side: 'BUY', distancePct: 30, extremePct: 12 }, t0 + 20 * min);
+  check('recovering past 1.5x the threshold clears the push', !r.push && r.state.cleared);
+  const cleared = r.state;
+  r = liquidationPushDecision(cleared, ex(10), t0 + 30 * min);
+  check('extreme again inside the hour stays quiet', !r.push);
+  r = liquidationPushDecision(cleared, ex(10), t0 + 10 * min + 60 * min);
+  check('extreme again after an hour pushes', r.push && !r.state.cleared);
+  r = liquidationPushDecision(null, { severity: 'warning', side: 'BUY', distancePct: 20, extremePct: 12 }, t0);
+  check('a warning alone never pushes', !r.push && r.state === null);
+  r = liquidationPushDecision(null, { severity: 'extreme', side: 'BUY', distancePct: null, extremePct: 12 }, t0);
+  check('a loss-only extreme (no liquidation price) pushes once', r.push && r.state.distancePct === null
+    && !liquidationPushDecision(r.state, { severity: 'extreme', side: 'BUY', distancePct: null, extremePct: 12 }, t0 + 5 * min).push);
+
+  const msg = buildLiquidationPush({ symbol: 'XLMUSDT', side: 'BUY', sdHourly: 0.0101,
+    metrics: { markPrice: 0.23451, liquidationPrice: 0.23099, distanceToLiquidationPct: 1.5, unrealizedPnl: -61.2, unrealizedVsEquityPct: -28.4 },
+    odds: { 1: 0.3, 4: 0.6, 24: 0.85 } });
+  check('push title names coin, side and distance', msg.title === 'XLM long: mark 1.50% from liquidation', msg.title);
+  check('push body carries prices, P&L and the three odds', /0\.23451/.test(msg.body) && /0\.23099/.test(msg.body)
+    && /-61\.20 USDT/.test(msg.body) && /1h 30%, 4h 60%, 24h 85%/.test(msg.body), msg.body);
+  check('push says the bot leaves the position alone and makes no direction call',
+    /does not change it/.test(msg.body) && /not a call on direction/.test(msg.body)
+      && !/\b(buy|sell|close|add|reduce)\b/i.test(msg.body.replace('not a call on direction', '')), msg.body);
+  check('push text has no em dashes', !/\u2014/.test(msg.title + msg.body));
+  check('push header title is plain ASCII', /^[\x20-\x7e]+$/.test(msg.title));
+  const noOdds = buildLiquidationPush({ symbol: 'NEARUSDT', side: 'SELL', metrics: { unrealizedVsEquityPct: -40 }, odds: null });
+  check('a loss-only push says so in the title', noOdds.title === 'NEAR short: loss -40.0% of equity', noOdds.title);
+  const calls = [];
+  const fake = async (url, init) => { calls.push({ url, init }); return { ok: true, status: 200 }; };
+  check('no topic, no push', (await pushNtfy(msg, { topic: '', fetchImpl: fake })).sent === false && calls.length === 0);
+  await pushNtfy(msg, { topic: 'abc', fetchImpl: fake });
+  check('push goes to the ntfy topic with high priority', calls.length === 1 && calls[0].url === 'https://ntfy.sh/abc'
+    && calls[0].init.headers.Priority === 'high' && calls[0].init.headers.Title === msg.title);
+}
+
 check('manual-position stop configuration has been removed rather than merely defaulted off',
   !Object.hasOwn(config, 'emergencyStopForeign') && !Object.hasOwn(config, 'emergencyStopFraction'));
 check('bot and retired-assisted client namespaces are recognized exactly',

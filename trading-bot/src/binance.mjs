@@ -200,6 +200,15 @@ export async function getDailyRangeStats(symbol) {
   }));
 }
 
+// Closes of the last `count` CLOSED hourly bars, oldest first (the open bar is
+// dropped). Feeds the touch odds in liquidation pushes.
+export async function getHourlyCloses(symbol, count = 25) {
+  const rows = await publicRequest('/fapi/v1/klines', { symbol, interval: '1h', limit: count + 1 });
+  if (!Array.isArray(rows)) return [];
+  const now = Date.now();
+  return rows.filter((k) => Number(k[6]) < now).slice(-count).map((k) => Number(k[4]));
+}
+
 export async function getPositionRisk(symbol) {
   return signedRequest('GET', '/fapi/v3/positionRisk', symbol ? { symbol } : {});
 }

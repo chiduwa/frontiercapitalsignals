@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { percentile, sideOf, coinState, detect, formatBuild, formatUnwind, formatDigest, formatAccounts, accountRank, rankText, breadthOf, runWatch, TRACKED } from './scripts/positioning-watch.mjs';
+import { percentile, sideOf, coinState, detect, formatBuild, formatUnwind, formatDigest, formatAccounts, accountRank, rankText, breadthOf, runWatch, TRACKED, retireOpposite } from './scripts/positioning-watch.mjs';
 
 const HOUR = 3_600_000;
 const T = Date.parse('2026-12-03T06:00:00Z');
@@ -102,6 +102,32 @@ test('active builds expire after 72h without an unwind', () => {
   const e = series(T + 80 * HOUR, 200, flat(110), flat(0.125));
   const s = coinState({ sym: 'XLMUSDT', oiRows: e.oiRows, klineRows: e.klines, cfg, now: T + 80 * HOUR + 60_000 });
   assert.equal(detect([s], mem, cfg).mem.active.length, 0);
+});
+
+test('a newer opposite-side build retires the older one, so one coin never squeezes and flushes at once', () => {
+  const short0 = { sym: 'HYPEUSDT', side: 'SHORT', t0: T, p0: 30, oiHigh: 110, sd0: 0.03, last: T };
+  const long1 = { sym: 'HYPEUSDT', side: 'LONG', t0: T + 30 * HOUR, p0: 31, oiHigh: 120, sd0: 0.03, last: T + 30 * HOUR };
+  const other = { sym: 'XLMUSDT', side: 'SHORT', t0: T, p0: 0.12, oiHigh: 100, sd0: 0.03, last: T };
+  const kept = retireOpposite([short0, long1, other]);
+  assert.deepEqual(kept.map((a) => `${a.sym}|${a.side}`), ['HYPEUSDT|LONG', 'XLMUSDT|SHORT']);
+  // Order does not matter, and two same-side builds are both kept (each has its own window).
+  assert.equal(retireOpposite([long1, short0]).length, 1);
+  const short2 = { ...short0, t0: T + 40 * HOUR, last: T + 40 * HOUR };
+  assert.deepEqual(retireOpposite([short0, short2]).map((a) => a.t0), [T, T + 40 * HOUR]);
+  // Through detect(): a saved memory holding both sides (the 2026-12-05 HYPE state)
+  // comes out of the next run with only the newer side under watch.
+  // Price 30.5 sits above the short build's 30 and below the long build's 31 by
+  // more than half an sd, and open interest then drops 9%: each build alone
+  // unwinds on that hour, which is what happened to HYPE.
+  const e = series(T + 36 * HOUR, 200, (t) => (t >= T + 36 * HOUR ? 100 : 110), () => 30.5);
+  const s = coinState({ sym: 'XLMUSDT', oiRows: e.oiRows, klineRows: e.klines, cfg, now: T + 36 * HOUR + 60_000 });
+  assert.ok(!s.error, s.error);
+  const xs = { ...short0, sym: 'XLMUSDT' }, xl = { ...long1, sym: 'XLMUSDT' };
+  assert.deepEqual(detect([s], { active: [xs] }, cfg).unwinds.map((u) => u.side), ['SHORT']);
+  assert.deepEqual(detect([s], { active: [xl] }, cfg).unwinds.map((u) => u.side), ['LONG']);
+  const r = detect([s], { active: [xs, xl] }, cfg);
+  assert.deepEqual(r.unwinds.map((u) => u.side), ['LONG']);
+  assert.ok(r.mem.active.every((a) => a.side === 'LONG'));
 });
 
 test('messages: facts, history, and never a direction call', () => {

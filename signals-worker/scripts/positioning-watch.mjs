@@ -130,9 +130,24 @@ export function breadthOf(states) {
   return b;
 }
 
+// One coin, one side under watch. A newer 24h build on the opposite side
+// retires any older active build on that coin: on 2026-12-05 HYPE had a short
+// build and a later long build both active, and one open-interest drop at 19:14
+// satisfied both unwind tests, so a single push said "short squeeze" and "long
+// flush" for the same coin at once. Ties keep both (same t0 means same build
+// hour; opposite sides cannot come from one 24h window).
+export function retireOpposite(active) {
+  const newest = new Map();
+  for (const a of active) {
+    const n = newest.get(a.sym);
+    if (!n || a.t0 > n.t0) newest.set(a.sym, a);
+  }
+  return active.filter((a) => a.side === newest.get(a.sym).side || a.t0 >= newest.get(a.sym).t0);
+}
+
 // New builds (24h dedupe per coin, side, window, on data time T) and unwinds of active 24h builds.
 export function detect(states, mem, cfg) {
-  const memo = { lastEvent: { ...(mem.lastEvent || {}) }, active: (mem.active || []).map((a) => ({ ...a })), digestDate: mem.digestDate || null, accounts: { ...(mem.accounts || {}) } };
+  const memo = { lastEvent: { ...(mem.lastEvent || {}) }, active: retireOpposite((mem.active || []).map((a) => ({ ...a }))), digestDate: mem.digestDate || null, accounts: { ...(mem.accounts || {}) } };
   const breadth = breadthOf(states), events = [], unwinds = [];
   const bySym = new Map(states.filter((s) => !s.error).map((s) => [s.sym, s]));
   // unwinds first, over every hourly point since the build's last processed hour (survives missed runs)
@@ -167,6 +182,7 @@ export function detect(states, mem, cfg) {
         funding: s.funding, funding_hours: s.funding_hours, premium: s.premium, glob_ls: s.glob_ls, ls_q: s.ls_q, breadth: sameSide.length, breadth_coins: sameSide.map((v) => short(v.sym)), breadth_observed: peers.length, breadth_asof_ms: s.T });
       if (w === 24 && finite(s.sd) && s.sd > 0) {   // every 24h build gets its own unwind search, as in E028
         memo.active.push({ sym: s.sym, side, t0: s.T, p0: s.price, oiHigh: s.oi, sd0: s.sd, last: s.T });
+        memo.active = retireOpposite(memo.active);   // a newer opposite build replaces the older one
       }
     }
   }

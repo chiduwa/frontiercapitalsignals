@@ -183,6 +183,31 @@ export async function logEquity(nowIso, equity, openPositions, unrealizedPnl) {
   `, [d.toISOString(), nowIso, equity, openPositions, unrealizedPnl ?? null]);
 }
 
+// Last phone push per symbol for a manual position near liquidation (see
+// liquidation-push.mjs). Same notification_state table and upsert as
+// oi-sampler's alert state; the unit has no writable disk to keep it on.
+export const LIQUIDATION_PUSH_KIND = 'liq-push';
+
+export async function loadNotificationState(kind) {
+  const rows = await d1(env, 'SELECT symbol, last_value FROM notification_state WHERE kind = ?', [kind]);
+  const out = new Map();
+  for (const r of rows) {
+    try { out.set(r.symbol, JSON.parse(r.last_value)); } catch { /* unreadable state is no state */ }
+  }
+  return out;
+}
+
+export async function saveNotificationState(kind, symbol, record, nowIso) {
+  await d1(env, `
+    INSERT INTO notification_state (kind, symbol, last_value, last_sent_at) VALUES (?, ?, ?, ?)
+    ON CONFLICT (kind, symbol) DO UPDATE SET last_value = excluded.last_value, last_sent_at = excluded.last_sent_at
+  `, [kind, symbol, JSON.stringify(record), nowIso]);
+}
+
+export async function clearNotificationState(kind, symbol) {
+  await d1(env, 'DELETE FROM notification_state WHERE kind = ? AND symbol = ?', [kind, symbol]);
+}
+
 export async function recordRiskAlert(a) {
   await d1(env, `
     INSERT INTO trading_bot_risk_alerts

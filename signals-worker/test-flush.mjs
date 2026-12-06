@@ -13,7 +13,8 @@
 import { classifyMove, detectMove, shouldAlert, buildAlert, EXPECTED_RECOVERY, MOVE_PCT_TRIGGER,
   OI_DECISIVE_CONTRACTS_PCT, ALERT_COOLDOWN_MIN, decomposeOi, formatOiVsPrice,
   shouldPersistTick, updateHotUntil, TICK_PERSIST_EVERY_SEC, HOT_EXCURSION_PCT, HOT_HOLD_MIN,
-  RESOLVE_AFTER_MIN, MOVE_LOOKBACK_MIN } from './scripts/oi-sampler.mjs';
+  RESOLVE_AFTER_MIN, MOVE_LOOKBACK_MIN, alertTriggerPct, hourlySdPct, recentAlerts, alertTitle } from './scripts/oi-sampler.mjs';
+import { formatPct } from './scripts/price-change.mjs';
 import { findFlushes, dedupeEpisodes } from './scripts/flush-research.mjs';
 import { planEntry, continuationCall, ENTRY_DEPTH_PCT, STOP_DEPTH_PCT } from './scripts/flush-entry.mjs';
 
@@ -251,6 +252,35 @@ check('the body says open interest is counted in contracts', /contracts/.test(al
 check('the body makes no continuation claim', !/keeps (rising|falling)/.test(alert.body));
 check('the alert copy carries no em dashes', !alert.body.includes('—') && !alert.title.includes('—'));
 console.log('\n--- rendered ---\n' + alert.title + '\n' + alert.body + '\n');
+check('the title leads with the detected move, not the 5-minute close change',
+  alert.title.startsWith(`BTW: ${formatPct(detectMove(btwTicks).movePct)} spike in 5 min`), alert.title);
+check('the title carries the longest horizon for context', /\(1h -/.test(alert.title), alert.title);
+
+console.log('\n== per-coin trigger and cap (2026-12-06, EVAA flood) ==');
+check('a coin under 1% hourly sd keeps the 4% trigger', alertTriggerPct(0.55) === 4 && alertTriggerPct(1.0) === 4);
+check('a wild coin needs 4 hourly sds', Math.abs(alertTriggerPct(7.92) - 31.68) < 1e-9);
+check('unreadable volatility falls back to 4%', alertTriggerPct(null) === 4 && alertTriggerPct(NaN) === 4);
+check('hourly sd needs at least 24 returns', hourlySdPct(Array(24).fill(1)) === null);
+check('hourly sd of alternating +-2% log returns is 2%',
+  Math.abs(hourlySdPct(Array.from({ length: 169 }, (_, i) => 100 * Math.exp(i % 2 ? 0.01 : -0.01))) - 2) < 0.02);
+const evaa = (id, pct) => ({ episodeId: id, movePct: pct, direction: 'up' });
+check('a move under the coin\'s trigger stays quiet even on first sight',
+  shouldAlert(null, evaa('up|1', 12), now, { triggerPct: 31.7 }).alert === false);
+check('a move over it alerts', shouldAlert(null, evaa('up|1', 33), now, { triggerPct: 31.7 }).alert === true);
+check('a re-alert on the same move needs a further trigger\'s worth',
+  shouldAlert({ episodeId: 'up|1', movePct: 33, alertedAtMs: now }, evaa('up|1', 40), now + 20000, { triggerPct: 31.7 }).alert === false
+  && shouldAlert({ episodeId: 'up|1', movePct: 33, alertedAtMs: now }, evaa('up|1', 65), now + 20000, { triggerPct: 31.7 }).alert === true);
+const H = 3600000;
+const three = { episodeId: 'up|3', movePct: 5, alertedAtMs: now - 2 * H, recent: [now - 5 * H, now - 3 * H, now - 2 * H] };
+check('a fourth alert inside 6 hours is capped', /cap/.test(shouldAlert(three, ep('up|4', 9), now).reason)
+  && shouldAlert(three, ep('up|4', 9), now).alert === false);
+check('the cap also holds back a materially extended same move',
+  shouldAlert(three, ep('up|3', 12), now).alert === false);
+check('the cap frees up as old alerts age out', shouldAlert({ ...three, recent: [now - 7 * H, now - 3 * H, now - 2 * H] }, ep('up|4', 5), now).alert === true);
+check('an old-format record (no recent list) counts its one alert',
+  recentAlerts({ episodeId: 'up|1', movePct: 5, alertedAtMs: now - H }, now).length === 1
+  && recentAlerts({ episodeId: 'up|1', movePct: 5, alertedAtMs: now - 7 * H }, now).length === 0);
+check('the title of a move with no ladder still names it', alertTitle('EVAA', { movePct: -33.2, direction: 'down' }, null) === 'EVAA: -33.2% drop in 5 min');
 
 console.log('\n-- open interest shown against the price move --');
 // The real BTW numbers from oi_tick over the five minutes ending 10:03:24 UTC

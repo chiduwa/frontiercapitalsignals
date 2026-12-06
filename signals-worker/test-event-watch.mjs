@@ -223,3 +223,32 @@ test('failed pushes retry; a source down for 3 hours sends one health note; a sh
     assert.equal(mem.health.binance.failingSince, null);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('partial Binance outage survives restarts, then rearms after catalog recovery', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'event-watch-catalog-'));
+  try {
+    const st = { calls: [], cms: { 48: [], 49: [], 161: [] }, down: [] };
+    const sent = [];
+    const run = (now) => runWatch({ fetchJson: fakeNet(st), post: async n => sent.push(n),
+      sources: ['binance'], dataDir: dir, now, log: () => {} });
+    await run(T0);
+    st.down = ['catalogId=48'];
+    const start = T0 + MIN;
+    await run(start);
+    await run(start + 3 * HOUR - MIN);
+    assert.equal(sent.length, 0);
+    await run(start + 3 * HOUR);
+    await run(start + 3 * HOUR + MIN);
+    assert.deepEqual(sent.map(n => n.title), ['Event watch: Binance catalog 48 unreadable']);
+    st.down = [];
+    await run(start + 3 * HOUR + 2 * MIN);
+    const state = JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8'));
+    assert.equal(state.binance.catalogHealth['48'].lastOk, start + 3 * HOUR + 2 * MIN);
+    st.down = ['catalogId=48'];
+    const next = start + 4 * HOUR;
+    await run(next);
+    await run(next + 3 * HOUR);
+    assert.equal(sent.length, 2);
+    assert.equal(sent[1].title, sent[0].title);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

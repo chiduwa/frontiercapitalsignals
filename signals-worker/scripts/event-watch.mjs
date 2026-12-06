@@ -233,6 +233,7 @@ async function readBinance({ fetchJson, mem, now, log }) {
   const st = mem.binance || { seen: {}, last: {}, seeded: {} };
   const events = [];
   let ok = false;
+  st.catalogHealth ||= {};
   for (const [cat, gap] of Object.entries(PROTOCOL.binance_catalogs)) {
     if (gap && st.last[cat] && now - st.last[cat] < gap - 10_000) continue;
     let arts;
@@ -240,7 +241,13 @@ async function readBinance({ fetchJson, mem, now, log }) {
       const r = await fetchJson(CMS(cat));
       arts = r?.data?.catalogs?.[0]?.articles;
       if (!Array.isArray(arts)) throw new Error('no article list');
-    } catch (e) { log(`event-watch binance ${cat}: ${e?.message || e}`); continue; }
+    } catch (e) {
+      const health = st.catalogHealth[cat] ||= {};
+      health.failingSince ??= now;
+      log(`event-watch binance ${cat}: ${e?.message || e}`);
+      continue;
+    }
+    st.catalogHealth[cat] = { lastOk: now };
     ok = true; st.last[cat] = now;
     const seeding = !st.seeded[cat];
     for (const a of arts) {
@@ -379,6 +386,23 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), sou
     if (h?.failingSince && now - h.failingSince >= PROTOCOL.health_after_ms && (!h.notified || now - h.notified >= PROTOCOL.health_repeat_ms)) {
       notes.push({ e: null, n: { title: `Event watch: ${s} unreadable`, message: `The ${s} source has failed every read since ${hm(h.failingSince)}. Event alerts from it are paused until it answers.`, priority: 3 } });
       h.notified = now;
+    }
+  }
+
+  if (sources.includes('binance')) {
+    const catalogs = mem.binance?.catalogHealth || {};
+    const configured = Object.keys(PROTOCOL.binance_catalogs);
+    const failed = configured.filter((cat) => catalogs[cat]?.failingSince != null);
+    // Keep the existing single Binance notice for a complete outage.
+    if (failed.length < configured.length) {
+      for (const cat of failed) {
+        const h = catalogs[cat];
+        if (now - h.failingSince < PROTOCOL.health_after_ms ||
+            (h.notified != null && now - h.notified < PROTOCOL.health_repeat_ms)) continue;
+        notes.push({ e: null, n: { title: `Event watch: Binance catalog ${cat} unreadable`,
+          message: `Catalog ${cat} has failed every read since ${hm(h.failingSince)}. Its event alerts are delayed.`, priority: 3 } });
+        h.notified = now;
+      }
     }
   }
 
