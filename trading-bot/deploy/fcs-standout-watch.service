@@ -1,0 +1,34 @@
+[Unit]
+Description=FrontierCapitalSignals: hourly stand-out watch (every crypto perp from $5M a day pulling away from the market; ntfy, at most 3 a day; flags scored after 24 h)
+Documentation=https://github.com/chiduwa/frontiercapitalsignals/blob/main/signals-worker/scripts/standout-watch.mjs
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=fcsbot
+Group=fcsbot
+WorkingDirectory=/opt/fcs/signals-worker
+EnvironmentFile=/etc/fcs-trading-bot.env
+StateDirectory=fcs-standout-watch
+Environment=STANDOUT_DATA_DIR=/var/lib/fcs-standout-watch
+ExecStart=/usr/bin/node scripts/standout-watch.mjs
+TimeoutStartSec=900
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=fcs-standout-watch

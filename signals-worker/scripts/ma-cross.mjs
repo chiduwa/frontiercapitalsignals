@@ -87,7 +87,7 @@ export function evaluateSeries(s, prev) {
   return { mem, crosses, cross: changes.length ? eventAt(changes.at(-1), n - 1) : null };
 }
 
-async function binanceDaily(fetchJson, sym, now) {
+export async function binanceDaily(fetchJson, sym, now) {
   const k = await fetchJson(`${FAPI}/fapi/v1/klines?symbol=${sym}&interval=1d&limit=1500`);
   const closed = (Array.isArray(k) ? k : []).filter((r) => Number(r[6]) < now);
   return { key: sym, label: sym.replace(/USDT$/, ''), dates: closed.map((r) => isoDay(Number(r[0]))), closes: closed.map((r) => Number(r[4])), source: 'Binance futures' };
