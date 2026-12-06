@@ -23,6 +23,8 @@ test('zigzag matches the Python turn for turn on real daily histories (E037 clos
 
 test('the 15% edge is exact: 85 after 100 confirms a fall, 85.01 does not; 100 after 85 confirms a rise', () => {
   assert.deepEqual(tuple(zigzag([100, 85]).turns), [[1, 0, 0, 100]]);
+  assert.deepEqual(tuple(zigzag([0.01, 0.0085, 0.01]).turns), [[1, 0, 0, 0.01], [2, 1, 1, 0.0085]]);
+  assert.deepEqual(zigzag([0.01, 0.00850001]).turns, []);
   assert.deepEqual(zigzag([100, 85.01]).turns, []);
   assert.deepEqual(tuple(zigzag([100, 85, 100]).turns), [[1, 0, 0, 100], [2, 1, 1, 85]]);
   assert.deepEqual(tuple(zigzag([100, 85, 99.99]).turns), [[1, 0, 0, 100]]);

@@ -53,15 +53,15 @@ test('wording: size not direction, strength-band odds, the live record, ASCII ti
   assert.equal(a.title, 'STRK pulling away from the market: +26.6% in 8h');
   assert.match(a.message, /in the 8 hours to 09:00 UTC, 10\.6 times its usual 8-hour swing/);
   assert.match(a.message, /flags 8 or more swings strong\): about 4 in 10 made another big move/);
-  assert.match(a.message, /About 1 in 3 were still ahead a day later; the typical one gave back 3\.2%/);
+  assert.match(a.message, /About 1 in 3 outpaced the market over the following day; the typical one gave back 3\.2%/);
   assert.match(a.message, /across all flags, 14% moved big, against 8-11% for coins with a similar volume burst but a smaller move/);
-  assert.match(a.message, /relative to the market within a day \(5% or more, up or down\)/);
+  assert.match(a.message, /relative to the market at the 24-hour close \(at least 5%, higher for volatile coins, either direction\)/);
   assert.match(a.message, /no flags scored yet/);
   assert.match(a.message, /Size, not direction/);
   const b = standoutAlert({ ...f, excessZ: 5.6 }, { ahead: { n: 10, big: 4, kept: 5, baseSum: 0.5 } });
   assert.match(b.message, /flags 5 to 8 swings strong\): about 1 in 4 made another big move/);
-  assert.match(b.message, /About 4 in 10 were still ahead/);
-  assert.match(b.message, /4 of 10 moved big within a day \(all coins, same hours: 5%\); 5 of 10 stayed ahead/);
+  assert.match(b.message, /About 4 in 10 outpaced the market/);
+  assert.match(b.message, /4 of 10 had a big move at the 24-hour close \(all coins, same hours: 5%\); 5 of 10 outpaced the market over those 24 hours/);
   for (const m of [a, b]) assert.ok(!/—/.test(m.title + m.message));
 });
 
@@ -174,4 +174,51 @@ test('a strong unnamed pull-ahead is pushed; the daily cap holds it back once th
       assert.match(flags, new RegExp(`"symbol":"STRK"[^\\n]*"pushed":${expect ? 'true' : 'false'}`));
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
+});
+
+test('a rejected notification is retried once, charged once and scored against its original peers', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'standout-retry-')), data = market();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let attempts = 0;
+  const post = async () => { if (++attempts === 1) throw Error('HTTP 503'); };
+  const extra = { P: { ...SW, pushZ: 2 } };
+  const runs = await hourly(data, dir, END - 8 * HOUR, END + HOUR, post, extra);
+  assert.equal(attempts, 2);
+  assert.equal(runs.flatMap(x => x.r.pushed).length, 1);
+  const statePath = join(dir, 'state.json');
+  const st = JSON.parse(readFileSync(statePath));
+  const sent = st.open.find(o => o.pushed);
+  assert.equal(sent.symbol, 'STRK');
+  assert.equal(st.pushedToday, 1);
+  assert.deepEqual(st.pending, []);
+  assert.ok(sent.universe.includes('STRK'));
+  const delivery = JSON.parse(readFileSync(join(dir, 'deliveries-2026-12.ndjson'), 'utf8').trim());
+  assert.equal(delivery.at, sent.at);
+
+  const maturity = Date.parse(sent.at) + 26 * HOUR;
+  st.universe.symbols = st.universe.symbols.filter(s => s !== 'STRK');
+  st.universe.asof = Math.floor(maturity / DAY) * DAY;
+  writeFileSync(statePath, JSON.stringify(st));
+  const [{ r, urls }] = await hourly(data, dir, maturity, maturity, post, extra);
+  assert.ok(urls.some(url => url.includes('symbol=STRKUSDT&interval=1h')));
+  assert.equal(r.scoredNow.find(o => o.symbol === 'STRK').pushed, true);
+  assert.equal(r.record.pushed.n, 1);
+});
+
+test('a failed daily volume read retains a former member and only that symbol is retried', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'standout-volume-')), data = market();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const time = END + 3 * 60_000, urls = [];
+  writeFileSync(join(dir, 'state.json'), JSON.stringify({ universe: { asof: 0, symbols: ['STRK'] } }));
+  const good = fetcher(data, time, urls);
+  const once = async url => {
+    if (url.includes('STRKUSDT&interval=1d')) throw Error('HTTP 503');
+    return good(url);
+  };
+  const args = { dataDir: dir, now: time, gapMs: 0, fillGapMs: 0, log: () => {} };
+  const first = await runWatch({ ...args, fetchJson: once });
+  assert.ok(first.universe.includes('STRK'));
+  urls.length = 0;
+  await runWatch({ ...args, fetchJson: good });
+  assert.deepEqual(urls.filter(url => url.includes('interval=1d')).map(url => new URL(url).searchParams.get('symbol')), ['STRKUSDT']);
 });

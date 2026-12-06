@@ -7,8 +7,8 @@
 //   - rising phase confirmed: a close at least 1/0.85 (17.6%) above the lowest close since the last turn, which makes
 //     that low the cycle low.
 // The rule is E019 v2 / E020 `zigzag_pivots` (experiments/E020-weekly-streaks-cycles/code/common.py) with f = 0.85,
-// as E037 and E038 used it. Comparisons are made as close * 100 against extreme * 85, so the 15% edge is exact for
-// prices with up to a few decimals, as the Python's Decimal arithmetic is.
+// as E037 and E038 used it. Comparisons are made as close * 100 against extreme * 85, with floating-point roundoff allowed for
+// products that represent the same decimal threshold.
 // What it can say (E038, 407 past 15% falling phases): confirmation came with a median 59% of the fall already done,
 // the low a median 9 days later, and the next 7, 30 and 90 days were not reliably worse than normal (0 of 9 tests).
 // Swing states and turns have not forecast the following weeks in any lab test (E019, E020, E034, E038). It describes
@@ -17,6 +17,7 @@ import { binanceDaily } from './ma-cross.mjs';
 
 const DAY = 86_400_000;
 export const SWING = Object.freeze({ id: 'swing-turns-v1', down: 85, base: 100, minCloses: 60 });
+const atMost = (a, b) => a <= b || a - b <= 2 * Number.EPSILON * Math.max(Math.abs(a), Math.abs(b));
 const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10);
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 
@@ -33,14 +34,14 @@ export function zigzag(closes, { down = SWING.down, base = SWING.base } = {}) {
     if (s === null) {
       if (!hi || d > hi.v) hi = { v: d, t };
       if (!lo || d < lo.v) lo = { v: d, t };
-      if (d * down >= lo.v * base) { s = 1; turns.push({ at: t, state: 1, pivotAt: lo.t, pivot: lo.v }); ext = { v: d, t }; }
-      else if (d * base <= hi.v * down) { s = 0; turns.push({ at: t, state: 0, pivotAt: hi.t, pivot: hi.v }); ext = { v: d, t }; }
+      if (atMost(lo.v * base, d * down)) { s = 1; turns.push({ at: t, state: 1, pivotAt: lo.t, pivot: lo.v }); ext = { v: d, t }; }
+      else if (atMost(d * base, hi.v * down)) { s = 0; turns.push({ at: t, state: 0, pivotAt: hi.t, pivot: hi.v }); ext = { v: d, t }; }
       else continue;
     } else if (s === 1) {
-      if (d * base <= ext.v * down) { s = 0; turns.push({ at: t, state: 0, pivotAt: ext.t, pivot: ext.v }); ext = { v: d, t }; }
+      if (atMost(d * base, ext.v * down)) { s = 0; turns.push({ at: t, state: 0, pivotAt: ext.t, pivot: ext.v }); ext = { v: d, t }; }
       else if (d > ext.v) ext = { v: d, t };
     } else {
-      if (d * down >= ext.v * base) { s = 1; turns.push({ at: t, state: 1, pivotAt: ext.t, pivot: ext.v }); ext = { v: d, t }; }
+      if (atMost(ext.v * base, d * down)) { s = 1; turns.push({ at: t, state: 1, pivotAt: ext.t, pivot: ext.v }); ext = { v: d, t }; }
       else if (d < ext.v) ext = { v: d, t };
     }
     state[t] = s;

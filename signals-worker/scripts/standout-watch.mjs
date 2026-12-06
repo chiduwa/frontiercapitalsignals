@@ -17,7 +17,7 @@
 //     so this is a new definition and its record starts on 2026-12-06 (DECISIONS L37 revision).
 // What a push can say (E043 post hoc P1, every Binance USDT perp 2023-26 from $5M a day, by strength):
 //   z 5 to 8: 22.9% made a big move against the market within a day (5%+, more for jumpy coins), either way; 41.5%
-//   were still ahead a day later; median -1.35%. z 8+: 40.5%, 33.2%, -3.24%. Much of the warning is the volume burst:
+//   outpaced the market over the following day; median -1.35%. z 8+: 40.5%, 33.2%, -3.24%. Much of the warning is the volume burst:
 //   against coins with a similar burst and a smaller move, all flags were big about 14% vs 8-11% of the time (Codex).
 //   No version of buying flagged coins made money after fees (E043 D4). It is NOT a "the trend will continue" call.
 // No D1 reads or writes, no orders.
@@ -98,13 +98,14 @@ export function standoutAlert(f, record = null) {
       + `on ${f.volumeRatio.toFixed(1)}x its usual volume (${f.relVolume.toFixed(1)}x the typical coin's). The market moved ${signed(f.marketPct)}.`,
     '',
     `History (every Binance coin trading $5M+ a day, 2023-26, flags ${strong ? '8 or more' : '5 to 8'} swings strong): about ${share(ev.big)} made another big move `
-      + `relative to the market within a day (5% or more, up or down). About ${share(ev.beat)} were still ahead a day later; the typical one gave back ${Math.abs(ev.median).toFixed(1)}%. `
+      + `relative to the market at the 24-hour close (at least 5%, higher for volatile coins, either direction). About ${share(ev.beat)} outpaced the market over the following day; the typical one gave back ${Math.abs(ev.median).toFixed(1)}%. `
       + `Much of the warning is the volume itself: across all flags, ${SW_EVIDENCE.matched.flags} moved big, against ${SW_EVIDENCE.matched.peers} for coins with a similar volume burst but a smaller move.`
   ];
   const r = record?.ahead;
   lines.push(r?.n
-    ? `This watch so far (since 12-06): ${r.big} of ${r.n} moved big within a day (all coins, same hours: ${Math.round((r.baseSum / r.n) * 100)}%); ${r.kept} of ${r.n} stayed ahead.`
+    ? `All scored pull-aheads (since 12-06): ${r.big} of ${r.n} had a big move at the 24-hour close (all coins, same hours: ${Math.round((r.baseSum / r.n) * 100)}%); ${r.kept} of ${r.n} outpaced the market over those 24 hours.`
     : 'This watch so far (since 12-06): no flags scored yet.');
+  if (record?.pushed?.n) lines.push(`Alerts sent and scored since delivery tracking began: ${record.pushed.big} of ${record.pushed.n} had a big move at the 24-hour close.`);
   lines.push('');
   lines.push('Size, not direction: a reason to watch it or cut leverage, not to enter. No version of buying these made money after fees.');
   return { title: title.replace(/[^\x20-\x7E]/g, ''), message: lines.join('\n') };
@@ -131,23 +132,41 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), log
   st.lastCast = st.lastCast || {}; st.logged = st.logged || {}; st.open = st.open || [];
   st.record = st.record || { ahead: newRecord(), behind: newRecord() };
 
+  st.record.pushed ??= newRecord();
+
   // Universe, refreshed once a UTC day: crypto perps by 30-day mean daily volume, plus the named coins.
   const today = Math.floor(now / DAY) * DAY;
   if (!st.universe || st.universe.asof !== today) {
     const perps = cryptoPerps(await fetchJson(`${FAPI}/fapi/v1/exchangeInfo`));
     if (!perps.length) throw new Error('exchangeInfo returned no crypto USDT perpetuals');
-    const vols = {};
-    await pool(perps, 3, async (s) => {
-      try { vols[s] = meanDailyVolume(await fetchJson(`${FAPI}/fapi/v1/klines?symbol=${s}USDT&interval=1d&limit=31`), now, P); } catch { vols[s] = 0; }
+    const previousMembers = new Set(st.universe?.symbols);
+    st.universe = { asof: today, symbols: perps.filter(s => previousMembers.has(s)), named: namedPerps(perps),
+      perps: perps.length, pendingVolume: perps };
+  }
+  const u = st.universe;
+  if (u.pendingVolume?.length) {
+    const eligible = new Set([...u.symbols, ...u.named]);
+    const namedSet = new Set(u.named);
+    const failed = [];
+    await pool(u.pendingVolume, 3, async (s) => {
+      try {
+        const daily = await fetchJson(`${FAPI}/fapi/v1/klines?symbol=${s}USDT&interval=1d&limit=31`);
+        if (!Array.isArray(daily)) throw new Error('daily candles unavailable');
+        if (namedSet.has(s) || meanDailyVolume(daily, now, P) >= P.minDailyVolume) eligible.add(s);
+        else eligible.delete(s);
+      } catch { failed.push(s); }
     }, gapMs);
-    st.universe = { asof: today, symbols: pickUniverse(perps, vols, P.minDailyVolume), named: namedPerps(perps), perps: perps.length };
-    log(`standout-watch universe: ${st.universe.symbols.length} of ${perps.length} crypto perps (30-day mean >= $${P.minDailyVolume / 1e6}M a day, or named)`);
+    u.symbols = [...eligible].sort();
+    u.pendingVolume = failed;
+    log(`standout-watch universe: ${u.symbols.length} of ${u.perps} crypto perps, ${failed.length} volume reads pending`);
   }
   const universe = st.universe.symbols, named = new Set(st.universe.named);
 
   // Hourly candles, cached per coin: after the first fill only the new hours are fetched.
   const bars = {}, oldest = now - P.cacheHours * HOUR;
-  await pool(universe, 3, async (s) => {
+  const fetchSymbols = new Set(universe);
+  for (const flag of st.open) for (const symbol of flag.universe || []) fetchSymbols.add(symbol);
+  await pool([...fetchSymbols], 3, async (s) => {
     const p = join(dataDir, 'bars', `${s}.json`);
     let cached = loadJson(p, []).filter((b) => b[0] >= oldest);
     const lastOpen = cached.length ? cached[cached.length - 1][0] : null;
@@ -183,10 +202,16 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), log
   st.open = st.open.filter((o) => {
     const age = now - Date.parse(o.at);
     if (age < (P.scoreAfterHours + 1) * HOUR) return true;
-    const sc = scoreDecoupling(bars, o.symbol, o.at, { universe, nowMs: now });
+    const sc = scoreDecoupling(bars, o.symbol, o.at, { universe: o.universe || universe, nowMs: now });
     if (!sc) return age < P.scoreGiveUpHours * HOUR;
-    const r = st.record[o.side > 0 ? 'ahead' : 'behind'];
-    r.n++; r.big += sc.big; r.kept += sc.excessPct * o.side > 0 ? 1 : 0; r.baseSum += sc.baseRate ?? 0;
+    const records = [st.record[o.side > 0 ? 'ahead' : 'behind']];
+    if (o.pushed) records.push(st.record.pushed);
+    for (const r of records) {
+      r.n++;
+      r.big += sc.big;
+      r.kept += sc.excessPct * o.side > 0 ? 1 : 0;
+      r.baseSum += sc.baseRate ?? 0;
+    }
     scoredNow.push({ ...o, next24ExcessPct: sc.excessPct, big: sc.big, baseRate: sc.baseRate, scoredAt: new Date(now).toISOString() });
     return false;
   });
@@ -195,12 +220,24 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), log
   // Phone.
   const dayKey = new Date(now).toISOString().slice(0, 10);
   if (st.pushDay !== dayKey) { st.pushDay = dayKey; st.pushedToday = 0; }
-  const chosen = selectPushes(fresh, { named, sentToday: st.pushedToday, z: P.pushZ, cap: P.pushPerDay });
+  const retry = (st.pending || []).filter(f => now - (Date.parse(f.at) + HOUR) < P.catchUpHours * HOUR);
+  const chosen = selectPushes([...retry, ...fresh], { named, sentToday: st.pushedToday, z: P.pushZ, cap: P.pushPerDay });
   const pushedKeys = new Set();
+  const failed = [];
   for (const f of chosen) {
     if (!post) continue;
     try { await post({ ...standoutAlert(f, st.record), tags: 'eyes' }); st.pushedToday++; pushedKeys.add(`${f.symbol}|${f.at}`); }
-    catch (e) { log(`standout-watch push failed: ${e.message || e}`); }
+    catch (e) { failed.push(f); log(`standout-watch push failed: ${e.message || e}`); }
+  }
+  const pending = new Map([...retry, ...failed].map(f => [`${f.symbol}|${f.at}`, f]));
+  for (const key of pushedKeys) pending.delete(key);
+  st.pending = [...pending.values()];
+  for (const f of retry) {
+    const key = `${f.symbol}|${f.at}`;
+    if (!pushedKeys.has(key)) continue;
+    const flagged = st.open.find(o => o.symbol === f.symbol && o.at === f.at);
+    if (flagged) flagged.pushed = true;
+    appendFileSync(monthFile(dataDir, 'deliveries', now), JSON.stringify({ symbol: f.symbol, at: f.at, deliveredAt: new Date(now).toISOString() }) + '\n');
   }
   if (fresh.length) {
     appendFileSync(monthFile(dataDir, 'flags', now), fresh.map((f) => JSON.stringify({
@@ -211,7 +248,7 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), log
   }
   for (const f of fresh) {
     st.logged[`${f.symbol}|${f.at}`] = now;
-    st.open.push({ symbol: f.symbol, at: f.at, side: f.side, excessZ: f.excessZ, named: named.has(f.symbol), pushed: pushedKeys.has(`${f.symbol}|${f.at}`) });
+    st.open.push({ universe, symbol: f.symbol, at: f.at, side: f.side, excessZ: f.excessZ, named: named.has(f.symbol), pushed: pushedKeys.has(`${f.symbol}|${f.at}`) });
   }
   for (const [k, t] of Object.entries(st.logged)) if (now - t > 4 * DAY) delete st.logged[k];
 
