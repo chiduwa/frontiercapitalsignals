@@ -171,6 +171,22 @@ export const CADENCE_DISPATCHES = Object.freeze([
     alignToDay: true,
     afterHour: 0,
     afterMinute: 20
+  }),
+  Object.freeze({
+    workflow: 'daily-intelligence.yml',
+    // The site's daily briefs (2026-12-07). GitHub's own 07:00 cron started
+    // them at 15:28-15:59 UTC on 12-04..12-06, skipped 12-01, and had not
+    // started by 19:30 on 12-07, so the health probe's deploy-freshness check
+    // (content older than 40 h) warned every afternoon. Once per UTC day on the
+    // first tick at or after 07:00; a deploy later in the day catches up the
+    // same day. The GitHub schedule stays on as the backstop, and is harmless:
+    // generate-intelligence.mjs skips a day that already has its posts, so a
+    // late second run makes no Gemini calls.
+    key: 'signals:cadence:daily-intelligence',
+    intervalSeconds: 24 * 3600,
+    alignToDay: true,
+    afterHour: 7,
+    afterMinute: 0
   })
 ]);
 // 250, raised from 100 on 2026-09-06. The old value's stated reason was that

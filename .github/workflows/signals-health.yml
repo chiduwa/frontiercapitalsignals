@@ -40,6 +40,14 @@ concurrency:
 jobs:
   probe:
     runs-on: ubuntu-latest
+    # Read-only. The token only lets the alert dedup read this workflow's
+    # previous run (runs, jobs, annotations) on the repo's own API budget;
+    # anonymous reads shared the runner IP's 60/hour and, when that ran out,
+    # an unchanged warning re-paged every half hour (2026-12-07).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     # Pure outbound HTTP plus one headless render. Nothing here touches D1, KV
     # or any credential beyond the alert topic.
     timeout-minutes: 8
@@ -79,3 +87,4 @@ jobs:
         run: node scripts/health-check.mjs --scope=${{ inputs.scope || 'all' }}
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          GITHUB_TOKEN: ${{ github.token }}

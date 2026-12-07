@@ -7,7 +7,7 @@
 // in every other respect while the learning loop has been dead for five days.
 import assert from 'node:assert/strict';
 import { checkPayload, checkPageResponse, THRESHOLDS, shouldNotify, fingerprintOf, checkDeployFreshness,
-  looksUndecoded, probeFetch, reclaimFetchDispatcher } from './scripts/health-check.mjs';
+  looksUndecoded, probeFetch, reclaimFetchDispatcher, pickPreviousRuns } from './scripts/health-check.mjs';
 
 const NOW = Date.parse('2026-09-15T12:00:00Z');
 const ago = (ms) => new Date(NOW - ms).toISOString();
@@ -140,6 +140,26 @@ assert.ok(THRESHOLDS.registryAgeWarnHours < THRESHOLDS.registryAgeFailHours);
 // people to ignore it, so it now alerts on CHANGE. What must never happen is
 // that a NEW problem gets swallowed by that dedup.
 const fp = (ids) => ids.map((i) => `fail:${i}`).sort().join(',');
+
+// Which run the dedup compares against (2026-12-07). GitHub lists runs that
+// never started a job (startup_failure) or that the concurrency group
+// cancelled; neither published a fingerprint, and treating one as "the
+// previous run" re-sent an unchanged warning.
+{
+  const run = (id, created, conclusion, status = 'completed') => ({ id, created_at: created, status, conclusion });
+  const runs = [
+    run(10, '2026-12-07T19:50:00Z', null, 'in_progress'),        // this run
+    run(9, '2026-12-07T19:20:57Z', 'startup_failure'),
+    run(8, '2026-12-07T19:05:00Z', 'cancelled'),
+    run(7, '2026-12-07T18:50:57Z', 'success'),
+    run(6, '2026-12-07T18:20:57Z', 'failure'),
+    run(5, '2026-12-07T17:50:57Z', 'success')
+  ];
+  assert.deepEqual(pickPreviousRuns(runs, 10).map((r) => r.id), [7, 6, 5],
+    'only completed runs that probed (success or failure) count as the previous run, newest first, this run excluded');
+  assert.deepEqual(pickPreviousRuns(runs, '7', 1).map((r) => r.id), [6], 'the current run id may arrive as a string');
+  assert.deepEqual(pickPreviousRuns(undefined, 10), [], 'an error reply with no runs list yields no previous run');
+}
 
 assert.equal(shouldNotify('', null), false, 'nothing failing must never alert');
 assert.equal(shouldNotify('', { conclusion: 'failure', fingerprint: fp(['a']) }), false,
