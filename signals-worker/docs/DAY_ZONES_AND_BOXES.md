@@ -224,6 +224,16 @@ quotes.
 
 ## 3. What now notifies you
 
+> **Low side changed 2026-12-07 (buying focus).** The forecast low now pushes
+> at any hour, in two steps per coin per UTC day: "near" (within a quarter of
+> the forecast move of the low) and "at" (at or below it). Each push quotes
+> what followed at that time of day instead of the late-day odds by volume.
+> Before 18:00 UTC, a coin near its low went on to reach it about 9 times in
+> 10, and the day's low was already in only about 1 time in 6. There is no
+> proven bounce after either step. The top is unchanged (from 18:00). Expect
+> about 3 low-side pushes a day. See
+> [research-2026-12-07-near-low](research-2026-12-07-near-low/README.md).
+
 > **Superseded 2026-10-06 (day-zones-v3).** The levels now come from a median
 > regression that adds last week's moves, the 60-day mean/median gap and the
 > weekday to the inputs below, 2.4% more accurate on 2023-26 and better on

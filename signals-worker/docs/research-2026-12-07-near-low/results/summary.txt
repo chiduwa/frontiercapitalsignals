@@ -1,0 +1,215 @@
+
+######## REAL bars, hourly-close detection (what ships)
+repro (live push rule, 2023-01..2026-10-05): n 2915 near 0.31 back 0.25 further 0.45/0.93 drift +4bp t +0.5   [live: 0.31 0.25 0.45/0.93 +4]
+
+== approach_close 2018-22: fired on 4196 of ~8601 coin-days (49%); alert days 1201
+  00-06h n  1549 | low ended near 15% | went lower: median 2.82% p75 5.84% | reached forecast low 94% | day closed above level 46% drift +15bp t+0.5 | 4h +8bp | 24h up 55% (any hour 50%) mean +30bp vs any hour -1 -> +31bp t+0.9 | 24h worst median 3.07% p90 11.67%
+  06-12h n  1176 | low ended near 15% | went lower: median 2.21% p75 4.19% | reached forecast low 93% | day closed above level 43% drift +3bp t+0.2 | 4h +1bp | 24h up 53% (any hour 50%) mean +4bp vs any hour -1 -> +5bp t+0.2 | 24h worst median 2.81% p90 9.89%
+  12-18h n   956 | low ended near 22% | went lower: median 1.62% p75 3.23% | reached forecast low 91% | day closed above level 43% drift +8bp t+0.5 | 4h +5bp | 24h up 54% (any hour 49%) mean +20bp vs any hour -2 -> +22bp t+0.9 | 24h worst median 2.53% p90 9.15%
+  18-24h n   515 | low ended near 51% | went lower: median 0.64% p75 2.15% | reached forecast low 76% | day closed above level 30% drift -9bp t-0.8 | 4h -21bp | 24h up 53% (any hour 49%) mean -2bp vs any hour -2 -> +1bp t+0.0 | 24h worst median 2.98% p90 10.94%
+  00-24h n  4196 | low ended near 21% | went lower: median 1.99% p75 4.27% | reached forecast low 91% | day closed above level 43% drift +7bp t+0.5 | 4h +2bp | 24h up 54% (any hour 50%) mean +17bp vs any hour -1 -> +18bp t+1.0 | 24h worst median 2.86% p90 10.41%
+
+== approach_close 2023-26: fired on 5227 of ~10395 coin-days (50%); alert days 1144
+  00-06h n  1761 | low ended near 13% | went lower: median 2.26% p75 4.10% | reached forecast low 94% | day closed above level 43% drift +14bp t+0.8 | 4h +10bp | 24h up 50% (any hour 48%) mean +13bp vs any hour +3 -> +10bp t+0.6 | 24h worst median 2.40% p90 7.69%
+  06-12h n  1354 | low ended near 15% | went lower: median 1.80% p75 3.30% | reached forecast low 94% | day closed above level 44% drift +8bp t+0.5 | 4h +1bp | 24h up 54% (any hour 49%) mean +21bp vs any hour +3 -> +18bp t+0.9 | 24h worst median 2.14% p90 6.48%
+  12-18h n  1437 | low ended near 21% | went lower: median 1.44% p75 2.70% | reached forecast low 90% | day closed above level 39% drift -8bp t-0.5 | 4h -6bp | 24h up 51% (any hour 49%) mean +2bp vs any hour +3 -> -1bp t-0.0 | 24h worst median 2.23% p90 7.39%
+  18-24h n   675 | low ended near 51% | went lower: median 0.49% p75 1.16% | reached forecast low 77% | day closed above level 35% drift +26bp t+3.5 | 4h +22bp | 24h up 56% (any hour 49%) mean +47bp vs any hour +3 -> +44bp t+2.0 | 24h worst median 2.06% p90 6.57%
+  00-24h n  5227 | low ended near 21% | went lower: median 1.59% p75 3.18% | reached forecast low 91% | day closed above level 41% drift +8bp t+0.9 | 4h +5bp | 24h up 52% (any hour 49%) mean +16bp vs any hour +3 -> +14bp t+1.2 | 24h worst median 2.23% p90 7.20%
+
+== approach_close Oct-Dec 26: fired on 334 of ~536 coin-days (62%); alert days 61
+  00-06h n   132 | low ended near 12% | went lower: median 2.78% p75 5.32% | reached forecast low 92% | day closed above level 47% drift -1bp t-0.0 | 4h +38bp | 24h up 46% (any hour 39%) mean -49bp vs any hour -91 -> +42bp t+0.5 | 24h worst median 3.23% p90 10.69%
+  06-12h n    67 | low ended near 15% | went lower: median 1.40% p75 3.07% | reached forecast low 91% | day closed above level 54% drift +12bp t+0.2 | 4h -1bp | 24h up 55% (any hour 39%) mean -6bp vs any hour -89 -> +82bp t+1.2 | 24h worst median 2.06% p90 6.78%
+  12-18h n    93 | low ended near 12% | went lower: median 1.81% p75 2.66% | reached forecast low 98% | day closed above level 32% drift -17bp t-0.3 | 4h -47bp | 24h up 45% (any hour 41%) mean -31bp vs any hour -90 -> +59bp t+1.0 | 24h worst median 2.58% p90 7.19%
+  18-24h n    42 | low ended near 40% | went lower: median 0.45% p75 1.11% | reached forecast low 81% | day closed above level 50% drift +81bp t+2.0 | 4h +61bp | 24h up 62% (any hour 43%) mean -7bp vs any hour -91 -> +84bp t+1.1 | 24h worst median 1.52% p90 8.18%
+  00-24h n   334 | low ended near 16% | went lower: median 1.88% p75 3.48% | reached forecast low 92% | day closed above level 45% drift +7bp t+0.2 | 4h +9bp | 24h up 50% (any hour 40%) mean -30bp vs any hour -90 -> +60bp t+1.3 | 24h worst median 2.55% p90 8.62%
+
+== bottom_close 2018-22: fired on 3286 of ~8601 coin-days (38%); alert days 1008
+  00-06h n   900 | low ended near 16% | went lower: median 2.94% p75 6.00% | day closed above level 46% drift +8bp t+0.2 | 4h +19bp | 24h up 57% (any hour 50%) mean +29bp vs any hour -1 -> +29bp t+0.5 | 24h worst median 3.22% p90 12.32%
+  06-12h n   921 | low ended near 16% | went lower: median 2.36% p75 4.80% | day closed above level 42% drift +9bp t+0.3 | 4h -1bp | 24h up 52% (any hour 50%) mean +30bp vs any hour -1 -> +30bp t+1.0 | 24h worst median 3.03% p90 10.76%
+  12-18h n   915 | low ended near 22% | went lower: median 1.57% p75 3.28% | day closed above level 42% drift +13bp t+0.8 | 4h +9bp | 24h up 53% (any hour 49%) mean +7bp vs any hour -2 -> +9bp t+0.3 | 24h worst median 2.84% p90 9.34%
+  18-24h n   550 | low ended near 49% | went lower: median 0.69% p75 1.97% | day closed above level 28% drift +2bp t+0.1 | 4h -1bp | 24h up 58% (any hour 49%) mean +39bp vs any hour -2 -> +41bp t+1.4 | 24h worst median 2.65% p90 10.34%
+  00-24h n  3286 | low ended near 23% | went lower: median 1.94% p75 4.27% | day closed above level 41% drift +9bp t+0.5 | 4h +7bp | 24h up 55% (any hour 50%) mean +25bp vs any hour -1 -> +26bp t+1.3 | 24h worst median 2.96% p90 10.73%
+
+== bottom_close 2023-26: fired on 4166 of ~10395 coin-days (40%); alert days 974
+  00-06h n  1019 | low ended near 12% | went lower: median 2.40% p75 4.39% | day closed above level 42% drift +9bp t+0.4 | 4h +9bp | 24h up 51% (any hour 48%) mean +12bp vs any hour +3 -> +9bp t+0.3 | 24h worst median 2.55% p90 8.53%
+  06-12h n  1081 | low ended near 14% | went lower: median 1.85% p75 3.38% | day closed above level 43% drift +14bp t+0.8 | 4h +17bp | 24h up 53% (any hour 49%) mean +31bp vs any hour +3 -> +28bp t+1.3 | 24h worst median 2.17% p90 7.08%
+  12-18h n  1397 | low ended near 21% | went lower: median 1.43% p75 2.65% | day closed above level 39% drift +3bp t+0.2 | 4h +4bp | 24h up 52% (any hour 49%) mean +9bp vs any hour +3 -> +6bp t+0.3 | 24h worst median 2.16% p90 7.25%
+  18-24h n   669 | low ended near 48% | went lower: median 0.52% p75 1.21% | day closed above level 36% drift +23bp t+3.0 | 4h +27bp | 24h up 57% (any hour 49%) mean +64bp vs any hour +3 -> +61bp t+2.4 | 24h worst median 1.96% p90 6.82%
+  00-24h n  4166 | low ended near 21% | went lower: median 1.51% p75 3.03% | day closed above level 41% drift +10bp t+1.0 | 4h +12bp | 24h up 53% (any hour 49%) mean +24bp vs any hour +3 -> +21bp t+1.7 | 24h worst median 2.22% p90 7.54%
+
+== bottom_close Oct-Dec 26: fired on 272 of ~536 coin-days (51%); alert days 52
+  00-06h n    85 | low ended near 5% | went lower: median 2.84% p75 5.85% | day closed above level 40% drift -9bp t-0.1 | 4h +25bp | 24h up 41% (any hour 39%) mean -52bp vs any hour -91 -> +39bp t+0.4 | 24h worst median 3.19% p90 9.75%
+  06-12h n    44 | low ended near 18% | went lower: median 2.48% p75 3.61% | day closed above level 48% drift -50bp t-0.6 | 4h +31bp | 24h up 39% (any hour 39%) mean -64bp vs any hour -89 -> +24bp t+0.3 | 24h worst median 2.89% p90 10.33%
+  12-18h n    99 | low ended near 13% | went lower: median 1.65% p75 2.72% | day closed above level 38% drift -4bp t-0.1 | 4h -15bp | 24h up 55% (any hour 41%) mean +13bp vs any hour -90 -> +103bp t+1.5 | 24h worst median 2.48% p90 6.82%
+  18-24h n    44 | low ended near 45% | went lower: median 0.35% p75 1.15% | day closed above level 50% drift +76bp t+1.7 | 4h +81bp | 24h up 55% (any hour 43%) mean -5bp vs any hour -91 -> +86bp t+1.1 | 24h worst median 1.60% p90 8.74%
+  00-24h n   272 | low ended near 17% | went lower: median 1.86% p75 3.40% | day closed above level 42% drift -0bp t-0.0 | 4h +21bp | 24h up 48% (any hour 40%) mean -23bp vs any hour -90 -> +67bp t+1.4 | 24h worst median 2.57% p90 8.66%
+
+######## SHUFFLED bars (random walk), hourly-close detection
+repro (live push rule, 2023-01..2026-10-05): n 3072 near 0.35 back 0.23 further 0.43/0.84 drift +2bp t +0.4   [live: 0.31 0.25 0.45/0.93 +4]
+
+== approach_close 2018-22: fired on 4350 of ~8601 coin-days (51%); alert days 1662
+  00-06h n  1659 | low ended near 11% | went lower: median 2.82% p75 5.20% | reached forecast low 96% | day closed above level 41% drift -10bp t-0.9 | 4h -1bp | 24h up 50% (any hour 50%) mean -9bp vs any hour +3 -> -12bp t-1.0 | 24h worst median 3.14% p90 8.50%
+  06-12h n  1283 | low ended near 16% | went lower: median 2.46% p75 4.15% | reached forecast low 94% | day closed above level 41% drift -3bp t-0.3 | 4h -2bp | 24h up 51% (any hour 50%) mean +9bp vs any hour +3 -> +5bp t+0.3 | 24h worst median 3.32% p90 8.12%
+  12-18h n   829 | low ended near 23% | went lower: median 1.69% p75 2.96% | reached forecast low 93% | day closed above level 38% drift +5bp t+0.5 | 4h -1bp | 24h up 52% (any hour 50%) mean +23bp vs any hour +3 -> +20bp t+1.1 | 24h worst median 2.92% p90 8.49%
+  18-24h n   579 | low ended near 51% | went lower: median 0.72% p75 1.60% | reached forecast low 78% | day closed above level 23% drift -4bp t-0.6 | 4h -10bp | 24h up 49% (any hour 50%) mean -3bp vs any hour +3 -> -6bp t-0.3 | 24h worst median 3.33% p90 8.71%
+  00-24h n  4350 | low ended near 20% | went lower: median 2.09% p75 3.98% | reached forecast low 92% | day closed above level 38% drift -4bp t-0.7 | 4h -3bp | 24h up 50% (any hour 50%) mean +3bp vs any hour +3 -> -0bp t-0.0 | 24h worst median 3.18% p90 8.39%
+
+== approach_close 2023-26: fired on 5331 of ~10395 coin-days (51%); alert days 1428
+  00-06h n  2133 | low ended near 13% | went lower: median 2.88% p75 5.05% | reached forecast low 96% | day closed above level 42% drift +13bp t+1.2 | 4h +8bp | 24h up 50% (any hour 50%) mean +8bp vs any hour -0 -> +8bp t+0.8 | 24h worst median 3.25% p90 8.86%
+  06-12h n  1542 | low ended near 17% | went lower: median 2.42% p75 4.43% | reached forecast low 93% | day closed above level 42% drift +2bp t+0.2 | 4h -2bp | 24h up 50% (any hour 50%) mean -2bp vs any hour -0 -> -1bp t-0.1 | 24h worst median 3.27% p90 8.75%
+  12-18h n  1020 | low ended near 23% | went lower: median 1.72% p75 3.19% | reached forecast low 90% | day closed above level 40% drift +17bp t+1.6 | 4h +8bp | 24h up 50% (any hour 50%) mean +10bp vs any hour -0 -> +11bp t+0.7 | 24h worst median 3.27% p90 8.27%
+  18-24h n   636 | low ended near 53% | went lower: median 0.70% p75 1.45% | reached forecast low 75% | day closed above level 28% drift +12bp t+1.9 | 4h +7bp | 24h up 50% (any hour 50%) mean -15bp vs any hour -1 -> -14bp t-0.7 | 24h worst median 3.28% p90 8.96%
+  00-24h n  5331 | low ended near 21% | went lower: median 2.14% p75 4.19% | reached forecast low 92% | day closed above level 40% drift +10bp t+1.8 | 4h +5bp | 24h up 50% (any hour 50%) mean +3bp vs any hour -0 -> +3bp t+0.5 | 24h worst median 3.27% p90 8.75%
+
+== approach_close Oct-Dec 26: fired on 273 of ~536 coin-days (51%); alert days 67
+  00-06h n   118 | low ended near 13% | went lower: median 3.14% p75 4.94% | reached forecast low 97% | day closed above level 41% drift +11bp t+0.3 | 4h +1bp | 24h up 53% (any hour 48%) mean +16bp vs any hour -7 -> +22bp t+0.5 | 24h worst median 3.39% p90 8.98%
+  06-12h n    73 | low ended near 14% | went lower: median 2.61% p75 4.80% | reached forecast low 99% | day closed above level 44% drift -25bp t-0.5 | 4h -47bp | 24h up 47% (any hour 47%) mean -97bp vs any hour -6 -> -91bp t-1.6 | 24h worst median 3.21% p90 9.97%
+  12-18h n    46 | low ended near 20% | went lower: median 1.88% p75 3.70% | reached forecast low 93% | day closed above level 30% drift +11bp t+0.3 | 4h -9bp | 24h up 52% (any hour 46%) mean +8bp vs any hour -10 -> +17bp t+0.2 | 24h worst median 4.04% p90 7.23%
+  18-24h n    36 | low ended near 47% | went lower: median 0.84% p75 1.89% | reached forecast low 83% | day closed above level 22% drift +9bp t+0.3 | 4h -15bp | 24h up 50% (any hour 49%) mean -82bp vs any hour -10 -> -72bp t-1.1 | 24h worst median 2.87% p90 7.88%
+  00-24h n   273 | low ended near 19% | went lower: median 2.23% p75 4.31% | reached forecast low 95% | day closed above level 37% drift +1bp t+0.1 | 4h -16bp | 24h up 51% (any hour 47%) mean -29bp vs any hour -8 -> -21bp t-0.7 | 24h worst median 3.38% p90 8.80%
+
+== bottom_close 2018-22: fired on 3561 of ~8601 coin-days (41%); alert days 1586
+  00-06h n  1067 | low ended near 10% | went lower: median 2.98% p75 5.12% | day closed above level 38% drift -18bp t-1.3 | 4h -5bp | 24h up 49% (any hour 50%) mean -17bp vs any hour +3 -> -21bp t-1.4 | 24h worst median 3.27% p90 8.35%
+  06-12h n  1076 | low ended near 16% | went lower: median 2.41% p75 4.14% | day closed above level 39% drift -5bp t-0.4 | 4h +5bp | 24h up 51% (any hour 50%) mean +14bp vs any hour +3 -> +11bp t+0.6 | 24h worst median 3.28% p90 8.46%
+  12-18h n   810 | low ended near 24% | went lower: median 1.64% p75 3.01% | day closed above level 40% drift +4bp t+0.4 | 4h +4bp | 24h up 51% (any hour 50%) mean +24bp vs any hour +3 -> +21bp t+1.2 | 24h worst median 2.85% p90 7.86%
+  18-24h n   608 | low ended near 54% | went lower: median 0.62% p75 1.45% | day closed above level 23% drift +2bp t+0.3 | 4h -7bp | 24h up 51% (any hour 50%) mean +21bp vs any hour +3 -> +18bp t+0.8 | 24h worst median 3.09% p90 8.60%
+  00-24h n  3561 | low ended near 22% | went lower: median 1.90% p75 3.75% | day closed above level 36% drift -6bp t-0.9 | 4h -0bp | 24h up 50% (any hour 50%) mean +8bp vs any hour +3 -> +5bp t+0.6 | 24h worst median 3.16% p90 8.28%
+
+== bottom_close 2023-26: fired on 4326 of ~10395 coin-days (42%); alert days 1400
+  00-06h n  1315 | low ended near 13% | went lower: median 2.98% p75 5.19% | day closed above level 41% drift +10bp t+0.8 | 4h -2bp | 24h up 48% (any hour 50%) mean -5bp vs any hour -0 -> -4bp t-0.3 | 24h worst median 3.39% p90 9.01%
+  06-12h n  1330 | low ended near 16% | went lower: median 2.40% p75 4.33% | day closed above level 41% drift +3bp t+0.3 | 4h +2bp | 24h up 51% (any hour 50%) mean +6bp vs any hour -0 -> +6bp t+0.5 | 24h worst median 3.18% p90 8.69%
+  12-18h n   971 | low ended near 23% | went lower: median 1.64% p75 3.18% | day closed above level 38% drift +12bp t+1.2 | 4h +9bp | 24h up 50% (any hour 50%) mean +13bp vs any hour -0 -> +13bp t+0.8 | 24h worst median 3.16% p90 8.34%
+  18-24h n   710 | low ended near 56% | went lower: median 0.60% p75 1.43% | day closed above level 30% drift +8bp t+1.2 | 4h +0bp | 24h up 51% (any hour 50%) mean -2bp vs any hour -1 -> -2bp t-0.1 | 24h worst median 3.46% p90 8.91%
+  00-24h n  4326 | low ended near 24% | went lower: median 1.94% p75 3.92% | day closed above level 38% drift +8bp t+1.4 | 4h +2bp | 24h up 50% (any hour 50%) mean +3bp vs any hour -0 -> +3bp t+0.4 | 24h worst median 3.28% p90 8.75%
+
+== bottom_close Oct-Dec 26: fired on 235 of ~536 coin-days (44%); alert days 66
+  00-06h n    72 | low ended near 17% | went lower: median 3.47% p75 4.83% | day closed above level 47% drift +56bp t+1.0 | 4h -50bp | 24h up 56% (any hour 48%) mean +47bp vs any hour -7 -> +54bp t+0.8 | 24h worst median 3.72% p90 9.04%
+  06-12h n    71 | low ended near 17% | went lower: median 2.44% p75 5.23% | day closed above level 35% drift -44bp t-1.0 | 4h -22bp | 24h up 49% (any hour 47%) mean -77bp vs any hour -6 -> -71bp t-1.1 | 24h worst median 2.96% p90 10.09%
+  12-18h n    45 | low ended near 16% | went lower: median 1.98% p75 3.18% | day closed above level 38% drift +8bp t+0.2 | 4h -20bp | 24h up 47% (any hour 46%) mean -27bp vs any hour -10 -> -18bp t-0.2 | 24h worst median 3.29% p90 8.65%
+  18-24h n    47 | low ended near 57% | went lower: median 0.53% p75 1.61% | day closed above level 32% drift +24bp t+1.0 | 4h -1bp | 24h up 55% (any hour 49%) mean +5bp vs any hour -10 -> +15bp t+0.3 | 24h worst median 2.81% p90 7.44%
+  00-24h n   235 | low ended near 25% | went lower: median 2.04% p75 4.09% | day closed above level 39% drift +10bp t+0.4 | 4h -26bp | 24h up 52% (any hour 47%) mean -13bp vs any hour -8 -> -5bp t-0.1 | 24h worst median 3.29% p90 8.97%
+
+######## REAL bars, hourly-LOW touch detection (rejected: wick bias)
+repro (live push rule, 2023-01..2026-10-05): n 2915 near 0.31 back 0.25 further 0.45/0.93 drift +4bp t +0.5   [live: 0.31 0.25 0.45/0.93 +4]
+
+== approach 2018-22: fired on 5293 of ~8601 coin-days (62%); alert days 1408
+  00-06h n  2476 | low ended near 15% | went lower: median 2.67% p75 5.41% | reached forecast low 85% | day closed above level 55% drift +30bp t+1.3 | 4h +5bp | 24h up 54% (any hour 50%) mean +27bp vs any hour -1 -> +27bp t+1.1 | 24h worst median 2.80% p90 10.45%
+  06-12h n  1362 | low ended near 17% | went lower: median 2.10% p75 4.33% | reached forecast low 83% | day closed above level 52% drift -5bp t-0.2 | 4h +3bp | 24h up 51% (any hour 50%) mean -20bp vs any hour -1 -> -20bp t-0.8 | 24h worst median 2.66% p90 9.82%
+  12-18h n  1001 | low ended near 24% | went lower: median 1.61% p75 3.22% | reached forecast low 76% | day closed above level 56% drift +25bp t+1.5 | 4h +19bp | 24h up 52% (any hour 49%) mean +21bp vs any hour -2 -> +23bp t+1.1 | 24h worst median 2.35% p90 8.19%
+  18-24h n   454 | low ended near 36% | went lower: median 1.11% p75 2.50% | reached forecast low 64% | day closed above level 57% drift -2bp t-0.1 | 4h -6bp | 24h up 52% (any hour 49%) mean -25bp vs any hour -2 -> -23bp t-0.6 | 24h worst median 3.04% p90 12.03%
+  00-24h n  5293 | low ended near 19% | went lower: median 2.09% p75 4.42% | reached forecast low 81% | day closed above level 55% drift +17bp t+1.3 | 4h +6bp | 24h up 53% (any hour 50%) mean +9bp vs any hour -1 -> +10bp t+0.7 | 24h worst median 2.67% p90 10.03%
+
+== approach 2023-26: fired on 6484 of ~10395 coin-days (62%); alert days 1265
+  00-06h n  2891 | low ended near 15% | went lower: median 2.20% p75 4.19% | reached forecast low 85% | day closed above level 52% drift +29bp t+1.9 | 4h +21bp | 24h up 52% (any hour 48%) mean +26bp vs any hour +3 -> +23bp t+1.5 | 24h worst median 2.30% p90 7.43%
+  06-12h n  1499 | low ended near 15% | went lower: median 1.84% p75 3.49% | reached forecast low 85% | day closed above level 50% drift -6bp t-0.4 | 4h -6bp | 24h up 51% (any hour 49%) mean -3bp vs any hour +3 -> -6bp t-0.3 | 24h worst median 2.21% p90 6.92%
+  12-18h n  1511 | low ended near 21% | went lower: median 1.41% p75 2.69% | reached forecast low 79% | day closed above level 54% drift +6bp t+0.5 | 4h +4bp | 24h up 53% (any hour 49%) mean +14bp vs any hour +3 -> +12bp t+0.7 | 24h worst median 1.98% p90 6.56%
+  18-24h n   583 | low ended near 38% | went lower: median 0.78% p75 1.60% | reached forecast low 62% | day closed above level 58% drift +13bp t+1.6 | 4h +9bp | 24h up 54% (any hour 49%) mean +27bp vs any hour +3 -> +24bp t+1.1 | 24h worst median 2.23% p90 6.68%
+  00-24h n  6484 | low ended near 18% | went lower: median 1.72% p75 3.41% | reached forecast low 82% | day closed above level 52% drift +14bp t+1.6 | 4h +10bp | 24h up 52% (any hour 49%) mean +16bp vs any hour +3 -> +14bp t+1.3 | 24h worst median 2.20% p90 7.02%
+
+== approach Oct-Dec 26: fired on 399 of ~536 coin-days (74%); alert days 64
+  00-06h n   185 | low ended near 16% | went lower: median 2.77% p75 5.24% | reached forecast low 84% | day closed above level 54% drift -7bp t-0.1 | 4h +22bp | 24h up 49% (any hour 39%) mean -43bp vs any hour -91 -> +48bp t+0.7 | 24h worst median 2.97% p90 10.09%
+  06-12h n    83 | low ended near 16% | went lower: median 1.66% p75 3.52% | reached forecast low 84% | day closed above level 55% drift -21bp t-0.3 | 4h -5bp | 24h up 52% (any hour 39%) mean -38bp vs any hour -89 -> +51bp t+0.7 | 24h worst median 1.97% p90 7.37%
+  12-18h n    92 | low ended near 16% | went lower: median 1.70% p75 2.65% | reached forecast low 84% | day closed above level 48% drift -9bp t-0.2 | 4h -60bp | 24h up 40% (any hour 41%) mean -23bp vs any hour -90 -> +67bp t+1.1 | 24h worst median 2.19% p90 7.78%
+  18-24h n    39 | low ended near 41% | went lower: median 0.80% p75 2.83% | reached forecast low 59% | day closed above level 64% drift +28bp t+0.7 | 4h +17bp | 24h up 31% (any hour 43%) mean -145bp vs any hour -91 -> -54bp t-0.7 | 24h worst median 3.86% p90 9.19%
+  00-24h n   399 | low ended near 19% | went lower: median 1.95% p75 4.08% | reached forecast low 81% | day closed above level 54% drift -7bp t-0.2 | 4h -3bp | 24h up 46% (any hour 40%) mean -47bp vs any hour -90 -> +43bp t+0.9 | 24h worst median 2.56% p90 8.84%
+
+== bottom 2018-22: fired on 4282 of ~8601 coin-days (50%); alert days 1228
+  00-06h n  1513 | low ended near 15% | went lower: median 2.82% p75 5.93% | day closed above level 55% drift +26bp t+0.8 | 4h +10bp | 24h up 55% (any hour 50%) mean +27bp vs any hour -1 -> +28bp t+0.8 | 24h worst median 3.02% p90 11.90%
+  06-12h n  1202 | low ended near 16% | went lower: median 2.13% p75 4.28% | day closed above level 54% drift +10bp t+0.5 | 4h +8bp | 24h up 53% (any hour 50%) mean -2bp vs any hour -1 -> -2bp t-0.1 | 24h worst median 2.75% p90 9.80%
+  12-18h n  1040 | low ended near 24% | went lower: median 1.64% p75 3.34% | day closed above level 55% drift +23bp t+1.3 | 4h +17bp | 24h up 51% (any hour 49%) mean +24bp vs any hour -2 -> +26bp t+1.2 | 24h worst median 2.47% p90 8.86%
+  18-24h n   527 | low ended near 36% | went lower: median 1.14% p75 2.72% | day closed above level 55% drift +6bp t+0.4 | 4h +9bp | 24h up 53% (any hour 49%) mean -9bp vs any hour -2 -> -7bp t-0.2 | 24h worst median 2.97% p90 11.27%
+  00-24h n  4282 | low ended near 20% | went lower: median 2.03% p75 4.40% | day closed above level 55% drift +18bp t+1.2 | 4h +11bp | 24h up 53% (any hour 50%) mean +14bp vs any hour -1 -> +15bp t+0.9 | 24h worst median 2.80% p90 10.36%
+
+== bottom 2023-26: fired on 5292 of ~10395 coin-days (51%); alert days 1124
+  00-06h n  1722 | low ended near 13% | went lower: median 2.35% p75 4.46% | day closed above level 51% drift +22bp t+1.2 | 4h +19bp | 24h up 51% (any hour 48%) mean +19bp vs any hour +3 -> +17bp t+0.8 | 24h worst median 2.46% p90 8.27%
+  06-12h n  1309 | low ended near 15% | went lower: median 1.81% p75 3.40% | day closed above level 53% drift +16bp t+0.9 | 4h +1bp | 24h up 57% (any hour 49%) mean +25bp vs any hour +3 -> +22bp t+1.2 | 24h worst median 2.06% p90 6.64%
+  12-18h n  1574 | low ended near 21% | went lower: median 1.48% p75 2.81% | day closed above level 52% drift +2bp t+0.1 | 4h +5bp | 24h up 50% (any hour 49%) mean -2bp vs any hour +3 -> -4bp t-0.2 | 24h worst median 2.22% p90 7.11%
+  18-24h n   687 | low ended near 34% | went lower: median 0.85% p75 1.73% | day closed above level 60% drift +15bp t+1.7 | 4h +13bp | 24h up 56% (any hour 49%) mean +31bp vs any hour +3 -> +28bp t+1.4 | 24h worst median 2.23% p90 6.70%
+  00-24h n  5292 | low ended near 18% | went lower: median 1.68% p75 3.32% | day closed above level 53% drift +14bp t+1.4 | 4h +10bp | 24h up 53% (any hour 49%) mean +16bp vs any hour +3 -> +13bp t+1.2 | 24h worst median 2.24% p90 7.36%
+
+== bottom Oct-Dec 26: fired on 325 of ~536 coin-days (61%); alert days 60
+  00-06h n   127 | low ended near 11% | went lower: median 2.93% p75 5.82% | day closed above level 48% drift -20bp t-0.2 | 4h +29bp | 24h up 46% (any hour 39%) mean -64bp vs any hour -91 -> +28bp t+0.3 | 24h worst median 3.00% p90 10.36%
+  06-12h n    60 | low ended near 13% | went lower: median 1.75% p75 3.34% | day closed above level 58% drift -43bp t-0.4 | 4h +19bp | 24h up 48% (any hour 39%) mean -69bp vs any hour -89 -> +20bp t+0.2 | 24h worst median 2.09% p90 9.05%
+  12-18h n   102 | low ended near 13% | went lower: median 1.66% p75 3.57% | day closed above level 49% drift +7bp t+0.1 | 4h -61bp | 24h up 41% (any hour 41%) mean -7bp vs any hour -90 -> +83bp t+1.3 | 24h worst median 2.56% p90 7.66%
+  18-24h n    36 | low ended near 25% | went lower: median 1.10% p75 2.62% | day closed above level 61% drift +15bp t+0.3 | 4h +10bp | 24h up 42% (any hour 43%) mean -57bp vs any hour -91 -> +34bp t+0.6 | 24h worst median 3.39% p90 8.20%
+  00-24h n   325 | low ended near 14% | went lower: median 2.05% p75 4.01% | day closed above level 52% drift -11bp t-0.2 | 4h -3bp | 24h up 44% (any hour 40%) mean -46bp vs any hour -90 -> +44bp t+0.9 | 24h worst median 2.84% p90 9.07%
+
+######## SHUFFLED bars, hourly-LOW touch detection (shows the wick bias)
+repro (live push rule, 2023-01..2026-10-05): n 3072 near 0.35 back 0.23 further 0.43/0.84 drift +2bp t +0.4   [live: 0.31 0.25 0.45/0.93 +4]
+
+== approach 2018-22: fired on 5512 of ~8601 coin-days (64%); alert days 1711
+  00-06h n  2770 | low ended near 11% | went lower: median 2.95% p75 5.37% | reached forecast low 89% | day closed above level 50% drift +6bp t+0.6 | 4h +15bp | 24h up 50% (any hour 50%) mean +5bp vs any hour +3 -> +1bp t+0.1 | 24h worst median 3.20% p90 8.81%
+  06-12h n  1434 | low ended near 15% | went lower: median 2.53% p75 4.43% | reached forecast low 85% | day closed above level 50% drift +5bp t+0.4 | 4h +17bp | 24h up 51% (any hour 50%) mean +12bp vs any hour +3 -> +8bp t+0.6 | 24h worst median 3.31% p90 8.32%
+  12-18h n   803 | low ended near 20% | went lower: median 2.11% p75 3.46% | reached forecast low 80% | day closed above level 53% drift +29bp t+2.3 | 4h +14bp | 24h up 52% (any hour 50%) mean +43bp vs any hour +3 -> +39bp t+2.2 | 24h worst median 3.00% p90 8.80%
+  18-24h n   505 | low ended near 32% | went lower: median 1.22% p75 2.48% | reached forecast low 68% | day closed above level 52% drift +9bp t+0.8 | 4h +12bp | 24h up 51% (any hour 50%) mean +12bp vs any hour +3 -> +9bp t+0.4 | 24h worst median 3.17% p90 9.52%
+  00-24h n  5512 | low ended near 16% | went lower: median 2.52% p75 4.60% | reached forecast low 84% | day closed above level 51% drift +9bp t+1.6 | 4h +15bp | 24h up 51% (any hour 50%) mean +13bp vs any hour +3 -> +9bp t+1.3 | 24h worst median 3.21% p90 8.76%
+
+== approach 2023-26: fired on 6731 of ~10395 coin-days (65%); alert days 1435
+  00-06h n  3445 | low ended near 11% | went lower: median 3.06% p75 5.54% | reached forecast low 89% | day closed above level 51% drift +12bp t+1.4 | 4h +10bp | 24h up 51% (any hour 50%) mean +13bp vs any hour -0 -> +14bp t+1.5 | 24h worst median 3.25% p90 9.20%
+  06-12h n  1687 | low ended near 15% | went lower: median 2.55% p75 4.62% | reached forecast low 85% | day closed above level 53% drift +28bp t+2.5 | 4h +17bp | 24h up 52% (any hour 50%) mean +23bp vs any hour -0 -> +24bp t+1.8 | 24h worst median 3.23% p90 9.06%
+  12-18h n   990 | low ended near 23% | went lower: median 1.92% p75 3.56% | reached forecast low 77% | day closed above level 54% drift +41bp t+2.5 | 4h +36bp | 24h up 53% (any hour 50%) mean +47bp vs any hour -0 -> +47bp t+2.3 | 24h worst median 3.13% p90 9.04%
+  18-24h n   609 | low ended near 35% | went lower: median 1.22% p75 2.35% | reached forecast low 65% | day closed above level 55% drift +25bp t+2.1 | 4h +17bp | 24h up 54% (any hour 50%) mean +15bp vs any hour -1 -> +15bp t+0.7 | 24h worst median 3.51% p90 9.49%
+  00-24h n  6731 | low ended near 16% | went lower: median 2.53% p75 4.80% | reached forecast low 84% | day closed above level 52% drift +22bp t+3.6 | 4h +16bp | 24h up 52% (any hour 50%) mean +21bp vs any hour -0 -> +21bp t+3.1 | 24h worst median 3.26% p90 9.21%
+
+== approach Oct-Dec 26: fired on 343 of ~536 coin-days (64%); alert days 67
+  00-06h n   171 | low ended near 11% | went lower: median 3.46% p75 5.76% | reached forecast low 89% | day closed above level 49% drift -13bp t-0.3 | 4h -10bp | 24h up 49% (any hour 48%) mean -10bp vs any hour -7 -> -3bp t-0.1 | 24h worst median 3.70% p90 9.21%
+  06-12h n    90 | low ended near 10% | went lower: median 2.83% p75 4.45% | reached forecast low 90% | day closed above level 54% drift -18bp t-0.5 | 4h -17bp | 24h up 49% (any hour 47%) mean -28bp vs any hour -6 -> -22bp t-0.4 | 24h worst median 3.49% p90 10.11%
+  12-18h n    47 | low ended near 28% | went lower: median 1.98% p75 4.48% | reached forecast low 72% | day closed above level 49% drift +254bp t+1.1 | 4h +210bp | 24h up 51% (any hour 46%) mean +223bp vs any hour -10 -> +232bp t+0.9 | 24h worst median 3.96% p90 9.86%
+  18-24h n    35 | low ended near 26% | went lower: median 1.53% p75 2.86% | reached forecast low 74% | day closed above level 49% drift +12bp t+0.2 | 4h -44bp | 24h up 40% (any hour 49%) mean -77bp vs any hour -10 -> -66bp t-0.6 | 24h worst median 3.30% p90 10.88%
+  00-24h n   343 | low ended near 14% | went lower: median 3.00% p75 5.12% | reached forecast low 86% | day closed above level 50% drift +25bp t+0.6 | 4h +15bp | 24h up 48% (any hour 47%) mean +10bp vs any hour -8 -> +18bp t+0.4 | 24h worst median 3.63% p90 9.48%
+
+== bottom 2018-22: fired on 4650 of ~8601 coin-days (54%); alert days 1672
+  00-06h n  1859 | low ended near 12% | went lower: median 2.94% p75 5.39% | day closed above level 51% drift +10bp t+0.9 | 4h +19bp | 24h up 51% (any hour 50%) mean +9bp vs any hour +3 -> +6bp t+0.5 | 24h worst median 3.16% p90 8.93%
+  06-12h n  1340 | low ended near 16% | went lower: median 2.49% p75 4.47% | day closed above level 50% drift +14bp t+1.2 | 4h +24bp | 24h up 51% (any hour 50%) mean +18bp vs any hour +3 -> +15bp t+1.0 | 24h worst median 3.34% p90 8.60%
+  12-18h n   876 | low ended near 20% | went lower: median 1.97% p75 3.49% | day closed above level 54% drift +35bp t+2.8 | 4h +28bp | 24h up 54% (any hour 50%) mean +59bp vs any hour +3 -> +56bp t+3.1 | 24h worst median 3.04% p90 8.37%
+  18-24h n   575 | low ended near 32% | went lower: median 1.21% p75 2.30% | day closed above level 50% drift +6bp t+0.6 | 4h +8bp | 24h up 52% (any hour 50%) mean +33bp vs any hour +3 -> +29bp t+1.3 | 24h worst median 3.21% p90 9.13%
+  00-24h n  4650 | low ended near 17% | went lower: median 2.30% p75 4.39% | day closed above level 51% drift +15bp t+2.5 | 4h +21bp | 24h up 52% (any hour 50%) mean +24bp vs any hour +3 -> +21bp t+2.7 | 24h worst median 3.18% p90 8.72%
+
+== bottom 2023-26: fired on 5659 of ~10395 coin-days (54%); alert days 1425
+  00-06h n  2262 | low ended near 12% | went lower: median 3.07% p75 5.58% | day closed above level 51% drift +17bp t+1.5 | 4h +14bp | 24h up 52% (any hour 50%) mean +12bp vs any hour -0 -> +13bp t+1.1 | 24h worst median 3.29% p90 9.32%
+  06-12h n  1649 | low ended near 17% | went lower: median 2.49% p75 4.76% | day closed above level 54% drift +32bp t+2.9 | 4h +25bp | 24h up 54% (any hour 50%) mean +41bp vs any hour -0 -> +41bp t+3.2 | 24h worst median 3.06% p90 8.74%
+  12-18h n  1048 | low ended near 21% | went lower: median 1.94% p75 3.78% | day closed above level 52% drift +23bp t+2.0 | 4h +24bp | 24h up 51% (any hour 50%) mean +14bp vs any hour -0 -> +15bp t+0.8 | 24h worst median 3.45% p90 9.20%
+  18-24h n   700 | low ended near 38% | went lower: median 1.18% p75 2.25% | day closed above level 57% drift +34bp t+3.0 | 4h +30bp | 24h up 51% (any hour 50%) mean +27bp vs any hour -1 -> +27bp t+1.2 | 24h worst median 3.25% p90 9.12%
+  00-24h n  5659 | low ended near 18% | went lower: median 2.37% p75 4.61% | day closed above level 53% drift +25bp t+4.0 | 4h +21bp | 24h up 52% (any hour 50%) mean +23bp vs any hour -0 -> +23bp t+3.2 | 24h worst median 3.24% p90 9.08%
+
+== bottom Oct-Dec 26: fired on 294 of ~536 coin-days (55%); alert days 67
+  00-06h n   110 | low ended near 6% | went lower: median 3.77% p75 5.94% | day closed above level 46% drift -31bp t-0.6 | 4h -22bp | 24h up 45% (any hour 48%) mean -39bp vs any hour -7 -> -32bp t-0.6 | 24h worst median 4.16% p90 9.10%
+  06-12h n    92 | low ended near 21% | went lower: median 2.43% p75 4.39% | day closed above level 52% drift +13bp t+0.3 | 4h +0bp | 24h up 57% (any hour 47%) mean +10bp vs any hour -6 -> +16bp t+0.3 | 24h worst median 2.78% p90 9.68%
+  12-18h n    52 | low ended near 17% | went lower: median 2.79% p75 4.30% | day closed above level 56% drift +30bp t+0.7 | 4h -3bp | 24h up 60% (any hour 46%) mean +28bp vs any hour -10 -> +38bp t+0.6 | 24h worst median 3.35% p90 8.85%
+  18-24h n    40 | low ended near 25% | went lower: median 1.61% p75 2.92% | day closed above level 55% drift +41bp t+0.8 | 4h -11bp | 24h up 50% (any hour 49%) mean -5bp vs any hour -10 -> +5bp t+0.1 | 24h worst median 2.70% p90 9.04%
+  00-24h n   294 | low ended near 15% | went lower: median 2.72% p75 4.94% | day closed above level 51% drift +3bp t+0.1 | 4h -10bp | 24h up 52% (any hour 47%) mean -7bp vs any hour -8 -> +1bp t+0.0 | 24h worst median 3.35% p90 9.20%
+
+### near
+  2018-22 00-06: {'n': 1007, 'reached': 0.91, 'lowIn': 0.15, 'furtherMedian': 0.95, 'furtherP75': 1.82, 'closedAbove': 0.48, 'up24': 0.53, 'anyHourUp24': 0.5, 'excessBp': 25, 'excessT': 0.8}
+  2018-22 06-12: {'n': 796, 'reached': 0.9, 'lowIn': 0.16, 'furtherMedian': 0.78, 'furtherP75': 1.32, 'closedAbove': 0.5, 'up24': 0.54, 'anyHourUp24': 0.5, 'excessBp': 33, 'excessT': 1.2}
+  2018-22 12-18: {'n': 611, 'reached': 0.85, 'lowIn': 0.26, 'furtherMedian': 0.52, 'furtherP75': 1.05, 'closedAbove': 0.51, 'up24': 0.53, 'anyHourUp24': 0.49, 'excessBp': 25, 'excessT': 1.0}
+  2018-22 18-24: {'n': 311, 'reached': 0.6, 'lowIn': 0.54, 'furtherMedian': 0.2, 'furtherP75': 0.65, 'closedAbove': 0.39, 'up24': 0.51, 'anyHourUp24': 0.49, 'excessBp': -44, 'excessT': -1.4}
+  2023-26 00-06: {'n': 1093, 'reached': 0.91, 'lowIn': 0.15, 'furtherMedian': 1.06, 'furtherP75': 1.86, 'closedAbove': 0.47, 'up24': 0.49, 'anyHourUp24': 0.48, 'excessBp': 9, 'excessT': 0.5}
+  2023-26 06-12: {'n': 939, 'reached': 0.91, 'lowIn': 0.16, 'furtherMedian': 0.85, 'furtherP75': 1.4, 'closedAbove': 0.46, 'up24': 0.53, 'anyHourUp24': 0.49, 'excessBp': 13, 'excessT': 0.7}
+  2023-26 12-18: {'n': 887, 'reached': 0.84, 'lowIn': 0.23, 'furtherMedian': 0.66, 'furtherP75': 1.19, 'closedAbove': 0.46, 'up24': 0.5, 'anyHourUp24': 0.49, 'excessBp': -8, 'excessT': -0.5}
+  2023-26 18-24: {'n': 410, 'reached': 0.61, 'lowIn': 0.51, 'furtherMedian': 0.24, 'furtherP75': 0.52, 'closedAbove': 0.42, 'up24': 0.54, 'anyHourUp24': 0.49, 'excessBp': 24, 'excessT': 1.1}
+
+### at
+  2018-22 00-06: {'n': 900, 'reached': None, 'lowIn': 0.16, 'furtherMedian': 0.96, 'furtherP75': 1.91, 'closedAbove': 0.46, 'up24': 0.57, 'anyHourUp24': 0.5, 'excessBp': 29, 'excessT': 0.5}
+  2018-22 06-12: {'n': 921, 'reached': None, 'lowIn': 0.16, 'furtherMedian': 0.88, 'furtherP75': 1.67, 'closedAbove': 0.42, 'up24': 0.52, 'anyHourUp24': 0.5, 'excessBp': 30, 'excessT': 1.0}
+  2018-22 12-18: {'n': 915, 'reached': None, 'lowIn': 0.22, 'furtherMedian': 0.59, 'furtherP75': 1.16, 'closedAbove': 0.42, 'up24': 0.53, 'anyHourUp24': 0.49, 'excessBp': 9, 'excessT': 0.3}
+  2018-22 18-24: {'n': 550, 'reached': None, 'lowIn': 0.49, 'furtherMedian': 0.26, 'furtherP75': 0.68, 'closedAbove': 0.28, 'up24': 0.58, 'anyHourUp24': 0.49, 'excessBp': 41, 'excessT': 1.4}
+  2023-26 00-06: {'n': 1019, 'reached': None, 'lowIn': 0.12, 'furtherMedian': 1.18, 'furtherP75': 2.16, 'closedAbove': 0.42, 'up24': 0.51, 'anyHourUp24': 0.48, 'excessBp': 9, 'excessT': 0.3}
+  2023-26 06-12: {'n': 1081, 'reached': None, 'lowIn': 0.14, 'furtherMedian': 0.92, 'furtherP75': 1.61, 'closedAbove': 0.43, 'up24': 0.53, 'anyHourUp24': 0.49, 'excessBp': 28, 'excessT': 1.3}
+  2023-26 12-18: {'n': 1397, 'reached': None, 'lowIn': 0.21, 'furtherMedian': 0.68, 'furtherP75': 1.27, 'closedAbove': 0.39, 'up24': 0.52, 'anyHourUp24': 0.49, 'excessBp': 6, 'excessT': 0.3}
+  2023-26 18-24: {'n': 669, 'reached': None, 'lowIn': 0.48, 'furtherMedian': 0.27, 'furtherP75': 0.55, 'closedAbove': 0.36, 'up24': 0.57, 'anyHourUp24': 0.49, 'excessBp': 61, 'excessT': 2.4}
+
+2023-26: 7495 coin alerts over 1435 days = 5.2/day; distinct (day,hour) batches 3955 = 2.8 pushes/day
+pushes per day distribution: {'count': 1435.0, 'mean': 2.8, 'std': 2.2, 'min': 0.0, '50%': 3.0, '90%': 6.0, 'max': 11.0}
+
+per coin (near, 2023-26):
+        n  reached  lowIn    fU  up24
+sym                                  
+ARB   424     0.85   0.22  0.76  0.51
+BTC   404     0.86   0.20  0.84  0.54
+ETH   395     0.87   0.21  0.76  0.53
+HBAR  508     0.86   0.22  0.78  0.48
+HYPE  197     0.88   0.20  0.77  0.52
+SOL   483     0.85   0.21  0.73  0.49
+XLM   492     0.85   0.22  0.69  0.52
+XRP   426     0.83   0.25  0.66  0.52
