@@ -535,13 +535,16 @@ console.log('\n== cadence dispatch: the Worker cron drives the sub-daily workflo
 // One daily exception, measured 2026-10-02: GitHub delivers daily crons, but
 // hours late, and the big-move watch's value decays by the hour. It is the
 // only day-aligned lane; every other lane stays sub-daily.
-check('the Worker cron dispatches sub-daily workflows, plus the big-move watch once a day; the daily research jobs keep their own schedules',
+// A second day lane since 2026-12-07: the site's daily briefs, whose GitHub
+// cron had slid 8-12 hours late and tripped the health probe every afternoon.
+const DAY_LANES = ['signals-big-move-watch.yml', 'daily-intelligence.yml'];
+check('the Worker cron dispatches sub-daily workflows, plus the big-move watch and the daily briefs once a day; the daily research jobs keep their own schedules',
   mod.CADENCE_DISPATCHES.every((spec) => spec.intervalSeconds <= 3600
-    || (spec.alignToDay === true && spec.workflow === 'signals-big-move-watch.yml'))
-  && mod.CADENCE_DISPATCHES.filter((s2) => s2.alignToDay).length === 1
+    || (spec.alignToDay === true && DAY_LANES.includes(spec.workflow)))
+  && mod.CADENCE_DISPATCHES.filter((s2) => s2.alignToDay).length === DAY_LANES.length
   && mod.CADENCE_DISPATCHES.some((s2) => s2.workflow === 'signals-microstructure.yml')
   && mod.CADENCE_DISPATCHES.some((s2) => s2.workflow === 'signals-live-scan.yml')
-  && !mod.CADENCE_DISPATCHES.some((s2) => /discovery|retrospective|daily|replay|backfill/.test(s2.workflow)),
+  && !mod.CADENCE_DISPATCHES.some((s2) => !DAY_LANES.includes(s2.workflow) && /discovery|retrospective|daily|replay|backfill/.test(s2.workflow)),
   JSON.stringify(mod.CADENCE_DISPATCHES));
 check('live-scan is dispatched no faster than the hourly bars its configurations are defined on',
   mod.CADENCE_DISPATCHES.find((s2) => s2.workflow === 'signals-live-scan.yml').intervalSeconds === 3600);
@@ -606,6 +609,26 @@ check('the KV slot carries the interval as its own TTL, so the key expiring IS t
     && await mod.dispatchWorkflowOnCadence(dayEnv, watchSpec, at('2026-10-04T00:21:00Z')) === true && dayCalls.length === 2);
   check('the day slot is keyed by date and outlives the day',
     dayEnv.FCS_CACHE.ttls.get(`${watchSpec.key}:2026-10-03`) === 2 * 86400);
+}
+
+// The daily briefs: once per UTC day from 07:00, and a late start (a deploy at
+// 19:40, as on 2026-12-07) still runs that day rather than waiting a day.
+{
+  const briefSpec = mod.CADENCE_DISPATCHES.find((s2) => s2.workflow === 'daily-intelligence.yml');
+  const briefCalls = [];
+  global.fetch = async (url) => { briefCalls.push(String(url)); return { ok: true, status: 204 }; };
+  const briefEnv = { FCS_CACHE: new MockKV(), GITHUB_ACTIONS_TOKEN: 'test-dispatch-token' };
+  const at = (iso) => Date.parse(iso);
+  check('the daily briefs lane opens at 07:00 UTC, the time their GitHub cron asks for',
+    briefSpec && briefSpec.alignToDay === true && briefSpec.afterHour === 7 && briefSpec.afterMinute === 0);
+  check('a tick before 07:00 waits; the first at or after 07:00 dispatches daily-intelligence.yml once',
+    await mod.dispatchWorkflowOnCadence(briefEnv, briefSpec, at('2026-12-08T06:55:00Z')) === false
+    && await mod.dispatchWorkflowOnCadence(briefEnv, briefSpec, at('2026-12-08T07:00:30Z')) === true
+    && await mod.dispatchWorkflowOnCadence(briefEnv, briefSpec, at('2026-12-08T07:05:00Z')) === false
+    && briefCalls.length === 1 && briefCalls[0].endsWith('/actions/workflows/daily-intelligence.yml/dispatches'));
+  check('a day not yet dispatched catches up on its first later tick',
+    await mod.dispatchWorkflowOnCadence({ FCS_CACHE: new MockKV(), GITHUB_ACTIONS_TOKEN: 't' }, briefSpec, at('2026-12-07T19:40:00Z')) === true
+    && briefCalls.length === 2);
 }
 
 const cadenceFailEnv = { FCS_CACHE: new MockKV(), GITHUB_ACTIONS_TOKEN: 'test-dispatch-token' };

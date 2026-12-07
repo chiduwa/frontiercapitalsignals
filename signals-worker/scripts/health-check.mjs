@@ -571,9 +571,30 @@ export function shouldNotify(current, previous, { alwaysNotify = false } = {}) {
 
 const FINGERPRINT_TITLE = 'fcs-health-fingerprint';
 
+// Which earlier run to compare against: the newest completed run of this
+// workflow that actually got as far as probing. GitHub also records runs that
+// never started a job (startup_failure, as on 2026-12-07 19:20) or that the
+// concurrency group cancelled; neither published a fingerprint, so comparing
+// against one read as "nothing was wrong last time" and re-sent an unchanged
+// warning. Pure so the test suite can hold it to that.
+export function pickPreviousRuns(runs, currentRunId, limit = 3) {
+  return (runs || [])
+    .filter((r) => String(r.id) !== String(currentRunId) && r.status === 'completed'
+      && (r.conclusion === 'success' || r.conclusion === 'failure'))
+    .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
+    .slice(0, limit);
+}
+
 // Reads the previous run of THIS workflow and the fingerprint it published.
-// Unauthenticated on purpose: two public GETs, no token, no new secret on a job
-// whose whole appeal is that it holds nothing but an alert topic.
+//
+// With the job's own GITHUB_TOKEN when the workflow passes one (read-only:
+// actions + checks). Until 2026-12-07 these reads were anonymous, and an
+// anonymous GitHub API budget is 60 requests an hour per IP, shared with
+// everyone else on that runner's address. When it ran out, the reply was an
+// error object with no workflow_runs, the code took that as "no previous run",
+// and one unchanged deploy-freshness warning paged every half hour. The token
+// gives this repo its own budget; any reply that is not a list now says so in
+// the log instead of passing for an empty history.
 async function readPreviousRun() {
   const repo = process.env.GITHUB_REPOSITORY;
   const runId = process.env.GITHUB_RUN_ID;
@@ -581,27 +602,32 @@ async function readPreviousRun() {
   if (!repo || !runId || !workflow) return null;    // not running in Actions
   const file = workflow.split('/').pop().split('@')[0];
   const headers = { Accept: 'application/vnd.github+json' };
+  if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+  const getJson = async (url) => {
+    // Through probeFetch like everything else. On 2026-09-22 these reads were
+    // hijacked along with the rest, so every JSON.parse here threw, the dedup
+    // silently concluded "no previous run", and one unchanged failing set
+    // paged four times in two hours.
+    const res = await probeFetch(url, { headers });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(`HTTP ${res.status}${body && body.message ? ` (${body.message})` : ''} from ${url.replace('https://api.github.com', '')}`);
+    return body;
+  };
   try {
-    // Through probeFetch like everything else. On 2026-09-22 these three reads
-    // were hijacked along with the rest, so every JSON.parse here threw, the
-    // dedup silently concluded "no previous run", and one unchanged failing set
-    // paged four times in two hours — the exact behaviour the fingerprint was
-    // built to prevent.
-    const list = await (await probeFetch(`https://api.github.com/repos/${repo}/actions/workflows/${file}/runs?per_page=10`, { headers })).json();
-    const previous = (list.workflow_runs || [])
-      .filter((r) => String(r.id) !== String(runId) && r.status === 'completed')
-      .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0];
-    if (!previous) return null;
+    const list = await getJson(`https://api.github.com/repos/${repo}/actions/workflows/${file}/runs?per_page=20`);
+    if (!Array.isArray(list && list.workflow_runs)) throw new Error('the runs list came back without workflow_runs');
     // Read the marker whatever the conclusion was: a run can end green and
-    // still have had warnings worth not repeating.
-    const jobs = await (await probeFetch(`https://api.github.com/repos/${repo}/actions/runs/${previous.id}/jobs`, { headers })).json();
-    let fingerprint = '';
-    for (const job of jobs.jobs || []) {
-      const annotations = await (await probeFetch(`${job.check_run_url}/annotations`, { headers })).json();
-      const marker = (annotations || []).find((a) => a.title === FINGERPRINT_TITLE);
-      if (marker) { fingerprint = marker.message; break; }
+    // still have had warnings worth not repeating. A probing run that found
+    // nothing wrong publishes no marker, and that empty fingerprint is real.
+    for (const previous of pickPreviousRuns(list.workflow_runs, runId)) {
+      const jobs = await getJson(`https://api.github.com/repos/${repo}/actions/runs/${previous.id}/jobs`);
+      const probe = (jobs.jobs || []).find((j) => j.name === 'probe') || (jobs.jobs || [])[0];
+      if (!probe) continue;
+      const annotations = await getJson(`${probe.check_run_url}/annotations`);
+      const marker = (Array.isArray(annotations) ? annotations : []).find((a) => a.title === FINGERPRINT_TITLE);
+      return { conclusion: previous.conclusion, fingerprint: marker ? marker.message : '', runId: previous.id };
     }
-    return { conclusion: previous.conclusion, fingerprint };
+    return null;
   } catch (e) {
     console.log(`(could not read the previous run for alert dedup: ${e.message}; reporting anyway)`);
     return null;
@@ -715,6 +741,7 @@ async function main() {
   const previous = await readPreviousRun();
   const alwaysNotify = process.env.FCS_HEALTH_ALWAYS_NOTIFY === '1';
   const announce = shouldNotify(fingerprint, previous, { alwaysNotify });
+  if (previous) console.log(`(compared with run ${previous.runId}: ${previous.fingerprint || 'nothing wrong'})`);
   if (fingerprint && !announce) {
     console.log(`(unchanged since the previous run — alert suppressed; the run still fails so this stays visible)`);
   }
