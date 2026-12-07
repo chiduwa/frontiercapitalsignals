@@ -1,0 +1,113 @@
+
+######## REAL bars, gates (activity from the hour before the alert = LIVE rows)
+
+== near
+  2018-22 (1739 days; any hour 24h up 50%)
+    LIVE R1 dayvol(prev)>=1.5 & fall>=1x n   326 (0.19/day, 0.17 pushes/day) reached  86% low in  22% further med 0.67 | up24  52% excess  +114bp tWeek+1.8 | hours<18 90%
+    LIVE R2 hourvol(prev)>=2 & fall>=1x n   261 (0.15/day, 0.13 pushes/day) reached  82% low in  26% further med 0.66 | up24  52% excess  +121bp tWeek+1.7 | hours<18 89%
+    LIVE R3 (R1|R2 busy) & fall>=1x    n   369 (0.21/day, 0.19 pushes/day) reached  84% low in  25% further med 0.65 | up24  52% excess  +121bp tWeek+2.1 | hours<18 89%
+    LIVE R4 dayvol(prev)>=1.5 only     n   523 (0.30/day, 0.27 pushes/day) reached  87% low in  20% further med 0.70 | up24  53% excess   +69bp tWeek+1.5 | hours<18 90%
+    LIVE R5 fall>=1x only              n   805 (0.46/day, 0.38 pushes/day) reached  87% low in  23% further med 0.66 | up24  54% excess   +74bp tWeek+2.3 | hours<18 88%
+    all                                n  2725 (1.57/day, 1.19 pushes/day) reached  86% low in  22% further med 0.68 | up24  53% excess   +20bp tWeek+1.2 | hours<18 89%
+    B1 busiest&vol>=2x & fall>=1x      n   242 (0.14/day, 0.12 pushes/day) reached  90% low in  20% further med 0.68 | up24  59% excess   +93bp tWeek+1.6 | hours<18 91%
+    B4 dayvol>=1.5x & fall>=1x         n   408 (0.23/day, 0.20 pushes/day) reached  87% low in  21% further med 0.72 | up24  54% excess  +117bp tWeek+2.3 | hours<18 92%
+  2023-26 (1435 days; any hour 24h up 49%)
+    LIVE R1 dayvol(prev)>=1.5 & fall>=1x n   372 (0.26/day, 0.23 pushes/day) reached  89% low in  15% further med 0.81 | up24  51% excess   +41bp tWeek+1.1 | hours<18 90%
+    LIVE R2 hourvol(prev)>=2 & fall>=1x n   312 (0.22/day, 0.19 pushes/day) reached  88% low in  18% further med 0.78 | up24  56% excess   +76bp tWeek+1.8 | hours<18 89%
+    LIVE R3 (R1|R2 busy) & fall>=1x    n   437 (0.30/day, 0.26 pushes/day) reached  90% low in  16% further med 0.80 | up24  52% excess   +45bp tWeek+1.2 | hours<18 89%
+    LIVE R4 dayvol(prev)>=1.5 only     n   605 (0.42/day, 0.36 pushes/day) reached  90% low in  16% further med 0.84 | up24  53% excess   +42bp tWeek+1.6 | hours<18 92%
+    LIVE R5 fall>=1x only              n   935 (0.65/day, 0.54 pushes/day) reached  88% low in  20% further med 0.74 | up24  51% excess   +32bp tWeek+1.4 | hours<18 87%
+    all                                n  3329 (2.32/day, 1.74 pushes/day) reached  85% low in  22% further med 0.74 | up24  51% excess    +8bp tWeek+0.7 | hours<18 88%
+    B1 busiest&vol>=2x & fall>=1x      n   280 (0.20/day, 0.17 pushes/day) reached  92% low in  15% further med 0.80 | up24  56% excess   +59bp tWeek+1.4 | hours<18 94%
+    B4 dayvol>=1.5x & fall>=1x         n   440 (0.31/day, 0.26 pushes/day) reached  90% low in  15% further med 0.82 | up24  53% excess   +58bp tWeek+1.7 | hours<18 92%
+
+== at
+  2018-22 (1739 days; any hour 24h up 50%)
+    LIVE R1 dayvol(prev)>=1.5 & fall>=1x n   625 (0.36/day, 0.27 pushes/day) low in  19% further med 0.82 | up24  56% excess   +79bp tWeek+1.6 | hours<18 87%
+    LIVE R2 hourvol(prev)>=2 & fall>=1x n   576 (0.33/day, 0.24 pushes/day) low in  20% further med 0.79 | up24  60% excess  +101bp tWeek+1.9 | hours<18 83%
+    LIVE R3 (R1|R2 busy) & fall>=1x    n   781 (0.45/day, 0.34 pushes/day) low in  20% further med 0.78 | up24  57% excess   +76bp tWeek+1.8 | hours<18 84%
+    LIVE R4 dayvol(prev)>=1.5 only     n   715 (0.41/day, 0.31 pushes/day) low in  19% further med 0.84 | up24  56% excess   +67bp tWeek+1.5 | hours<18 88%
+    LIVE R5 fall>=1x only              n  2219 (1.28/day, 0.79 pushes/day) low in  21% further med 0.72 | up24  55% excess   +28bp tWeek+1.1 | hours<18 83%
+    all                                n  3286 (1.89/day, 1.17 pushes/day) low in  23% further med 0.70 | up24  55% excess   +26bp tWeek+1.4 | hours<18 83%
+    B1 busiest&vol>=2x & fall>=1x      n   988 (0.57/day, 0.34 pushes/day) low in  18% further med 0.79 | up24  56% excess   +37bp tWeek+1.2 | hours<18 84%
+    B4 dayvol>=1.5x & fall>=1x         n   858 (0.49/day, 0.34 pushes/day) low in  17% further med 0.87 | up24  56% excess   +82bp tWeek+1.9 | hours<18 89%
+  2023-26 (1435 days; any hour 24h up 49%)
+    LIVE R1 dayvol(prev)>=1.5 & fall>=1x n   778 (0.54/day, 0.40 pushes/day) low in  18% further med 0.78 | up24  57% excess   +91bp tWeek+3.2 | hours<18 87%
+    LIVE R2 hourvol(prev)>=2 & fall>=1x n   739 (0.51/day, 0.36 pushes/day) low in  18% further med 0.71 | up24  59% excess   +99bp tWeek+3.5 | hours<18 85%
+    LIVE R3 (R1|R2 busy) & fall>=1x    n  1020 (0.71/day, 0.50 pushes/day) low in  19% further med 0.77 | up24  57% excess   +77bp tWeek+3.1 | hours<18 85%
+    LIVE R4 dayvol(prev)>=1.5 only     n   873 (0.61/day, 0.45 pushes/day) low in  18% further med 0.78 | up24  56% excess   +86bp tWeek+3.4 | hours<18 88%
+    LIVE R5 fall>=1x only              n  2849 (1.99/day, 1.15 pushes/day) low in  20% further med 0.74 | up24  55% excess   +39bp tWeek+2.4 | hours<18 84%
+    all                                n  4166 (2.90/day, 1.68 pushes/day) low in  21% further med 0.75 | up24  53% excess   +21bp tWeek+1.6 | hours<18 84%
+    B1 busiest&vol>=2x & fall>=1x      n  1202 (0.84/day, 0.45 pushes/day) low in  19% further med 0.91 | up24  56% excess   +47bp tWeek+2.0 | hours<18 88%
+    B4 dayvol>=1.5x & fall>=1x         n  1136 (0.79/day, 0.50 pushes/day) low in  17% further med 0.91 | up24  56% excess   +72bp tWeek+2.9 | hours<18 90%
+
+######## SHUFFLED bars (random walk), same gates
+
+== near
+  2018-22 (1739 days; any hour 24h up 49%)
+    LIVE R1 dayvol(prev)>=1.5 & fall>=1x n    83 (0.05/day, 0.05 pushes/day) reached  86% low in  25% further med 0.59 | up24  51% excess    +2bp tWeek+0.0 | hours<18 90%
+    LIVE R2 hourvol(prev)>=2 & fall>=1x n   115 (0.07/day, 0.07 pushes/day) reached  83% low in  28% further med 0.45 | up24  49% excess   -15bp tWeek-0.4 | hours<18 82%
+    LIVE R3 (R1|R2 busy) & fall>=1x    n   154 (0.09/day, 0.09 pushes/day) reached  84% low in  29% further med 0.49 | up24  48% excess   -17bp tWeek-0.4 | hours<18 84%
+    LIVE R4 dayvol(prev)>=1.5 only     n   535 (0.31/day, 0.30 pushes/day) reached  88% low in  18% further med 0.83 | up24  51% excess   +13bp tWeek+0.6 | hours<18 94%
+    LIVE R5 fall>=1x only              n   356 (0.20/day, 0.20 pushes/day) reached  81% low in  35% further med 0.42 | up24  47% excess   -12bp tWeek-0.5 | hours<18 80%
+    all                                n  2573 (1.48/day, 1.43 pushes/day) reached  86% low in  20% further med 0.76 | up24  48% excess   -12bp tWeek-1.2 | hours<18 87%
+    B1 busiest&vol>=2x & fall>=1x      n    73 (0.04/day, 0.04 pushes/day) reached  82% low in  30% further med 0.64 | up24  48% excess   +75bp tWeek+1.3 | hours<18 90%
+    B4 dayvol>=1.5x & fall>=1x         n   107 (0.06/day, 0.06 pushes/day) reached  86% low in  21% further med 0.64 | up24  43% excess   -46bp tWeek-0.9 | hours<18 93%
+  2023-26 (1435 days; any hour 24h up 50%)
+    LIVE R1 dayvol(prev)>=1.5 & fall>=1x n   101 (0.07/day, 0.07 pushes/day) reached  91% low in  19% further med 0.70 | up24  48% excess   -88bp tWeek-1.8 | hours<18 89%
+    LIVE R2 hourvol(prev)>=2 & fall>=1x n   130 (0.09/day, 0.09 pushes/day) reached  85% low in  28% further med 0.59 | up24  51% excess   -58bp tWeek-1.3 | hours<18 83%
+    LIVE R3 (R1|R2 busy) & fall>=1x    n   173 (0.12/day, 0.12 pushes/day) reached  86% low in  27% further med 0.60 | up24  51% excess   -54bp tWeek-1.4 | hours<18 84%
+    LIVE R4 dayvol(prev)>=1.5 only     n   650 (0.45/day, 0.45 pushes/day) reached  88% low in  18% further med 0.83 | up24  50% excess    -5bp tWeek-0.2 | hours<18 92%
+    LIVE R5 fall>=1x only              n   444 (0.31/day, 0.31 pushes/day) reached  85% low in  31% further med 0.51 | up24  52% excess   -32bp tWeek-1.3 | hours<18 83%
+    all                                n  3215 (2.24/day, 2.14 pushes/day) reached  86% low in  21% further med 0.77 | up24  50% excess   -11bp tWeek-1.3 | hours<18 86%
+    B1 busiest&vol>=2x & fall>=1x      n   116 (0.08/day, 0.08 pushes/day) reached  87% low in  26% further med 0.51 | up24  47% excess   -48bp tWeek-0.9 | hours<18 88%
+    B4 dayvol>=1.5x & fall>=1x         n   126 (0.09/day, 0.09 pushes/day) reached  93% low in  17% further med 0.67 | up24  52% excess   -28bp tWeek-0.6 | hours<18 89%
+
+== at
+  2018-22 (1739 days; any hour 24h up 49%)
+    LIVE R1 dayvol(prev)>=1.5 & fall>=1x n   484 (0.28/day, 0.27 pushes/day) low in  20% further med 0.76 | up24  49% excess   -13bp tWeek-0.5 | hours<18 92%
+    LIVE R2 hourvol(prev)>=2 & fall>=1x n   668 (0.38/day, 0.38 pushes/day) low in  23% further med 0.63 | up24  49% excess    -0bp tWeek-0.0 | hours<18 85%
+    LIVE R3 (R1|R2 busy) & fall>=1x    n   906 (0.52/day, 0.51 pushes/day) low in  23% further med 0.64 | up24  49% excess    -8bp tWeek-0.4 | hours<18 86%
+    LIVE R4 dayvol(prev)>=1.5 only     n   776 (0.45/day, 0.44 pushes/day) low in  18% further med 0.84 | up24  49% excess    -2bp tWeek-0.1 | hours<18 91%
+    LIVE R5 fall>=1x only              n  2193 (1.26/day, 1.23 pushes/day) low in  25% further med 0.61 | up24  49% excess    -2bp tWeek-0.2 | hours<18 83%
+    all                                n  3533 (2.03/day, 1.94 pushes/day) low in  22% further med 0.72 | up24  49% excess    -1bp tWeek-0.1 | hours<18 83%
+    B1 busiest&vol>=2x & fall>=1x      n   737 (0.42/day, 0.42 pushes/day) low in  20% further med 0.72 | up24  48% excess    +3bp tWeek+0.1 | hours<18 90%
+    B4 dayvol>=1.5x & fall>=1x         n   740 (0.43/day, 0.42 pushes/day) low in  18% further med 0.73 | up24  51% excess    +8bp tWeek+0.3 | hours<18 91%
+  2023-26 (1435 days; any hour 24h up 50%)
+    LIVE R1 dayvol(prev)>=1.5 & fall>=1x n   527 (0.37/day, 0.36 pushes/day) low in  19% further med 0.80 | up24  45% excess   -38bp tWeek-1.7 | hours<18 90%
+    LIVE R2 hourvol(prev)>=2 & fall>=1x n   786 (0.55/day, 0.54 pushes/day) low in  24% further med 0.63 | up24  50% excess    -1bp tWeek-0.0 | hours<18 83%
+    LIVE R3 (R1|R2 busy) & fall>=1x    n  1048 (0.73/day, 0.72 pushes/day) low in  22% further med 0.68 | up24  50% excess   -16bp tWeek-1.0 | hours<18 84%
+    LIVE R4 dayvol(prev)>=1.5 only     n   881 (0.61/day, 0.60 pushes/day) low in  16% further med 0.86 | up24  48% excess   -20bp tWeek-1.1 | hours<18 91%
+    LIVE R5 fall>=1x only              n  2552 (1.78/day, 1.72 pushes/day) low in  24% further med 0.64 | up24  51% excess   +10bp tWeek+1.0 | hours<18 83%
+    all                                n  4378 (3.05/day, 2.87 pushes/day) low in  21% further med 0.72 | up24  52% excess   +12bp tWeek+1.5 | hours<18 84%
+    B1 busiest&vol>=2x & fall>=1x      n   818 (0.57/day, 0.57 pushes/day) low in  19% further med 0.74 | up24  51% excess   +18bp tWeek+1.0 | hours<18 88%
+    B4 dayvol>=1.5x & fall>=1x         n   818 (0.57/day, 0.56 pushes/day) low in  18% further med 0.79 | up24  50% excess   +14bp tWeek+0.8 | hours<18 91%
+
+near 2018-22 before18 {'n': 327, 'reached': 0.87, 'lowIn': 0.21, 'furtherMedian': 0.7, 'furtherP75': 1.38, 'closedAbove': 0.55, 'up24': 0.54, 'anyHourUp24': 0.5, 'excessBp': 153, 'tWeek': 2.4, 'days': 236}
+near 2018-22 after18 {'n': 42, 'reached': 0.67, 'lowIn': 0.52, 'furtherMedian': 0.21, 'furtherP75': 0.77, 'closedAbove': 0.33, 'up24': 0.43, 'anyHourUp24': 0.49, 'excessBp': -128, 'tWeek': -1.4, 'days': 41}
+near 2018-22 all {'n': 369, 'reached': 0.84, 'lowIn': 0.25, 'furtherMedian': 0.65, 'furtherP75': 1.31, 'closedAbove': 0.53, 'up24': 0.52, 'anyHourUp24': 0.5, 'excessBp': 121, 'tWeek': 2.1, 'days': 266}
+near 2023-26 before18 {'n': 388, 'reached': 0.92, 'lowIn': 0.14, 'furtherMedian': 0.88, 'furtherP75': 1.44, 'closedAbove': 0.46, 'up24': 0.53, 'anyHourUp24': 0.49, 'excessBp': 38, 'tWeek': 1.0, 'days': 241}
+near 2023-26 after18 {'n': 49, 'reached': 0.76, 'lowIn': 0.33, 'furtherMedian': 0.4, 'furtherP75': 0.71, 'closedAbove': 0.35, 'up24': 0.51, 'anyHourUp24': 0.49, 'excessBp': 101, 'tWeek': 1.2, 'days': 39}
+near 2023-26 all {'n': 437, 'reached': 0.9, 'lowIn': 0.16, 'furtherMedian': 0.8, 'furtherP75': 1.37, 'closedAbove': 0.44, 'up24': 0.52, 'anyHourUp24': 0.49, 'excessBp': 45, 'tWeek': 1.2, 'days': 264}
+at 2018-22 before18 {'n': 656, 'reached': None, 'lowIn': 0.16, 'furtherMedian': 0.89, 'furtherP75': 1.65, 'closedAbove': 0.42, 'up24': 0.57, 'anyHourUp24': 0.5, 'excessBp': 88, 'tWeek': 1.8, 'days': 362}
+at 2018-22 after18 {'n': 125, 'reached': None, 'lowIn': 0.45, 'furtherMedian': 0.31, 'furtherP75': 0.67, 'closedAbove': 0.24, 'up24': 0.56, 'anyHourUp24': 0.49, 'excessBp': 14, 'tWeek': 0.3, 'days': 87}
+at 2018-22 all {'n': 781, 'reached': None, 'lowIn': 0.2, 'furtherMedian': 0.78, 'furtherP75': 1.51, 'closedAbove': 0.39, 'up24': 0.57, 'anyHourUp24': 0.5, 'excessBp': 76, 'tWeek': 1.8, 'days': 427}
+at 2023-26 before18 {'n': 867, 'reached': None, 'lowIn': 0.14, 'furtherMedian': 0.89, 'furtherP75': 1.55, 'closedAbove': 0.45, 'up24': 0.56, 'anyHourUp24': 0.49, 'excessBp': 71, 'tWeek': 2.7, 'days': 384}
+at 2023-26 after18 {'n': 153, 'reached': None, 'lowIn': 0.42, 'furtherMedian': 0.3, 'furtherP75': 0.6, 'closedAbove': 0.35, 'up24': 0.6, 'anyHourUp24': 0.49, 'excessBp': 111, 'tWeek': 2.3, 'days': 101}
+at 2023-26 all {'n': 1020, 'reached': None, 'lowIn': 0.19, 'furtherMedian': 0.77, 'furtherP75': 1.43, 'closedAbove': 0.44, 'up24': 0.57, 'anyHourUp24': 0.49, 'excessBp': 77, 'tWeek': 3.1, 'days': 439}
+
+per coin up24 (all periods):
+         n       up24      
+stage   at near    at  near
+sym                        
+ARB    115   58  0.58  0.38
+BTC    278   96  0.57  0.57
+ETH    318  131  0.59  0.56
+HBAR   272  132  0.52  0.50
+HYPE    44   23  0.61  0.48
+SOL    210   85  0.57  0.60
+XLM    275  142  0.54  0.49
+XRP    289  139  0.60  0.53
+
+2023-26 pushes/day 0.68  coin alerts/day 1.02  days with any 34%
+Oct-Dec 2026: 82 coin alerts, 50 pushes over 67 days

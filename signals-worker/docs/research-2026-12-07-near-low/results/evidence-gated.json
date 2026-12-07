@@ -1,0 +1,84 @@
+{
+ "near": {
+  "before18": {
+   "n": 388,
+   "reached": 0.92,
+   "lowIn": 0.14,
+   "furtherMedian": 0.88,
+   "furtherP75": 1.44,
+   "closedAbove": 0.46,
+   "up24": 0.53,
+   "anyHourUp24": 0.49,
+   "excessBp": 38,
+   "tWeek": 1.0,
+   "days": 241
+  },
+  "after18": {
+   "n": 49,
+   "reached": 0.76,
+   "lowIn": 0.33,
+   "furtherMedian": 0.4,
+   "furtherP75": 0.71,
+   "closedAbove": 0.35,
+   "up24": 0.51,
+   "anyHourUp24": 0.49,
+   "excessBp": 101,
+   "tWeek": 1.2,
+   "days": 39
+  },
+  "all": {
+   "n": 437,
+   "reached": 0.9,
+   "lowIn": 0.16,
+   "furtherMedian": 0.8,
+   "furtherP75": 1.37,
+   "closedAbove": 0.44,
+   "up24": 0.52,
+   "anyHourUp24": 0.49,
+   "excessBp": 45,
+   "tWeek": 1.2,
+   "days": 264
+  }
+ },
+ "at": {
+  "before18": {
+   "n": 867,
+   "reached": null,
+   "lowIn": 0.14,
+   "furtherMedian": 0.89,
+   "furtherP75": 1.55,
+   "closedAbove": 0.45,
+   "up24": 0.56,
+   "anyHourUp24": 0.49,
+   "excessBp": 71,
+   "tWeek": 2.7,
+   "days": 384
+  },
+  "after18": {
+   "n": 153,
+   "reached": null,
+   "lowIn": 0.42,
+   "furtherMedian": 0.3,
+   "furtherP75": 0.6,
+   "closedAbove": 0.35,
+   "up24": 0.6,
+   "anyHourUp24": 0.49,
+   "excessBp": 111,
+   "tWeek": 2.3,
+   "days": 101
+  },
+  "all": {
+   "n": 1020,
+   "reached": null,
+   "lowIn": 0.19,
+   "furtherMedian": 0.77,
+   "furtherP75": 1.43,
+   "closedAbove": 0.44,
+   "up24": 0.57,
+   "anyHourUp24": 0.49,
+   "excessBp": 77,
+   "tWeek": 3.1,
+   "days": 439
+  }
+ }
+}

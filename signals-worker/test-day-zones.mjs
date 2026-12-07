@@ -56,6 +56,25 @@ test('an unfinished hour never counts toward today\'s volume so far', () => {
   assert.equal(dayZoneForecast(toBars(f.bars), Date.parse('2026-09-30T00:30:00Z')).volumeSoFar, null);
 });
 
+test('the last completed hour\'s volume is read against the same UTC hour over the 30 days before (low-side busy gate)', () => {
+  const f = fixture.BTC;
+  const bars = toBars(f.bars);
+  const now = Date.parse('2026-09-30T02:59:00Z'), open = Date.parse('2026-09-30T00:00:00Z');
+  const z = dayZoneForecast(bars, now);
+  assert.equal(z.lastHour.throughHourUtc, 1);
+  // By hand: hour 01:00's quote volume today over the median of hour 01:00 on the 30 complete days before.
+  const byT = new Map(bars.map(b => [b.t, b]));
+  const prior = [];
+  for (let d = 1; prior.length < 30; d++) {
+    const day = open - d * 86400e3;
+    if ([...Array(24).keys()].every(h => byT.has(day + h * 3600e3))) prior.push(byT.get(day + 3600e3).qv);
+  }
+  prior.sort((a, b) => a - b);
+  const med = (prior[14] + prior[15]) / 2;
+  assert.ok(Math.abs(z.lastHour.ratio - byT.get(open + 3600e3).qv / med) < 1e-9 * z.lastHour.ratio, `${z.lastHour.ratio}`);
+  assert.equal(dayZoneForecast(bars, Date.parse('2026-09-30T00:30:00Z')).lastHour, null, 'no completed hour yet today');
+});
+
 test('nothing after today\'s open changes the zone', () => {
   const f = fixture.BTC;
   const bars = toBars(f.bars);

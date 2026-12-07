@@ -7198,19 +7198,35 @@ export async function dispatchBestHourAlerts(env, cached, nowIso) {
 //   near  price has covered three quarters of the forecast fall from the
 //         open, i.e. it is within a quarter of the forecast move of the low;
 //   at    price is at or below the forecast low (the old bottom push).
+// ...and only when the coin is BUSY and has made a BIG MOVE (same day: "the
+// alerts should come when theres been the most movements", "busy (most
+// activity for the day) and big moves"):
+//   busy  today's volume so far is at least 1.5x its 30-day norm for the
+//         same hours, OR the latest completed hour is at least 2x that hour's
+//         norm (hourly build, read only while at most 2 hours old);
+//   big   price is down at least the coin's 60-day median daily fall from
+//         the 00:00 UTC open.
+// That cuts the low side from about 3 pushes a day to about 0.7 (2023-26).
 // Each step once per coin per UTC day; reaching the low first claims both.
-// Every push quotes what followed at that time of day
+// Every push quotes what followed in the replay
 // (docs/research-2026-12-07-near-low), so it cannot be read as a call to buy
 // the bottom. Coins reaching their levels on the same tick share one push.
 //
-// Cost: no I/O on a tick unless a coin is beyond its near-low level, or its
-// top after 18:00; then one KV read, and on a new alert one KV write and one
-// push.
+// Cost: no I/O on a tick unless a busy coin has fallen past its near-low
+// level, or a coin is past its top after 18:00; then one KV read, and on a new
+// alert one KV write and one push.
 export const DAY_ZONE_ALERT_FROM_UTC_HOUR = 18;       // the forecast top only
 export const DAY_ZONE_NEAR_LOW_FRACTION = 0.75;      // share of the forecast fall that counts as "close"
-// What followed each low-side step, by the UTC hours the alert came in: the
+export const DAY_ZONE_LOW_GATE = Object.freeze({
+  daySoFar: 1.5,          // busy day: volume so far vs the same hours' 30-day median
+  lastHour: 2,            // busy hour: latest completed hour vs that hour's 30-day median
+  maxAgeHours: 2,         // older volume readings are not used (no push)
+  bigMove: 1              // fall from the open, in the coin's 60-day median daily falls
+});
+// What followed each low-side step that passed the busy + big-move gate: the
 // live dayZoneForecast replayed on hourly closes (standing in for the 5-minute
-// tick), the eight coins, 2023-01..2026-12-06; 2018-22 gave the same picture.
+// tick), activity read from the hour BEFORE the alert (what the Worker sees),
+// the eight coins, 2023-01..2026-12-06.
 //   reached   (near) the price went on to touch the forecast low that day
 //   lowIn     the day's low ended within a quarter of the forecast move of the
 //             alert price (the low was "already in")
@@ -7219,27 +7235,40 @@ export const DAY_ZONE_NEAR_LOW_FRACTION = 0.75;      // share of the forecast fa
 //   closedAbove (at) the day closed back above the forecast low
 //   up24      the price 24 hours later was above the alert price;
 //             anyHourUp24 = the same from every hourly close in those hours
-// No step shows a reliable bounce: 24h excess over any hour was -8 to +28 bp
-// (t -0.5 to +1.3) in every cell but one (at, 18-24h: +61 bp, t 2.4 in
-// 2023-26, +41 bp t 1.4 in 2018-22), one of 16 post hoc cells. A shuffled
-// random walk run through the same code shows no bounce either; detecting on
-// hourly LOWS instead of closes manufactures one (+21 bp, t 3), because a
-// wick touch is a price the 5-minute tick rarely sees.
+// Gated alerts were followed by a rise more often than any hour: at the low
+// 56-60% vs 49% (2023-26, +77 bp, week-clustered t 3.1); 2018-22 57% vs 50%
+// (+76 bp, t 1.8). Post hoc (one of about 20 gates tried), the same family as
+// lab E038's 12%-fall bounce (Holm 0.11) and E046 FW1 (frozen to 2027-06), so
+// the push states it as history with n, never as an edge. Ungated, no step
+// showed a bounce (t <= 1.3). A shuffled random walk through the same gates:
+// no bounce (-88..+75 bp, |t| <= 1.8). Detecting on hourly LOWS instead of
+// closes manufactures one (+21 bp, t 3): a wick touch is a price the 5-minute
+// tick rarely sees.
 export const DAY_ZONE_LOW_EVIDENCE = Object.freeze({
   near: Object.freeze({
-    0: Object.freeze({ reached: 0.91, lowIn: 0.15, furtherMedian: 1.06, furtherP75: 1.86, up24: 0.49, anyHourUp24: 0.48 }),
-    6: Object.freeze({ reached: 0.91, lowIn: 0.16, furtherMedian: 0.85, furtherP75: 1.40, up24: 0.53, anyHourUp24: 0.49 }),
-    12: Object.freeze({ reached: 0.84, lowIn: 0.23, furtherMedian: 0.66, furtherP75: 1.19, up24: 0.50, anyHourUp24: 0.49 }),
-    18: Object.freeze({ reached: 0.61, lowIn: 0.51, furtherMedian: 0.24, furtherP75: 0.52, up24: 0.54, anyHourUp24: 0.49 })
+    0: Object.freeze({ n: 388, reached: 0.92, lowIn: 0.14, furtherMedian: 0.88, furtherP75: 1.44, up24: 0.53, anyHourUp24: 0.49 }),
+    18: Object.freeze({ n: 49, reached: 0.76, lowIn: 0.33, furtherMedian: 0.40, furtherP75: 0.71, up24: 0.51, anyHourUp24: 0.49 })
   }),
   at: Object.freeze({
-    0: Object.freeze({ lowIn: 0.12, furtherMedian: 1.18, furtherP75: 2.16, closedAbove: 0.42, up24: 0.51, anyHourUp24: 0.48 }),
-    6: Object.freeze({ lowIn: 0.14, furtherMedian: 0.92, furtherP75: 1.61, closedAbove: 0.43, up24: 0.53, anyHourUp24: 0.49 }),
-    12: Object.freeze({ lowIn: 0.21, furtherMedian: 0.68, furtherP75: 1.27, closedAbove: 0.39, up24: 0.52, anyHourUp24: 0.49 }),
-    18: Object.freeze({ lowIn: 0.48, furtherMedian: 0.27, furtherP75: 0.55, closedAbove: 0.36, up24: 0.57, anyHourUp24: 0.49 })
+    0: Object.freeze({ n: 867, lowIn: 0.14, furtherMedian: 0.89, furtherP75: 1.55, closedAbove: 0.45, up24: 0.56, anyHourUp24: 0.49 }),
+    18: Object.freeze({ n: 153, lowIn: 0.42, furtherMedian: 0.30, furtherP75: 0.60, closedAbove: 0.35, up24: 0.60, anyHourUp24: 0.49 })
   })
 });
-export const dayZoneLowBucket = (hourUtc) => (hourUtc < 6 ? 0 : hourUtc < 12 ? 6 : hourUtc < 18 ? 12 : 18);
+// Before 18:00 UTC (0) or after (18): the one split the time of day makes.
+export const dayZoneLowBucket = (hourUtc) => (hourUtc < 18 ? 0 : 18);
+
+// Busy + big move, from the hourly build's volume readings and the live price.
+export function dayZoneLowGate(z, price, nowIso) {
+  const hour = new Date(nowIso).getUTCHours();
+  const fresh = (r) => (r && Number.isFinite(r.ratio) && r.ratio >= 0 && Number.isFinite(r.throughHourUtc)
+    && hour - r.throughHourUtc >= 0 && hour - r.throughHourUtc <= DAY_ZONE_LOW_GATE.maxAgeHours ? r.ratio : null);
+  const dayRatio = fresh(z && z.volumeSoFar), hourRatio = fresh(z && z.lastHour);
+  const busy = (dayRatio != null && dayRatio >= DAY_ZONE_LOW_GATE.daySoFar) || (hourRatio != null && hourRatio >= DAY_ZONE_LOW_GATE.lastHour);
+  const medFall = z && Number.isFinite(z.medianDownPct) && z.medianDownPct > 0 && z.medianDownPct < 100 ? -Math.log(1 - z.medianDownPct / 100) : null;
+  const fallVsMedian = medFall && price > 0 && z.open > 0 ? Math.log(z.open / price) / medFall : null;
+  const big = fallVsMedian != null && fallVsMedian >= DAY_ZONE_LOW_GATE.bigMove;
+  return { pass: busy && big, busy, big, dayRatio, hourRatio, fallVsMedian };
+}
 const DAY_ZONE_ALERT_STATE_KEY = 'signals:day-zone-alert-state';
 const DAY_ZONE_ALERT_TTL_SECONDS = 30 * 3600;
 // The rule exactly as it runs here (hourly closes standing in for 5-minute
@@ -7310,9 +7339,11 @@ export function dueDayZoneAlerts(dayZones, prices, nowIso, fired = {}) {
     const low = price <= z.bottom
       ? { stage: 'at', stateKey: atKey, claims: [atKey, nearKey], skipIf: [atKey] }
       : price <= nearLevel ? { stage: 'near', stateKey: nearKey, claims: [nearKey], skipIf: [nearKey, atKey] } : null;
-    if (low && !low.skipIf.some(isFired)) {
+    const gate = low ? dayZoneLowGate(z, price, nowIso) : null;
+    if (low && gate.pass && !low.skipIf.some(isFired)) {
       due.push({ ...common, side: 'bottom', ...low, level: z.bottom, nearLevel, unitLog: downLog,
-        bucket: dayZoneLowBucket(hour), aboveLowPct: (price / z.bottom - 1) * 100, vsMedianPct: vsMedianPct('down') });
+        bucket: dayZoneLowBucket(hour), aboveLowPct: (price / z.bottom - 1) * 100, vsMedianPct: vsMedianPct('down'),
+        dayRatio: gate.dayRatio, hourRatio: gate.hourRatio, fallVsMedian: gate.fallVsMedian });
     }
   }
   return due;
@@ -7347,27 +7378,31 @@ export function dayZoneNotification(due) {
         + `1 in 4 beyond ${pct(further(ev.furtherP75))}, and closed the day back below the level ${ofDay(ev.backInside)} of the time.`;
     }
     const ev = lowEvidence(d);
+    const fall = Number.isFinite(d.fallVsMedian) ? `, ${d.fallVsMedian.toFixed(1)}x its usual daily fall` : '';
+    const busy = [d.dayRatio != null && `volume so far ${d.dayRatio.toFixed(1)}x normal for the time of day`,
+      d.hourRatio != null && `last hour ${d.hourRatio.toFixed(1)}x`].filter(Boolean).join(', ');
+    const lowFrom = `(${pct(d.movePct)} from the 00:00 UTC open${fall}${widened}).${busy ? ` Busy: ${busy}.` : ''}`;
     const went = `From here the day's low came a median ${Math.abs(further(ev.furtherMedian)).toFixed(2)}% lower, 1 in 4 more than ${Math.abs(further(ev.furtherP75)).toFixed(2)}%`;
     return d.stage === 'near'
-      ? `${d.symbol} ${zonePrice(d.price)}, ${d.aboveLowPct.toFixed(2)}% above today's forecast low ${zonePrice(d.level)} ${from} ${went}.`
-      : `${d.symbol} ${zonePrice(d.price)} at or below today's forecast low ${zonePrice(d.level)} ${from} ${went}; price closed the day back above the forecast low ${ofDay(ev.closedAbove)} of the time.`;
+      ? `${d.symbol} ${zonePrice(d.price)}, ${d.aboveLowPct.toFixed(2)}% above today's forecast low ${zonePrice(d.level)} ${lowFrom} ${went}.`
+      : `${d.symbol} ${zonePrice(d.price)} at or below today's forecast low ${zonePrice(d.level)} ${lowFrom} ${went}; price closed the day back above the forecast low ${ofDay(ev.closedAbove)} of the time.`;
   });
   const read = [];
   const lows = due.filter(d => d.side === 'bottom');
   if (lows.length) {
     const b = lows[0].bucket;
-    const hours = `${String(b).padStart(2, '0')}:00-${String(b + 6).padStart(2, '0')}:00 UTC`;
+    const hours = b === 18 ? 'after 18:00 UTC' : 'before 18:00 UTC';
     if (lows.some(d => d.stage === 'near')) {
       const e = DAY_ZONE_LOW_EVIDENCE.near[b];
-      read.push(`Near the forecast low between ${hours} (8 coins, 2023-26): price went on to reach the low ${ofDay(e.reached)} of the time, `
+      read.push(`Busy, big falls near the forecast low ${hours} (8 coins, 2023-26, n=${e.n}): price went on to reach the low ${ofDay(e.reached)} of the time, `
         + `and the day's low was already in only ${ofDay(e.lowIn)}. 24h later it was higher ${ofDay(e.up24)} of the time, vs ${ofDay(e.anyHourUp24)} from any hour.`);
     }
     if (lows.some(d => d.stage === 'at')) {
       const e = DAY_ZONE_LOW_EVIDENCE.at[b];
-      read.push(`At the forecast low between ${hours}: the day's low was already in ${ofDay(e.lowIn)} of the time. `
+      read.push(`Busy, big falls at the forecast low ${hours} (n=${e.n}): the day's low was already in ${ofDay(e.lowIn)} of the time. `
         + `24h later it was higher ${ofDay(e.up24)} of the time, vs ${ofDay(e.anyHourUp24)} from any hour.`);
     }
-    read.push('Not a bottom signal: no proven bounce after either step (2018-22 showed the same). The forecast low is a price level, not a sign the fall is over.');
+    read.push('Not a bottom signal. That rebound tilt was found after the fact (2018-22 showed it too, more weakly) and is not a tested edge; the forecast low is a price level, not a sign the fall is over.');
   }
   if (due.some(d => d.side === 'top')) {
     const t = DAY_ZONE_EVIDENCE.top;
@@ -7386,7 +7421,7 @@ export function dayZoneNotification(due) {
   return {
     title,
     message: [...lines, '', ...read, '',
-      `${Math.floor(left / 60)}h ${String(left % 60).padStart(2, '0')}m left in the UTC day. Levels: each coin's 60-day median move from the 00:00 UTC open, adjusted for last week's moves, how far its average move sits above the median, the last 24 hours' volatility and volume, yesterday's move and the weekday. "Near" = within a quarter of that move of the low. Not financial advice.`].join('\n'),
+      `${Math.floor(left / 60)}h ${String(left % 60).padStart(2, '0')}m left in the UTC day. Levels: each coin's 60-day median move from the 00:00 UTC open, adjusted for last week's moves, how far its average move sits above the median, the last 24 hours' volatility and volume, yesterday's move and the weekday. ${lows.length ? '"Near" = within a quarter of that move of the low. Lows push only when busy (volume 1.5x normal today or 2x in the last hour) and down at least a usual day\'s fall. ' : ''}Not financial advice.`].join('\n'),
     priority: 'default',
     tags: lows.length ? ['dart', 'shopping_cart'] : ['dart']
   };

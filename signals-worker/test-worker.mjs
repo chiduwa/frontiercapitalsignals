@@ -2734,7 +2734,9 @@ console.log('\n== day zones: today\'s forecast top/bottom for the always-tracked
 {
   const zone = (open, upPct, downPct) => ({ open, top: open * (1 + upPct / 100), bottom: open * (1 - downPct / 100),
     upLog: Math.log(1 + upPct / 100), downLog: -Math.log(1 - downPct / 100) });
-  const zones = { date: '2026-10-02', bySymbol: { BTC: zone(85000, 1, 1), ETH: zone(2700, 1.5, 1.2), XLM: zone(0.22, 2, 2), HYPE: zone(88, 2.5, 2) } };
+  // XLM is busy (volume 1.8x so far) and down more than its usual daily fall (2%), so its low pushes.
+  const zones = { date: '2026-10-02', bySymbol: { BTC: zone(85000, 1, 1), ETH: zone(2700, 1.5, 1.2),
+    XLM: { ...zone(0.22, 2, 2), volumeSoFar: { ratio: 1.8, throughHourUtc: 17 }, medianDownPct: 2 }, HYPE: zone(88, 2.5, 2) } };
   const px = (b, e, x, h) => ({ BTC: { price: b }, ETH: { price: e }, XLM: { price: x }, HYPE: { price: h } });
   const above = px(86000, 2750, 0.215, 88);              // BTC and ETH above their tops, XLM below its bottom
   const early = mod.dueDayZoneAlerts(zones, above, '2026-10-02T17:55:00Z');
@@ -2769,7 +2771,7 @@ console.log('\n== day zones: today\'s forecast top/bottom for the always-tracked
   check('a narrower one says narrower', /level 12% narrower than its 60-day median move/.test(narrow.message), narrow.message);
   const quiet = mod.dayZoneNotification(mod.dueDayZoneAlerts(withVol(0.8, 17, 1.03), { BTC: { price: 86000 } }, '2026-10-02T18:05:00Z'));
   check('under 5% either way the adjustment goes unmentioned', !/than its 60-day median move/.test(quiet.message), quiet.message);
-  const sides = { date: '2026-10-02', bySymbol: { BTC: { ...zone(85000, 1, 1), vsMedian: { up: 1.2, down: 0.9 } } } };
+  const sides = { date: '2026-10-02', bySymbol: { BTC: { ...zone(85000, 1, 1), vsMedian: { up: 1.2, down: 0.9 }, volumeSoFar: { ratio: 1.6, throughHourUtc: 17 }, medianDownPct: 1 } } };
   const low = mod.dayZoneNotification(mod.dueDayZoneAlerts(sides, { BTC: { price: 84000 } }, '2026-10-02T18:05:00Z'));
   check('a bottom quotes its own side\'s adjustment, not the top\'s', /level 10% narrower than its 60-day median move/.test(low.message) && !/20% wider/.test(low.message), low.message);
   const v2 = { date: '2026-10-02', bySymbol: { BTC: { ...zone(85000, 1, 1), activity: { multiplier: 1.3 } } } };
@@ -2777,11 +2779,11 @@ console.log('\n== day zones: today\'s forecast top/bottom for the always-tracked
     !/than its 60-day median move/.test(mod.dayZoneNotification(mod.dueDayZoneAlerts(v2, { BTC: { price: 86000 } }, '2026-10-02T18:05:00Z')).message));
   const many = mod.dayZoneNotification(due);
   check('several coins on one tick share one push, the low side named first', many.title === 'At forecast low: XLM · Forecast top: BTC, ETH', many.title);
-  check('a low quotes its own odds for the time of day', /Not a bottom signal/.test(many.message) && /At the forecast low between 18:00-24:00 UTC: the day's low was already in 48% of the time/.test(many.message)
-    && /24h later it was higher 57% of the time, vs 49% from any hour/.test(many.message) && /no proven bounce/.test(many.message), many.message);
+  check('a low quotes its own odds for the time of day, with n', /Not a bottom signal/.test(many.message) && /Busy, big falls at the forecast low after 18:00 UTC \(n=153\): the day's low was already in 42% of the time/.test(many.message)
+    && /24h later it was higher 60% of the time, vs 49% from any hour/.test(many.message) && /not a tested edge/.test(many.message), many.message);
   check('the low side is listed before the tops in the body', many.message.indexOf('XLM') < many.message.indexOf('BTC'));
   const all8 = {}; const big = {};
-  for (const s of ['BTC', 'ETH', 'SOL', 'XLM', 'XRP', 'HYPE', 'HBAR', 'ARB']) { all8[s] = { ...zone(100, 1, 1), volumeSoFar: { ratio: 2.5, throughHourUtc: 17 }, vsMedian: { up: 3.7, down: 4 } }; big[s] = { price: 150 }; }
+  for (const s of ['BTC', 'ETH', 'SOL', 'XLM', 'XRP', 'HYPE', 'HBAR', 'ARB']) { all8[s] = { ...zone(100, 1, 1), volumeSoFar: { ratio: 2.5, throughHourUtc: 17 }, lastHour: { ratio: 3.4, throughHourUtc: 17 }, medianDownPct: 0.75, vsMedian: { up: 3.7, down: 4 } }; big[s] = { price: 150 }; }
   const worst = mod.dayZoneNotification(mod.dueDayZoneAlerts({ date: '2026-10-02', bySymbol: all8 }, big, '2026-10-02T18:05:00Z'));
   check('all eight coins at once still fit one ntfy message (4,096 bytes)', new TextEncoder().encode(worst.message).length < 4096, String(worst.message.length));
   const mixed8 = {};
@@ -2806,54 +2808,80 @@ console.log('\n== day zones: today\'s forecast top/bottom for the always-tracked
   check('the state outlives the UTC day it covers', zenv.FCS_CACHE.ttls.get('signals:day-zone-alert-state') === 30 * 3600);
 }
 
-console.log('\n== day zones, low side: "close to the predicted low", at any hour (Kwame 2026-12-07) ==');
+console.log('\n== day zones, low side: near/at the predicted low, only when busy and after a big move (Kwame 2026-12-07) ==');
 {
   const zone = (open, upPct, downPct) => ({ open, top: open * (1 + upPct / 100), bottom: open * (1 - downPct / 100),
     upLog: Math.log(1 + upPct / 100), downLog: -Math.log(1 - downPct / 100) });
-  const z = { date: '2026-10-02', bySymbol: { XLM: zone(0.22, 2, 2) } };       // low 0.2156, near level 0.22 x 0.98^0.75 = 0.216687
-  const at = (price, iso, fired) => mod.dueDayZoneAlerts(z, { XLM: { price } }, iso, fired);
-  check('buckets: 00-06, 06-12, 12-18, 18-24 UTC', [0, 5, 6, 11, 12, 17, 18, 23].map(mod.dayZoneLowBucket).join() === '0,0,6,6,12,12,18,18');
+  // XLM: low 0.2156, near level 0.22 x 0.98^0.75 = 0.216687; usual daily fall 1.5%.
+  // By default busy (day 1.6x, last hour 2.5x), both readings from the hour before the tick.
+  const zAt = (iso, g = {}) => {
+    const h = new Date(iso).getUTCHours(), through = g.through != null ? g.through : Math.max(0, h - 1);
+    const xlm = { ...zone(0.22, 2, 2), medianDownPct: 'medianDownPct' in g ? g.medianDownPct : 1.5 };
+    if (g.day !== null) xlm.volumeSoFar = { ratio: g.day != null ? g.day : 1.6, throughHourUtc: through };
+    if (g.hour !== null) xlm.lastHour = { ratio: g.hour != null ? g.hour : 2.5, throughHourUtc: through };
+    return { date: iso.slice(0, 10), bySymbol: { XLM: xlm } };
+  };
+  const at = (price, iso, fired, g) => mod.dueDayZoneAlerts(zAt(iso, g), { XLM: { price } }, iso, fired);
+  check('two time-of-day groups: before and after 18:00 UTC', [0, 5, 6, 17, 18, 23].map(mod.dayZoneLowBucket).join() === '0,0,0,0,18,18');
   check('above the near level nothing is due', at(0.2170, '2026-10-02T09:30:00Z').length === 0);
   const near = at(0.2165, '2026-10-02T09:30:00Z');
-  check('within a quarter of the forecast move of the low: a near-low step, in the morning too',
-    near.length === 1 && near[0].stage === 'near' && near[0].side === 'bottom' && near[0].bucket === 6 && near[0].stateKey === '2026-10-02|XLM|near-low', JSON.stringify(near));
+  check('busy and down more than a usual day, within a quarter of the forecast move of the low: a near-low step, in the morning too',
+    near.length === 1 && near[0].stage === 'near' && near[0].side === 'bottom' && near[0].bucket === 0 && near[0].stateKey === '2026-10-02|XLM|near-low', JSON.stringify(near));
   check('it knows how far above the low it is', Math.abs(near[0].aboveLowPct - (0.2165 / 0.2156 - 1) * 100) < 1e-9);
+
+  console.log('  -- the busy + big-move gate');
+  check('a quiet coin (day 1.2x, last hour 1.5x) is not pushed', at(0.2165, '2026-10-02T09:30:00Z', {}, { day: 1.2, hour: 1.5 }).length === 0);
+  check('busy by the last hour alone (2x) is enough', at(0.2165, '2026-10-02T09:30:00Z', {}, { day: 1.0, hour: 2.0 }).length === 1);
+  check('busy by the day alone (1.5x) is enough', at(0.2165, '2026-10-02T09:30:00Z', {}, { day: 1.5, hour: null }).length === 1);
+  check('busy but down less than its usual daily fall (3%) is not pushed', at(0.2165, '2026-10-02T09:30:00Z', {}, { medianDownPct: 3 }).length === 0);
+  check('without a usual-fall figure the move cannot be judged big: not pushed', at(0.2165, '2026-10-02T09:30:00Z', {}, { medianDownPct: undefined }).length === 0);
+  check('a volume reading 3 hours old is not used: not pushed', at(0.2165, '2026-10-02T09:30:00Z', {}, { through: 6 }).length === 0);
+  check('a reading 2 hours old still counts', at(0.2165, '2026-10-02T09:30:00Z', {}, { through: 7 }).length === 1);
+  check('yesterday\'s late-hour reading never counts after midnight', at(0.2165, '2026-10-02T01:30:00Z', {}, { through: 23 }).length === 0);
+  check('no readings at all: not pushed', at(0.2165, '2026-10-02T09:30:00Z', {}, { day: null, hour: null }).length === 0);
+  const g = mod.dayZoneLowGate(zAt('2026-10-02T09:30:00Z').bySymbol.XLM, 0.2165, '2026-10-02T09:30:00Z');
+  check('the gate reports why: busy, big, and the fall in usual daily falls',
+    g.pass && g.busy && g.big && g.dayRatio === 1.6 && g.hourRatio === 2.5 && Math.abs(g.fallVsMedian - Math.log(0.22 / 0.2165) / -Math.log(1 - 0.015)) < 1e-12, JSON.stringify(g));
+
   const n1 = mod.dayZoneNotification(near);
   check('one coin near: a plain buy-side title', n1.title === "XLM near today's forecast low", n1.title);
-  check('the line says how far above the low, and how far past cases went, in the coin\'s own terms',
-    /XLM \$0\.2165, 0\.42% above today's forecast low \$0\.2156 \(-1\.59% from the 00:00 UTC open\)\. From here the day's low came a median 1\.70% lower, 1 in 4 more than 2\.79%\./.test(n1.message), n1.message);
-  check('the read quotes the morning odds: reached the low 91%, low already in 16%, 24h 53% vs 49%',
-    /Near the forecast low between 06:00-12:00 UTC \(8 coins, 2023-26\): price went on to reach the low 91% of the time, and the day's low was already in only 16%\. 24h later it was higher 53% of the time, vs 49% from any hour\./.test(n1.message), n1.message);
-  check('and never calls a bottom', /Not a bottom signal: no proven bounce/.test(n1.message) && !/top signal/.test(n1.message));
+  check('the line says how far above the low, how big the fall and how busy, and how far past cases went',
+    /XLM \$0\.2165, 0\.42% above today's forecast low \$0\.2156 \(-1\.59% from the 00:00 UTC open, 1\.1x its usual daily fall\)\. Busy: volume so far 1\.6x normal for the time of day, last hour 2\.5x\. From here the day's low came a median 1\.76% lower, 1 in 4 more than 2\.87%\./.test(n1.message), n1.message);
+  check('the read quotes the gated history with its n: reached the low 92%, already in 14%, 24h 53% vs 49%',
+    /Busy, big falls near the forecast low before 18:00 UTC \(8 coins, 2023-26, n=388\): price went on to reach the low 92% of the time, and the day's low was already in only 14%\. 24h later it was higher 53% of the time, vs 49% from any hour\./.test(n1.message), n1.message);
+  check('never calls a bottom or an edge', /Not a bottom signal\. That rebound tilt was found after the fact/.test(n1.message) && /not a tested edge/.test(n1.message) && !/top signal/.test(n1.message));
+  check('the footer states the gate', /Lows push only when busy \(volume 1\.5x normal today or 2x in the last hour\) and down at least a usual day's fall/.test(n1.message));
   check('tagged as a buy-side push', n1.tags.includes('shopping_cart'));
   check('near already pushed today: not repeated', at(0.2165, '2026-10-02T10:30:00Z', { '2026-10-02|XLM|near-low': 1 }).length === 0);
   const later = at(0.2150, '2026-10-02T13:00:00Z', { '2026-10-02|XLM|near-low': 1 });
-  check('...but reaching the low later is its own step', later.length === 1 && later[0].stage === 'at' && later[0].bucket === 12);
+  check('...but reaching the low later is its own step', later.length === 1 && later[0].stage === 'at' && later[0].bucket === 0);
   check('a day whose low was pushed (old 18:00 rule or new) never sends a near-low after it',
     at(0.2165, '2026-10-02T20:00:00Z', { '2026-10-02|XLM|bottom': 1 }).length === 0);
   const n2 = mod.dayZoneNotification(later);
-  check('at the low: its own title and the afternoon odds',
-    n2.title === "XLM at today's forecast low" && /At the forecast low between 12:00-18:00 UTC: the day's low was already in 21% of the time/.test(n2.message)
-    && /price closed the day back above the forecast low 39% of the time/.test(n2.message), n2.message);
-  const old = { date: '2026-10-02', bySymbol: { XLM: { open: 0.22, top: 0.2244, bottom: 0.2156 } } };   // a payload without upLog/downLog
+  check('at the low: its own title and odds',
+    n2.title === "XLM at today's forecast low" && /Busy, big falls at the forecast low before 18:00 UTC \(n=867\): the day's low was already in 14% of the time/.test(n2.message)
+    && /closed the day back above the forecast low 45% of the time/.test(n2.message) && /24h later it was higher 56% of the time/.test(n2.message), n2.message);
+  const old = { date: '2026-10-02', bySymbol: { XLM: { open: 0.22, top: 0.2244, bottom: 0.2156, medianDownPct: 1.5, volumeSoFar: { ratio: 2, throughHourUtc: 8 } } } };
   const oldNear = mod.dueDayZoneAlerts(old, { XLM: { price: 0.2165 } }, '2026-10-02T09:30:00Z');
-  check('an older payload without downLog still finds the near level from open and low', oldNear.length === 1 && oldNear[0].stage === 'near' && Math.abs(oldNear[0].nearLevel - 0.22 * (0.2156 / 0.22) ** 0.75) < 1e-12);
-  check('a malformed zone (low not below the open) never fires', mod.dueDayZoneAlerts({ date: '2026-10-02', bySymbol: { XLM: { open: 0.22, top: 0.23, bottom: 0.23 } } }, { XLM: { price: 0.20 } }, '2026-10-02T09:30:00Z').length === 0);
+  check('a payload without downLog still finds the near level from open and low', oldNear.length === 1 && oldNear[0].stage === 'near' && Math.abs(oldNear[0].nearLevel - 0.22 * (0.2156 / 0.22) ** 0.75) < 1e-12);
+  check('a malformed zone (low not below the open) never fires', mod.dueDayZoneAlerts({ date: '2026-10-02', bySymbol: { XLM: { open: 0.22, top: 0.23, bottom: 0.23, medianDownPct: 1, volumeSoFar: { ratio: 3, throughHourUtc: 8 } } } }, { XLM: { price: 0.20 } }, '2026-10-02T09:30:00Z').length === 0);
 
   const calls = [];
   global.fetch = async (url, init) => { calls.push({ url: String(url), init }); return { ok: true, status: 200 }; };
+  const disp = (env, price, iso, g) => mod.dispatchDayZoneAlerts(env, { dayZones: zAt(iso, g) }, { crypto: { XLM: { price } } }, iso);
   const env = { NTFY_TOPIC: 'topic', FCS_CACHE: new MockKV() };
-  check('dispatch: reaching the low first sends one push', await mod.dispatchDayZoneAlerts(env, { dayZones: z }, { crypto: { XLM: { price: 0.2150 } } }, '2026-10-02T03:05:00Z') === 1 && calls.length === 1);
+  check('dispatch: a quiet coin at its low sends nothing', await disp(env, 0.2150, '2026-10-02T03:00:00Z', { day: 1.1, hour: 1.2 }) === 0 && calls.length === 0);
+  check('dispatch: once it turns busy at the low, one push', await disp(env, 0.2150, '2026-10-02T03:05:00Z') === 1 && calls.length === 1);
   check('...headed for the buyer', calls[0].init.headers.Title === "XLM at today's forecast low", calls[0].init.headers.Title);
-  await mod.dispatchDayZoneAlerts(env, { dayZones: z }, { crypto: { XLM: { price: 0.2165 } } }, '2026-10-02T03:10:00Z');
+  await disp(env, 0.2165, '2026-10-02T03:10:00Z');
   check('...and a bounce back into the near band does not push again (the low claimed both steps)', calls.length === 1);
   const env2 = { NTFY_TOPIC: 'topic', FCS_CACHE: new MockKV() };
-  await mod.dispatchDayZoneAlerts(env2, { dayZones: z }, { crypto: { XLM: { price: 0.2165 } } }, '2026-10-02T03:05:00Z');
-  await mod.dispatchDayZoneAlerts(env2, { dayZones: z }, { crypto: { XLM: { price: 0.2166 } } }, '2026-10-02T03:10:00Z');
-  await mod.dispatchDayZoneAlerts(env2, { dayZones: z }, { crypto: { XLM: { price: 0.2150 } } }, '2026-10-02T04:00:00Z');
+  await disp(env2, 0.2165, '2026-10-02T03:05:00Z');
+  await disp(env2, 0.2166, '2026-10-02T03:10:00Z');
+  await disp(env2, 0.2150, '2026-10-02T04:00:00Z');
   check('near, then still near, then at the low: exactly two pushes', calls.length === 3 && calls[1].init.headers.Title === "XLM near today's forecast low" && calls[2].init.headers.Title === "XLM at today's forecast low",
     calls.map(c => c.init.headers.Title).join(' / '));
-  await mod.dispatchDayZoneAlerts(env2, { dayZones: { ...z, date: '2026-10-03' } }, { crypto: { XLM: { price: 0.2165 } } }, '2026-10-03T01:00:00Z');
+  await disp(env2, 0.2165, '2026-10-03T02:00:00Z');
   check('a new UTC day starts fresh', calls.length === 4);
 }
 
