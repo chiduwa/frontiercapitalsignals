@@ -129,3 +129,12 @@ test('phone entry-distance counts match the five-minute replay for both UTC peri
     }
   }
 });
+
+test('NEAR is built by default with the eight favorites (Kwame 2026-12-07: "add NEAR to the alerts too")', async () => {
+  const f = fixture.BTC;
+  const bars = toBars(f.bars);
+  const asked = [];
+  const out = await buildDayZones(f.now, { binance: async (s) => { asked.push(s); return bars; }, hyperliquid: async () => bars });
+  assert.deepEqual(asked.sort(), ['ARB', 'BTC', 'ETH', 'HBAR', 'HYPE', 'NEAR', 'SOL', 'XLM', 'XRP']);
+  assert.equal(out.bySymbol.NEAR.source, 'binance-spot');
+});

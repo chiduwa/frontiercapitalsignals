@@ -282,6 +282,11 @@ const CRYPTO_HISTORY_DELAY_MS = 3000;
 // always called. See buildPayload's rescue pass for the fetch-side half of
 // keeping that promise.
 export const FAVORITE_SYMBOLS = new Set(['BTC', 'ETH', 'SOL', 'XLM', 'XRP', 'HYPE', 'HBAR', 'ARB']);
+// Coins with a day zone (forecast top/low) and its pushes: the favorites plus
+// NEAR (Kwame 2026-12-07: "add NEAR to the alerts too"; he trades it). NEAR is
+// kept out of FAVORITE_SYMBOLS so the board, rescue pass and accuracy keys
+// are unchanged.
+export const DAY_ZONE_SYMBOLS = new Set([...FAVORITE_SYMBOLS, 'NEAR']);
 
 export const CRYPTO_BLOCKLIST = new Set([
   'usdt','usdc','usds','usde','dai','fdusd','pyusd','tusd','usdp','gusd','frax',
@@ -7257,7 +7262,7 @@ export function dayZoneQuoteFromBars(z, bars, nowMs) {
 
 export async function fetchDayZoneLowQuotes(zones, nowIso, getJson = fetchJson) {
   if (!zones?.bySymbol || zones.date !== nowIso.slice(0, 10)) return {};
-  const symbols = Object.keys(zones.bySymbol).filter(s => FAVORITE_SYMBOLS.has(s));
+  const symbols = Object.keys(zones.bySymbol).filter(s => DAY_ZONE_SYMBOLS.has(s));
   const candidates = symbols.filter(s => zones.bySymbol[s].source === 'hyperliquid-perp');
   const spot = symbols.filter(s => zones.bySymbol[s].source === 'binance-spot');
   // One cheap spot request on quiet ticks. Only symbols in the price band
@@ -7379,6 +7384,12 @@ const DAY_ZONE_CLOSE_TO_LOW = {
   at: [[105, 513], [81, 155]],
   lower: [[30, 135], [34, 73]]
 };
+const DAY_ZONE_REPLAY_COINS = new Set(['BTC', 'ETH', 'SOL', 'XLM', 'XRP', 'HBAR', 'ARB']);
+// Coins added later, replayed alone on the same 2025 Binance spot candles and
+// quoted on their own line (results/five-minute-2025-near.json).
+const DAY_ZONE_CLOSE_TO_LOW_BY_COIN = {
+  NEAR: { near: [[4, 29], [4, 6]], at: [[14, 81], [14, 23]], lower: [[3, 18], [4, 10]] }
+};
 const DAY_ZONE_PUSH_ORDER = { lower: 0, at: 1, near: 2, top: 3 };
 
 export function dayZoneNotification(due) {
@@ -7411,12 +7422,18 @@ export function dayZoneNotification(due) {
   const lows = due.some(d => d.side === 'bottom');
   if (lows) {
     const late = due[0].minutesLeft <= 360;
-    const studied = due.filter(d => d.side === 'bottom' && d.symbol !== 'HYPE' && d.source === 'binance-spot');
-    const history = ['near', 'at', 'lower'].filter(k => studied.some(d => kind(d) === k)).map(k => {
-      const [hits, n] = DAY_ZONE_CLOSE_TO_LOW[k][late ? 1 : 0];
+    const spotLows = due.filter(d => d.side === 'bottom' && d.source === 'binance-spot');
+    const history = (table, rows) => ['near', 'at', 'lower'].filter(k => rows.some(d => kind(d) === k)).map(k => {
+      const [hits, n] = table[k][late ? 1 : 0];
       return `${labels[k]} ${Math.round(100 * hits / n)}% (${hits}/${n})`;
     });
-    if (history.length) lines.push(`Within 1% of the final UTC low in the 2025 five-minute replay (7 Binance spot coins excluding HYPE, ${late ? 'from' : 'before'} 18:00 UTC): ${history.join(', ')}.`);
+    const when = `${late ? 'from' : 'before'} 18:00 UTC`;
+    const pooled = history(DAY_ZONE_CLOSE_TO_LOW, spotLows.filter(d => DAY_ZONE_REPLAY_COINS.has(d.symbol)));
+    if (pooled.length) lines.push(`Within 1% of the final UTC low in the 2025 five-minute replay (7 Binance spot coins excluding HYPE, ${when}): ${pooled.join(', ')}.`);
+    for (const [coin, table] of Object.entries(DAY_ZONE_CLOSE_TO_LOW_BY_COIN)) {
+      const own = history(table, spotLows.filter(d => d.symbol === coin));
+      if (own.length) lines.push(`${coin} alone in the same 2025 replay (${when}): ${own.join(', ')} within 1% of the final UTC low.`);
+    }
     const observed = due.find(d => d.side === 'bottom').checkedAt;
     lines.push(`Checked ${observed.slice(0, 10)} ${observed.slice(11, 16)} UTC. The day can still go lower: a price level, not a bottom call. Not financial advice.`);
   }

@@ -1,10 +1,11 @@
-// Run from any directory: node replay-five-minute.mjs <Binance spot monthly ZIP directory>
+// Run from any directory: node replay-five-minute.mjs <Binance spot monthly ZIP directory> [BTC,ETH,...]
+// The optional second argument replays other coins (NEAR, 2026-12-07) without changing the default seven.
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { dayZoneForecast } from '../../../scripts/day-zones.mjs';
 import { dayZoneActivity, dueDayZoneAlerts } from '../../../worker.js';
 
-const symbols = ['BTC', 'ETH', 'SOL', 'XLM', 'XRP', 'HBAR', 'ARB'];
+const symbols = process.argv[3] ? process.argv[3].split(',') : ['BTC', 'ETH', 'SOL', 'XLM', 'XRP', 'HBAR', 'ARB'];
 const directory = process.argv[2];
 if (!directory) throw new Error('Provide the directory of Binance spot monthly 5m ZIPs (Oct 2024 through Dec 2025).');
 const dayMs = 86_400_000, five = 300_000;

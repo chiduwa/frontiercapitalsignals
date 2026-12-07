@@ -224,7 +224,7 @@ quotes.
 
 ## 3. What now notifies you
 
-**Low-side review, December 7, 2026.** On busy selloffs the five-minute watch compares the current venue quote with the forecast low and today's lowest traded price. It can notify on approach, at or below the forecast, and once more after a further drop of a full forecast move. In the 2025 seven-coin spot replay, 28% of first at/below alerts were within 1% of the final daily low. From 18:00 UTC that was 52% (81 of 155). The updated rule, coverage and reproducible results are in the [long-entry review](research-2026-12-07-near-low/README.md).
+**Low-side review, December 7, 2026.** On busy selloffs the five-minute watch compares the current venue quote with the forecast low and today's lowest traded price. It can notify on approach, at or below the forecast, and once more after a further drop of a full forecast move. In the 2025 seven-coin spot replay, 28% of first at/below alerts were within 1% of the final daily low. From 18:00 UTC that was 52% (81 of 155). The updated rule, coverage and reproducible results are in the [long-entry review](research-2026-12-07-near-low/README.md). NEAR was added the same day, for zones and pushes only, not the favorites board. In its own 2025 replay, 61% of at/below alerts from 18:00 UTC were within 1% of the final low (14 of 23), and 17% before 18:00 (14 of 81).
 
 > **Superseded 2026-10-06 (day-zones-v3).** The levels now come from a median
 > regression that adds last week's moves, the 60-day mean/median gap and the

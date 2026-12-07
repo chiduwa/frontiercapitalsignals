@@ -2796,6 +2796,25 @@ console.log('\n== day zones: today\'s forecast top/bottom for the always-tracked
   check('eight coins across all three kinds still fit one ntfy message', new TextEncoder().encode(worstLow.message).length < 4096, String(worstLow.message.length));
   check('...with all three named in the title', worstLow.title === 'At/below forecast low: BTC, ETH, SOL | Near forecast low: HYPE, XLM, XRP | Forecast top: ARB, HBAR', worstLow.title);
 
+  console.log('  -- NEAR (Kwame 2026-12-07: "add NEAR to the alerts too")');
+  check('NEAR gets day zones and pushes without joining the favorites board list',
+    mod.DAY_ZONE_SYMBOLS.has('NEAR') && !mod.FAVORITE_SYMBOLS.has('NEAR') && [...mod.FAVORITE_SYMBOLS].every(s => mod.DAY_ZONE_SYMBOLS.has(s)));
+  const all9 = { ...all8, NEAR: all8.BTC }, mixed9 = { ...mixed8, NEAR: { price: 98.9 } };
+  const confirmed9 = { ...confirmed, NEAR: { ...confirmed.BTC } };
+  const worst9 = mod.dayZoneNotification(mod.dueDayZoneAlerts({ date: '2026-10-02', bySymbol: all9 }, mixed9, '2026-10-02T18:05:00Z', {}, confirmed9));
+  check('nine coins, NEAR included, still fit one ntfy message', new TextEncoder().encode(worst9.message).length < 4096, String(worst9.message.length));
+  check('NEAR quotes its own 2025 replay with n, beside the seven-coin line',
+    /NEAR alone in the same 2025 replay \(from 18:00 UTC\): At\/below forecast low 61% \(14\/23\) within 1% of the final UTC low\./.test(worst9.message)
+    && /7 Binance spot coins excluding HYPE, from 18:00 UTC\):.*At\/below forecast low 52% \(81\/155\)/.test(worst9.message), worst9.message);
+  const nearOnly = mod.dayZoneNotification(mod.dueDayZoneAlerts({ date: '2026-10-02', bySymbol: { NEAR: all8.BTC } }, {}, '2026-10-02T09:05:00Z', {},
+    { NEAR: { price: 98.9, dayLow: 98.9, dayRatio: 2, hourRatio: 1, source: 'binance-spot' } }));
+  check('a NEAR-only push does not borrow the seven-coin figures',
+    /NEAR alone in the same 2025 replay \(before 18:00 UTC\): At\/below forecast low 17% \(14\/81\)/.test(nearOnly.message) && !/7 Binance spot coins/.test(nearOnly.message), nearOnly.message);
+  const nearReads = [];
+  await mod.fetchDayZoneLowQuotes({ date: '2026-10-02', bySymbol: { NEAR: { ...all8.BTC, source: 'binance-spot' } } }, '2026-10-02T09:05:00Z',
+    async (url) => { nearReads.push(url); return url.includes('/ticker/price') ? [] : []; });
+  check('the five-minute watch asks the exchange for NEAR', nearReads.some(u => decodeURIComponent(u).includes('NEARUSDT')), JSON.stringify(nearReads));
+
   const zoneCalls = [];
   global.fetch = async (url, init) => { zoneCalls.push({ url: String(url), init }); return { ok: true, status: 200 }; };
   class CountingKV extends MockKV { constructor() { super(); this.gets = 0; } async get(k) { this.gets++; return super.get(k); } }

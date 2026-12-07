@@ -45,6 +45,23 @@ node signals-worker/docs/research-2026-12-07-near-low/scripts/replay-five-minute
 
 Per-coin coverage and stage results are in [five-minute-2025.json](results/five-minute-2025.json).
 
+### NEAR (added 2026-12-07)
+
+Kwame asked the same day: "add NEAR to the alerts too". NEAR joins the day zones through `DAY_ZONE_SYMBOLS` (the favorites plus NEAR). It stays out of `FAVORITE_SYMBOLS`, so the board, rescue pass and accuracy keys are unchanged. Its zone comes from Binance spot, like the seven coins above. The day-zones-v3 coefficients were fitted without NEAR, so it is an out-of-sample coin for the forecast.
+
+The same replay, NEAR alone, 2025 Binance spot five-minute candles (`node replay-five-minute.mjs <dir> NEAR`, [five-minute-2025-near.json](results/five-minute-2025-near.json)):
+
+- All 365 days were complete. The forecast low traded on 186 (51%), the same "about half" calibration as the other coins.
+- There were 167 alerts in the year, about one every two days.
+
+| Stage | Before 18:00 UTC: within 1% of the final low | From 18:00 UTC: within 1% of the final low | Median above final low (all) |
+|---|---:|---:|---:|
+| Near forecast low | 4/29 (14%) | 4/6 (67%) | 3.25% |
+| At/below forecast low | 14/81 (17%) | 14/23 (61%) | 2.56% |
+| Lower entry watch | 3/18 (17%) | 4/10 (40%) | 3.28% |
+
+These numbers are close to the seven-coin pool: 20% before 18:00 and 52% after for at/below. NEAR's pushes quote NEAR's own line rather than the pooled one, and the counts are small.
+
 ### Why the original hourly figures differ
 
 The original gated study below took the first price crossing and *then* filtered by activity. A quiet crossing dropped the coin-day from the study even if a later busy retest would have pushed. Its “low already in” statistic also allowed an additional quarter of a forecast move and measured only lows *after* entry. The reviewed notifications use the five-minute timing counts above. The original methods and results below are retained for comparison.

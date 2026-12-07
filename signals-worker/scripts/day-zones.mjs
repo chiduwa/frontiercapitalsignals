@@ -49,7 +49,7 @@
 // Pure functions first; the fetchers and the payload builder after. Cost: two
 // Binance requests per coin per build (one Hyperliquid request for a coin
 // Binance spot lists too recently, HYPE for now), all public and keyless.
-import { BINANCE_GLOBAL_BASE, FAVORITE_SYMBOLS } from '../worker.js';
+import { BINANCE_GLOBAL_BASE, DAY_ZONE_SYMBOLS } from '../worker.js';
 
 export const DAY_ZONE_VERSION = 'day-zones-v3';
 export const DAY_ZONE = Object.freeze({
@@ -262,7 +262,7 @@ export async function hyperliquidHourly(coin, startMs, endMs, { fetcher = getJso
 }
 
 /** The payload block: one zone per always-tracked coin for today. Never throws. */
-export async function buildDayZones(nowMs = Date.now(), { binance = binanceHourly, hyperliquid = hyperliquidHourly, symbols = [...FAVORITE_SYMBOLS] } = {}) {
+export async function buildDayZones(nowMs = Date.now(), { binance = binanceHourly, hyperliquid = hyperliquidHourly, symbols = [...DAY_ZONE_SYMBOLS] } = {}) {
   const start = Math.floor(nowMs / DAY) * DAY - DAY_ZONE.historyDays * DAY;
   const bySymbol = {};
   const missing = [];
