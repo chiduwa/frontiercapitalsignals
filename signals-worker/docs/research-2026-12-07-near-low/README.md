@@ -2,7 +2,54 @@
 
 Asked by Kwame on 2026-12-07: "for the fcs model especially the alert system, i wanna focus on buying (bullish) at or near asset lows so make it send me notifications when an asset is close to the predicted low".
 
-## What ships (worker.js, `dueDayZoneAlerts`)
+## Reviewed long-entry alerts
+
+The push shows the current price, forecast low, lowest trade since 00:00 UTC and percentage above that traded low. Price must be within one quarter of a forecast move of the traded low as well as inside the forecast band. This keeps a bounced price from consuming the day's alert. The spot precheck and confirming five-minute candles use the venue that supplied the forecast. The freshest bar with trades must have opened within the last six minutes, and the session candles must be contiguous. A wick that has already recovered outside the band stays quiet.
+
+| Alert | When it can fire |
+|---|---|
+| Near forecast low | Price has completed at least 75% of the forecast log fall and is still above the forecast low. |
+| At/below forecast low | The current price reaches or crosses the forecast low. A direct touch also consumes the approach alert. |
+| Lower entry watch | After an accepted at/below alert, price falls at least one additional forecast log move from the price in that alert. One follow-up per coin per UTC day. |
+
+All three require a fall of at least the coin's usual daily decline and either 1.5× normal cumulative volume or 2× normal hourly volume. The 30-day volume medians are known at the open. On each tick the Worker checks the most recent completed hour and the current hour, including their cumulative volumes. It compares a partial hour to the full hour's norm, so a large burst can qualify as it happens. Hyperliquid candles use coin volume times close as a quote-volume approximation. A forecast for the new UTC date must have been published first. Older builds use their fresh completed-hour readings until the next build supplies the hourly norms.
+
+A rejected push leaves the stages available. The next tick checks a fresh price before retrying. Accepted claims expire and are scoped to one UTC date. An ambiguous acknowledgement, a failed state write or overlapping Workers can still produce a duplicate.
+
+### How close the alerts came to the final UTC low
+
+The five-minute replay used all 365 days of 2025 for BTC, ETH, SOL, XLM, XRP, HBAR and ARB on Binance spot. The measure is the percentage the quoted entry price was above the lowest traded price of the full UTC day, including lows *before* the alert. The entry is the five-minute close observable at the tick. The last candle of the day contributes to the outcome only.
+
+| Stage | Coin alerts | Median above final low | Within 1% of final low | Within 2% |
+|---|---:|---:|---:|---:|
+| Original near rule | 293 | 2.70% | 19% | 38% |
+| Revised near rule | 289 | 2.70% | 20% | 38% |
+| Original at/below rule | 685 | 2.28% | 23% | 45% |
+| Revised at/below rule | 668 | 2.18% | 28% | 47% |
+| Lower follow-up | 208 | 1.97% | 31% | 52% |
+
+- After 256 of 289 near alerts (89%), price traded at the forecast low or lower later that day.
+- Before 18:00 UTC, 105/513 first at/below alerts (20%) were within 1% of the final low. From 18:00 UTC it was 81/155 (52%). The late sample has fewer hours left for the low to change. These counts describe alerts at those times, and do not test delaying an earlier entry until 18:00.
+- The 208 follow-ups represent 31% of first at/below alerts. On those same 208 coin-days the first alert was a median 5.58% above the final low, and the follow-up was 1.97% above it. The other 460 first alerts had no follow-up.
+- On 1,247 coin-days the forecast low traded. The revised at/below notification occurred on 668 of those days (54%). The movement, volume and proximity requirements, and five-minute sampling, make coverage selective.
+- Grouping simultaneous coins yielded 868 low-side pushes (2.38 per calendar day), compared with 675 (1.85/day) under the original rule on the same candles. Both figures assume continuous operation and accepted delivery.
+- The hourly forecast is rebuilt using only preceding history and today's open. Each five-minute close is evaluated with volume observed by that time, in order, until a stage qualifies. The replay assumes today's forecast is available at midnight. Build delay, network latency, fees, spread and fills are outside this measurement. HYPE and the Hyperliquid fallback have no five-minute evidence in this sample. The forecast coefficients were fitted on a period including 2025, so this is a historical timing audit.
+
+### Reproducing the five-minute review
+
+Download the monthly **spot** five-minute kline ZIPs for the seven USDT pairs from October 2024 through December 2025. Keep their published filenames in one directory. The first three months supply warm-up history. The script handles the archive's switch to microsecond timestamps in 2025. [Binance public market data](https://github.com/binance/binance-public-data)
+
+```sh
+node signals-worker/docs/research-2026-12-07-near-low/scripts/replay-five-minute.mjs /path/to/spot-zips
+```
+
+Per-coin coverage and stage results are in [five-minute-2025.json](results/five-minute-2025.json).
+
+### Why the original hourly figures differ
+
+The original gated study below took the first price crossing and *then* filtered by activity. A quiet crossing dropped the coin-day from the study even if a later busy retest would have pushed. Its “low already in” statistic also allowed an additional quarter of a forecast move and measured only lows *after* entry. The reviewed notifications use the five-minute timing counts above. The original methods and results below are retained for comparison.
+
+## Original two-stage implementation (superseded)
 
 The predicted low is the day-zone forecast low: today's 00:00 UTC open x exp(-D^), where D^ is day-zones-v3's forecast fall (see `scripts/day-zones.mjs`). It covers the eight always-tracked coins. Halfway calibrated: about half of days reach it.
 

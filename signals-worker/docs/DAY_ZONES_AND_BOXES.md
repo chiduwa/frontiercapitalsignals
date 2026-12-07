@@ -224,17 +224,7 @@ quotes.
 
 ## 3. What now notifies you
 
-> **Low side changed 2026-12-07 (buying focus).** The forecast low now pushes
-> at any hour, in two steps per coin per UTC day: "near" (within a quarter of
-> the forecast move of the low) and "at" (at or below it). Each push quotes
-> what followed at that time of day instead of the late-day odds by volume.
-> Before 18:00 UTC, a coin near its low went on to reach it about 9 times in
-> 10, and the day's low was already in only about 1 time in 6. There is no
-> proven bounce after either step. The top is unchanged (from 18:00). Low-side
-> pushes come only when the coin is busy (volume 1.5x normal so far today, or
-> 2x in the last hour) and down at least its usual daily fall: about 0.7 a day.
-> See
-> [research-2026-12-07-near-low](research-2026-12-07-near-low/README.md).
+**Low-side review, December 7, 2026.** On busy selloffs the five-minute watch compares the current venue quote with the forecast low and today's lowest traded price. It can notify on approach, at or below the forecast, and once more after a further drop of a full forecast move. In the 2025 seven-coin spot replay, 28% of first at/below alerts were within 1% of the final daily low. From 18:00 UTC that was 52% (81 of 155). The updated rule, coverage and reproducible results are in the [long-entry review](research-2026-12-07-near-low/README.md).
 
 > **Superseded 2026-10-06 (day-zones-v3).** The levels now come from a median
 > regression that adds last week's moves, the 60-day mean/median gap and the

@@ -195,14 +195,16 @@ export function dayZoneForecast(bars, nowMs, { windows = DAY_ZONE.windows, model
   // The latest completed hour's volume against the median for that UTC hour
   // over the same 30 days: a burst of activity the day's total can hide. The
   // Worker's low-side push needs a busy day OR a busy hour (2026-12-07).
+  const recent = past.slice(0, DAY_ZONE.volumeDays);
+  const volumeNorms = Array.from({ length: 24 }, (_, h) => ({
+    day: median(recent.map(p => p.cum[h]).filter(Number.isFinite)),
+    hour: median(recent.map(p => p.cum[h] - (h ? p.cum[h - 1] : 0)).filter(Number.isFinite))
+  }));
   let lastHour = null;
   if (k >= 0) {
-    const recent = past.slice(0, DAY_ZONE.volumeDays);
-    const norm = median(recent.map(p => p.cum[k]).filter(Number.isFinite));
-    if (norm > 0) volumeSoFar = { ratio: acc / norm, throughHourUtc: k };
-    const hourNorm = median(recent.map(p => p.cum[k] - (k > 0 ? p.cum[k - 1] : 0)).filter(Number.isFinite));
-    const hourQv = byTime.get(today + k * HOUR).qv;
-    if (hourNorm > 0) lastHour = { ratio: hourQv / hourNorm, throughHourUtc: k };
+    const norm = volumeNorms[k];
+    if (norm.day > 0) volumeSoFar = { ratio: acc / norm.day, throughHourUtc: k };
+    if (norm.hour > 0) lastHour = { ratio: byTime.get(today + k * HOUR).qv / norm.hour, throughHourUtc: k };
   }
   return {
     date: new Date(today).toISOString().slice(0, 10),
@@ -217,7 +219,7 @@ export function dayZoneForecast(bars, nowMs, { windows = DAY_ZONE.windows, model
     inputs: { volRatio: Math.exp(volLog), lastWeekUp: Math.exp(U.lastWeek), lastWeekDown: Math.exp(D.lastWeek),
       tailGapUp: Math.exp(U.tailGap), tailGapDown: Math.exp(D.tailGap), weekday },
     activity: { volume24Ratio: Math.exp(volume24Log), yesterdayMoveTypical: yesterdayMove },
-    volumeSoFar,
+    volumeNorms, volumeSoFar,
     lastHour
   };
 }

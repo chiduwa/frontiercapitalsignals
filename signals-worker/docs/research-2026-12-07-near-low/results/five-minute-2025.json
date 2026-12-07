@@ -1,0 +1,176 @@
+{
+  "coverage": {
+    "BTC": {
+      "completeDays": 365,
+      "touchedForecast": 170,
+      "oldAt": 102,
+      "at": 101
+    },
+    "ETH": {
+      "completeDays": 365,
+      "touchedForecast": 181,
+      "oldAt": 104,
+      "at": 105
+    },
+    "SOL": {
+      "completeDays": 365,
+      "touchedForecast": 194,
+      "oldAt": 106,
+      "at": 102
+    },
+    "XLM": {
+      "completeDays": 365,
+      "touchedForecast": 181,
+      "oldAt": 94,
+      "at": 93
+    },
+    "XRP": {
+      "completeDays": 365,
+      "touchedForecast": 167,
+      "oldAt": 95,
+      "at": 91
+    },
+    "HBAR": {
+      "completeDays": 365,
+      "touchedForecast": 181,
+      "oldAt": 80,
+      "at": 77
+    },
+    "ARB": {
+      "completeDays": 365,
+      "touchedForecast": 173,
+      "oldAt": 104,
+      "at": 99
+    }
+  },
+  "byStage": {
+    "oldNear": {
+      "all": {
+        "n": 293,
+        "medianGapPct": 2.7,
+        "within1Count": 55,
+        "within1Pct": 18.77,
+        "within2Pct": 37.54
+      },
+      "before18": {
+        "n": 244,
+        "medianGapPct": 3.13,
+        "within1Count": 40,
+        "within1Pct": 16.39,
+        "within2Pct": 31.97
+      },
+      "after18": {
+        "n": 49,
+        "medianGapPct": 1.31,
+        "within1Count": 15,
+        "within1Pct": 30.61,
+        "within2Pct": 65.31
+      }
+    },
+    "oldAt": {
+      "all": {
+        "n": 685,
+        "medianGapPct": 2.28,
+        "within1Count": 159,
+        "within1Pct": 23.21,
+        "within2Pct": 45.11
+      },
+      "before18": {
+        "n": 507,
+        "medianGapPct": 2.68,
+        "within1Count": 88,
+        "within1Pct": 17.36,
+        "within2Pct": 37.67
+      },
+      "after18": {
+        "n": 178,
+        "medianGapPct": 1.36,
+        "within1Count": 71,
+        "within1Pct": 39.89,
+        "within2Pct": 66.29
+      }
+    },
+    "near": {
+      "all": {
+        "n": 289,
+        "medianGapPct": 2.7,
+        "within1Count": 59,
+        "within1Pct": 20.42,
+        "within2Pct": 38.41,
+        "laterTouchedForecastPct": 88.58
+      },
+      "before18": {
+        "n": 248,
+        "medianGapPct": 3.1,
+        "within1Count": 45,
+        "within1Pct": 18.15,
+        "within2Pct": 33.06,
+        "laterTouchedForecastPct": 90.73
+      },
+      "after18": {
+        "n": 41,
+        "medianGapPct": 1.15,
+        "within1Count": 14,
+        "within1Pct": 34.15,
+        "within2Pct": 70.73,
+        "laterTouchedForecastPct": 75.61
+      }
+    },
+    "at": {
+      "all": {
+        "n": 668,
+        "medianGapPct": 2.18,
+        "within1Count": 186,
+        "within1Pct": 27.84,
+        "within2Pct": 47.31
+      },
+      "before18": {
+        "n": 513,
+        "medianGapPct": 2.61,
+        "within1Count": 105,
+        "within1Pct": 20.47,
+        "within2Pct": 39.77
+      },
+      "after18": {
+        "n": 155,
+        "medianGapPct": 0.95,
+        "within1Count": 81,
+        "within1Pct": 52.26,
+        "within2Pct": 72.26
+      }
+    },
+    "lower": {
+      "all": {
+        "n": 208,
+        "medianGapPct": 1.97,
+        "within1Count": 64,
+        "within1Pct": 30.77,
+        "within2Pct": 51.92
+      },
+      "before18": {
+        "n": 135,
+        "medianGapPct": 2.07,
+        "within1Count": 30,
+        "within1Pct": 22.22,
+        "within2Pct": 48.15
+      },
+      "after18": {
+        "n": 73,
+        "medianGapPct": 1.37,
+        "within1Count": 34,
+        "within1Pct": 46.58,
+        "within2Pct": 58.9
+      }
+    }
+  },
+  "firstTouchOnFollowupDays": {
+    "n": 208,
+    "medianGapPct": 5.58,
+    "within1Count": 0,
+    "within1Pct": 0,
+    "within2Pct": 3.37
+  },
+  "oldGroupedPushes": 675,
+  "coinAlerts": 1165,
+  "groupedPushes": 868
+}

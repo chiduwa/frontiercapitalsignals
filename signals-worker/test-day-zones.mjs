@@ -62,6 +62,9 @@ test('the last completed hour\'s volume is read against the same UTC hour over t
   const now = Date.parse('2026-09-30T02:59:00Z'), open = Date.parse('2026-09-30T00:00:00Z');
   const z = dayZoneForecast(bars, now);
   assert.equal(z.lastHour.throughHourUtc, 1);
+  assert.equal(z.volumeNorms.length, 24);
+  const atOpen = dayZoneForecast(bars.filter(b => b.t <= open), open);
+  assert.deepEqual(z.volumeNorms, atOpen.volumeNorms, 'all 24 volume baselines are known at midnight');
   // By hand: hour 01:00's quote volume today over the median of hour 01:00 on the 30 complete days before.
   const byT = new Map(bars.map(b => [b.t, b]));
   const prior = [];
@@ -71,6 +74,7 @@ test('the last completed hour\'s volume is read against the same UTC hour over t
   }
   prior.sort((a, b) => a - b);
   const med = (prior[14] + prior[15]) / 2;
+  assert.ok(Math.abs(z.volumeNorms[1].hour / med - 1) < 1e-12);
   assert.ok(Math.abs(z.lastHour.ratio - byT.get(open + 3600e3).qv / med) < 1e-9 * z.lastHour.ratio, `${z.lastHour.ratio}`);
   assert.equal(dayZoneForecast(bars, Date.parse('2026-09-30T00:30:00Z')).lastHour, null, 'no completed hour yet today');
 });
@@ -109,4 +113,19 @@ test('a coin Binance spot cannot cover falls back to Hyperliquid; a coin neither
   assert.ok(!calls.some(c => c[0] === 'hyperliquid' && c[1] === 'BTC'), 'Hyperliquid is only the fallback');
   assert.equal(out.date, '2026-09-30');
   assert.equal(out.refHourUtc, 0);
+});
+
+test('phone entry-distance counts match the five-minute replay for both UTC periods', async () => {
+  const { dayZoneNotification } = await import('./worker.js');
+  const results = JSON.parse(readFileSync(new URL('./docs/research-2026-12-07-near-low/results/five-minute-2025.json', import.meta.url)));
+  for (const stage of ['near', 'at', 'lower']) {
+    for (const [period, minutesLeft] of [['before18', 365], ['after18', 360]]) {
+      const row = results.byStage[stage][period];
+      const event = { symbol: 'BTC', side: 'bottom', price: 99, level: 99, dayLow: 98.9, source: 'binance-spot',
+        stage, minutesLeft, checkedAt: '2026-10-02T18:00:00Z', movePct: -2, dayRatio: 2, hourRatio: 1 };
+      assert.ok(dayZoneNotification([event]).message.includes(`(${row.within1Count}/${row.n})`));
+      assert.ok(!dayZoneNotification([{ ...event, symbol: 'HYPE' }]).message.includes('2025'));
+      assert.ok(!dayZoneNotification([{ ...event, source: 'hyperliquid-perp' }]).message.includes('2025'));
+    }
+  }
 });
