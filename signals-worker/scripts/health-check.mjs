@@ -603,6 +603,18 @@ export function pickPreviousRuns(runs, currentRunId, limit = 3) {
     .slice(0, limit);
 }
 
+// The workflow's file name from GITHUB_WORKFLOW_REF, which looks like
+// "owner/repo/.github/workflows/signals-health.yml@refs/heads/main". The ref
+// after '@' has slashes of its own, so it must be cut off BEFORE taking the last
+// path part. Until 2026-12-09 the order was reversed: every run asked GitHub for
+// the runs of a workflow called "main", got 404, concluded there was no
+// previous run, and re-sent an unchanged warning every half hour.
+export function workflowFileFromRef(ref) {
+  const path = String(ref || '').split('@')[0];
+  const file = path.split('/').pop();
+  return /\.ya?ml$/.test(file) ? file : null;
+}
+
 // Reads the previous run of THIS workflow and the fingerprint it published.
 //
 // With the job's own GITHUB_TOKEN when the workflow passes one (read-only:
@@ -618,7 +630,8 @@ async function readPreviousRun() {
   const runId = process.env.GITHUB_RUN_ID;
   const workflow = process.env.GITHUB_WORKFLOW_REF; // owner/repo/.github/workflows/x.yml@ref
   if (!repo || !runId || !workflow) return null;    // not running in Actions
-  const file = workflow.split('/').pop().split('@')[0];
+  const file = workflowFileFromRef(workflow);
+  if (!file) throw new Error(`cannot read a workflow file name from GITHUB_WORKFLOW_REF ${workflow}`);
   const headers = { Accept: 'application/vnd.github+json' };
   if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
   const getJson = async (url) => {

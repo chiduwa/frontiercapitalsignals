@@ -7,7 +7,7 @@
 // in every other respect while the learning loop has been dead for five days.
 import assert from 'node:assert/strict';
 import { checkPayload, checkPageResponse, THRESHOLDS, shouldNotify, fingerprintOf, checkDeployFreshness,
-  looksUndecoded, probeFetch, reclaimFetchDispatcher, pickPreviousRuns } from './scripts/health-check.mjs';
+  looksUndecoded, probeFetch, reclaimFetchDispatcher, pickPreviousRuns, workflowFileFromRef } from './scripts/health-check.mjs';
 
 const NOW = Date.parse('2026-09-15T12:00:00Z');
 const ago = (ms) => new Date(NOW - ms).toISOString();
@@ -257,6 +257,16 @@ assert.deepEqual(dNotOk('2026-09-25T00:00:00.000Z', null, Date.parse('2026-09-26
 // A day whose run genuinely never happened still warns the same afternoon.
 assert.ok(dNotOk('2026-09-25T00:00:00.000Z', null, Date.parse('2026-09-26T16:30:00Z')).includes('deploy-freshness'),
   'a missed daily run must still warn by mid-afternoon UTC');
+
+// THE DEDUP THAT NEVER FOUND ITS OWN WORKFLOW (until 2026-12-09). GitHub's
+// ref carries a branch with slashes after the '@'; taking the last path part
+// first produced "main", the runs lookup 404'd, and every run re-sent the
+// same warning. This is the exact string Actions sets.
+assert.equal(workflowFileFromRef('chiduwa/frontiercapitalsignals/.github/workflows/signals-health.yml@refs/heads/main'),
+  'signals-health.yml', 'a branch ref with slashes must not replace the workflow file name');
+assert.equal(workflowFileFromRef('o/r/.github/workflows/x.yaml@refs/pull/12/merge'), 'x.yaml');
+assert.equal(workflowFileFromRef('o/r/.github/workflows/signals-health.yml@v1'), 'signals-health.yml');
+assert.equal(workflowFileFromRef(undefined), null, 'no ref must give no file, not a guess');
 
 // THE WRONG SUSPECT (2026-11-03 to 2026-12-09). Every afternoon warning in that
 // stretch told the owner to check the Cloudflare token; every one was really
