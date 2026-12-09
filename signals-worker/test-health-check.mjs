@@ -258,6 +258,24 @@ assert.deepEqual(dNotOk('2026-09-25T00:00:00.000Z', null, Date.parse('2026-09-26
 assert.ok(dNotOk('2026-09-25T00:00:00.000Z', null, Date.parse('2026-09-26T16:30:00Z')).includes('deploy-freshness'),
   'a missed daily run must still warn by mid-afternoon UTC');
 
+// THE WRONG SUSPECT (2026-11-03 to 2026-12-09). Every afternoon warning in that
+// stretch told the owner to check the Cloudflare token; every one was really
+// GitHub starting the 07:00 generation cron 7-20 h late, with nothing newer in
+// the repo to deploy. The message must name the cause the checkout shows.
+{
+  const detail = (live, repo, now) => checkDeployFreshness(live, repo, now)
+    .find((c) => c.id === 'deploy-freshness').detail;
+  const late = Date.parse('2026-12-09T18:00:00Z');
+  const noNewer = detail('2026-12-08T00:00:00.000Z', '2026-12-08T00:00:00.000Z', late);
+  assert.match(noNewer, /Daily Intelligence Generation has not produced/,
+    'no newer content in the repo must point at the generator, not the deploy');
+  assert.doesNotMatch(noNewer, /CLOUDFLARE_API_TOKEN/, 'the token is not the suspect when there is nothing to deploy');
+  assert.match(detail('2026-12-07T00:00:00.000Z', '2026-12-09T00:00:00.000Z', late), /deploy is stuck.*CLOUDFLARE_API_TOKEN/,
+    'newer content in the repo must still point at the deploy and its token');
+  assert.match(detail('2026-12-08T00:00:00.000Z', null, late), /no checkout to tell which/,
+    'outside a checkout the message must admit it cannot tell');
+}
+
 // THE LATE BOT (2026-10-13). The 07:00 content cron started at 14:39 and
 // pushed at 14:48:31; a probe at 14:48:36 failed "undeployed 14.8h" while
 // deploy.yml was still running (it finished at 14:52). The article's date is

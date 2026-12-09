@@ -4,6 +4,20 @@ on:
   schedule:
     - cron: "0 7 * * *"   # 7:00 AM UTC daily
   workflow_dispatch:
+  # Primary trigger since 2026-12-09: the Cloudflare Worker dispatches this
+  # once a day on its first tick after 07:00 UTC (CADENCE_DISPATCHES in
+  # signals-worker/src/worker.js). GitHub started the schedule above 7-20 h
+  # late through November and December, so the briefs landed in the evening
+  # and the health probe warned every afternoon. The schedule stays as the
+  # backstop; a late second run skips a day that has its posts and briefs only
+  # sources not yet covered.
+
+# Never two at once: the Worker's 07:00 dispatch and a late GitHub schedule
+# could otherwise both generate and race to push. The second one queues, checks
+# out after the first has committed, and finds the day already done.
+concurrency:
+  group: daily-intelligence
+  cancel-in-progress: false
 
 jobs:
   generate:
@@ -52,7 +66,15 @@ jobs:
             echo "No new intelligence to commit."
           else
             git commit -m "chore: daily intelligence update $(date +%Y-%m-%d)"
-            git push
+            # main can move while Gemini writes (a code push, the weekly SEO
+            # job). A bare push would then fail and the day's briefs would never
+            # reach main, which the health probe only notices that afternoon.
+            for attempt in 1 2 3; do
+              if git push; then break; fi
+              if [ "$attempt" = 3 ]; then echo "::error::push to main failed 3 times"; exit 1; fi
+              sleep $((attempt * 10))
+              git pull --rebase origin main
+            done
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 

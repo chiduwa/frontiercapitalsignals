@@ -159,6 +159,8 @@ export const THRESHOLDS = Object.freeze({
   // warned, every day (2026-09-25 12:00 and 12:13, 2026-09-26 12:00), with
   // nothing wrong. Four hours of slack covers GitHub's usual scheduling delay;
   // a run that genuinely never happens still warns by mid-afternoon UTC.
+  // (Since 2026-12-09 the Worker dispatches generation at 07:00 UTC, so a
+  // normal day lands around 07:30 and 40 h leaves the whole day for retries.)
   deployAgeWarnHours: 40,
   // Generous, because deploy-reached-production below is the precise detector
   // and this is only its backstop. One missed generation run should read as a
@@ -453,6 +455,22 @@ export async function checkRender(html, payload, prices) {
 // has, which makes this exact rather than a guess about cadence: if the repo
 // holds an article production does not, a deploy failed, full stop. The
 // absolute age check is the backstop for running outside a checkout.
+// Where to look when deployed content is old. Until 2026-12-09 the message
+// always blamed deploy.yml's Cloudflare token, but every warning from 11-03 to
+// 12-09 was the other cause: GitHub started the 07:00 generation cron 7-20 h
+// late (or not at all), so there was nothing newer to deploy. The checkout says
+// which it is: newer content in the repo means the deploy is stuck; none means
+// the generator has not produced it.
+export function freshnessCause(live, repo) {
+  if (!Number.isFinite(repo)) {
+    return 'intelligence lands daily; either Daily Intelligence Generation has not run or deploy.yml failed (no checkout to tell which)';
+  }
+  if (repo > live) {
+    return "the repo already holds newer content, so the deploy is stuck: check deploy.yml's CLOUDFLARE_API_TOKEN first (a dead token fails the deploy while leaving every other check green)";
+  }
+  return 'the repo has nothing newer either, so Daily Intelligence Generation has not produced today\'s briefs: check that the Worker dispatched it after 07:00 UTC (CADENCE_DISPATCHES) and that the run committed posts';
+}
+
 export function checkDeployFreshness(newestLiveISO, newestRepoISO, now = Date.now(), landedISO = null) {
   const out = [];
   const push = (id, level, ok, detail) => out.push(result(id, level, ok, detail));
@@ -464,12 +482,12 @@ export function checkDeployFreshness(newestLiveISO, newestRepoISO, now = Date.no
   }
 
   const age = hours(now - live);
+  const repo = Date.parse(newestRepoISO ?? '');
   push('deploy-freshness',
     age >= THRESHOLDS.deployAgeFailHours ? 'fail' : 'warn',
     age < THRESHOLDS.deployAgeWarnHours,
-    `newest deployed content is ${age.toFixed(1)}h old (${newestLiveISO}); intelligence lands daily, so check deploy.yml's CLOUDFLARE_API_TOKEN first — a dead token fails the deploy while leaving every other check green`);
+    `newest deployed content is ${age.toFixed(1)}h old (${newestLiveISO}); ${freshnessCause(live, repo)}`);
 
-  const repo = Date.parse(newestRepoISO ?? '');
   if (Number.isFinite(repo)) {
     const undeployedFor = hours(now - repo);
     const behind = repo > live;
