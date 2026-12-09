@@ -307,6 +307,12 @@ Reruns are safe. A second run the same day issues nothing and decides nothing
 - **More families or inputs:** add entries to `candidate_grid()`. A new entry
   is simply untried in every slot, so the next generator run screens it.
   Entries already tried are never re-admitted to the same slot.
+- **Squeeze inputs (2026-12-09, lab E052, DECISIONS L41 a):** group `squeeze`
+  (where today's range and the week's box sit in the past year, a
+  10th-percentile flag, the box against its yearly median; tournament rows
+  only) in two size entries, HAR + squeeze and HAR + squeeze + calendar.
+  `ALL_GROUPS` is now a fixed list, so the "every input group" specs keep the
+  model ids they were registered under.
 - **More assets:** add them to `scripts/tournament-universe.json`. Assets
   without Oracle OI/funding simply drop those inputs; stocks run on sessions
   (above). **Scaling limit to fix before about 200 assets:** each run

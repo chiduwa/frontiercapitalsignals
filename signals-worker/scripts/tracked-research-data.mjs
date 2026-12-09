@@ -21,6 +21,44 @@ const DAY = 86400000;
 const offset = (d,n) => new Date(Date.parse(d+'T00:00:00Z')+n*DAY).toISOString().slice(0,10);
 const logRatio = (a,b) => a > 0 && b > 0 ? Math.log(a/b) : null;
 
+// Squeeze inputs (forecasting lab E052 Part A; DECISIONS L41 (a), Kwame 2026-12-09). Known at each close:
+//   squeezeRank1     where today's high-low range sits among the previous year's daily ranges (0 = tightest)
+//   squeezeRank7     the same for the week's box (7 days; 5 sessions for a stock), ln(max high / min low)
+//   squeezeFlag7     1 when the week's box is at or below the 10th percentile of the previous year's boxes
+//   squeezeVsNormal7 ln(week's box / its median over the previous year)
+// E052: after a squeeze the next day and week were calmer than normal (A1), and a range model's errors after squeezes
+// differed from its errors on ordinary days (A2, a contrast, not a bias to add). Tournament rows only: a challenger
+// input for the size slots, promoted only on forward forecasts.
+const quantileSorted = (s, q) => { const p = q * (s.length - 1), lo = Math.floor(p), hi = Math.ceil(p); return s[lo] + (s[hi] - s[lo]) * (p - lo); };
+export function squeezeFeatures(bs, { isStock = false } = {}) {
+  const N = isStock ? 5 : 7, K = isStock ? 252 : 365, minRef = Math.floor(K / 2);
+  const w1 = bs.map(b => (b.high > 0 && b.low > 0 && b.high > b.low ? Math.log(b.high / b.low) : null));
+  const w7 = bs.map((b, i) => {
+    if (i < N - 1) return null;
+    // a calendar week for a coin; a hole inside it leaves the box undefined (asset_daily_bars has date gaps)
+    if (!isStock && bs[i - N + 1].date !== offset(b.date, -(N - 1))) return null;
+    let H = -Infinity, L = Infinity;
+    for (let k = i - N + 1; k <= i; k++) { if (!(bs[k].high > 0 && bs[k].low > 0)) return null; H = Math.max(H, bs[k].high); L = Math.min(L, bs[k].low); }
+    return H > L ? Math.log(H / L) : null;
+  });
+  const rank = (xs, i) => {
+    if (xs[i] == null) return null;
+    const ref = xs.slice(Math.max(0, i - K), i).filter(v => v != null);
+    return ref.length >= minRef ? ref.filter(v => v < xs[i]).length / ref.length : null;
+  };
+  return bs.map((_, i) => {
+    const out = { squeezeRank1: rank(w1, i), squeezeRank7: rank(w7, i), squeezeFlag7: null, squeezeVsNormal7: null };
+    if (w7[i] != null) {
+      const ref = w7.slice(Math.max(0, i - K), i).filter(v => v != null).sort((a, b) => a - b);
+      if (ref.length >= minRef) {
+        out.squeezeFlag7 = w7[i] <= quantileSorted(ref, 0.10) ? 1 : 0;
+        out.squeezeVsNormal7 = Math.log(w7[i] / quantileSorted(ref, 0.5));
+      }
+    }
+    return out;
+  });
+}
+
 // `sequence` adds the 30-day return/volume window per row (~35 MB for the
 // tracked panel); only the weekly sequence lane reads it.
 // `tournament` (scripts/model-tournament.py) adds the plain-GARCH and
@@ -72,6 +110,7 @@ export function researchRows(panel, { symbols = TRACKED, sequence: withSequence 
     // benchmark the sequence models' magnitude forecasts must clear.
     const garch = timeSeriesPaths({ symbol, assetClass, bars: bs }, { structural: false });
     const dailyLog = bs.map((x, j) => (j && bs[j - 1].close > 0 && x.close > 0 ? Math.log(x.close / bs[j - 1].close) : null));
+    const squeeze = tournament ? squeezeFeatures(bs, { isStock }) : null;
     const logVolume = bs.map((x, j) => {
       const prior = bs.slice(Math.max(0, j - 20), j).map(y => y.volume).filter(v => v > 0);
       return x.volume > 0 && prior.length >= 10 ? Math.log(x.volume / (prior.reduce((a, v) => a + v, 0) / prior.length)) : null;
@@ -90,6 +129,7 @@ export function researchRows(panel, { symbols = TRACKED, sequence: withSequence 
       values.harDaily=har.d;values.harWeek=har.w;values.harMonth=har.m;
       values.ewmaVol=ewmaVol(returns);values.dailyVol=f.dailyVol;
       values.intradayRange=b.high>0 && b.low>0 && b.high>=b.low ? Math.log(b.high/b.low) : null;
+      if (squeeze) Object.assign(values, squeeze[i]);
       const d=dmap.get(previous), d1=dmap.get(offset(previous,-1));
       // Quantity distinguishes actual contracts from USD OI's mechanical price effect.
       values.oiQuantityChange1=logRatio(d?.oi_qty_close,d1?.oi_qty_close);

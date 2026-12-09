@@ -26,6 +26,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { decouplingChain, scoreDecoupling, DECOUPLING_UNIVERSE, hourStart } from './decoupling-watch.mjs';
 import { runMoveStep, MW } from './move-watch.mjs';
+import { runConsolidationStep } from './consolidation-watch.mjs';
 
 const HOUR = 3_600_000, DAY = 86_400_000;
 const FAPI = 'https://fapi.binance.com';
@@ -126,7 +127,7 @@ async function pool(items, n, fn, gapMs = 0) {
 }
 const newRecord = () => ({ n: 0, big: 0, kept: 0, baseSum: 0 });
 
-export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), log = console.log, gapMs = 60, fillGapMs = SW.fillGapMs, P = SW, MP = MW, moveWatch = true }) {
+export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), log = console.log, gapMs = 60, fillGapMs = SW.fillGapMs, P = SW, MP = MW, moveWatch = true, consolidationWatch = false }) {
   mkdirSync(join(dataDir, 'bars'), { recursive: true });
   const statePath = join(dataDir, 'state.json');
   const st = loadJson(statePath, {});
@@ -277,12 +278,20 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), log
     catch (e) { log(`move-watch failed: ${e?.stack || e}`); }
   }
 
+  // The consolidation and calm-creep watch (lab E052, DECISIONS L41 b and c) on the 8 tracked coins; its own bars,
+  // its own ledger; its failure never stops the stand-out watch.
+  let consolidation = null;
+  if (consolidationWatch) {
+    try { consolidation = await runConsolidationStep({ fetchJson, st, post, dataDir, now, log }); }
+    catch (e) { log(`consolidation-watch failed: ${e?.stack || e}`); }
+  }
+
   saveJson(statePath, st);
   const fmt = (f) => `${f.symbol} ${f.side > 0 ? '+' : '-'}z${Math.abs(f.excessZ).toFixed(1)}`;
   log(`standout-watch ${new Date(hourStart(now) - HOUR).toISOString()}: ${chain.evaluated}/${universe.length} coins evaluated, `
     + `new flags ${fresh.length} (${fresh.map(fmt).join(', ') || 'none'}), pushed ${pushedKeys.size} (today ${st.pushedToday}/${P.pushPerDay}), `
     + `scored ${scoredNow.length}, record ahead ${st.record.ahead.big}/${st.record.ahead.n} big, behind ${st.record.behind.big}/${st.record.behind.n} big`);
-  return { universe, fresh, chosen, pushed: [...pushedKeys], scoredNow, record: st.record, evaluated: chain.evaluated, moveUniverse, move };
+  return { universe, fresh, chosen, pushed: [...pushedKeys], scoredNow, record: st.record, evaluated: chain.evaluated, moveUniverse, move, consolidation };
 }
 
 async function fetchJsonLive(url, tries = 3) {
@@ -320,7 +329,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   const dataDir = process.env.STANDOUT_DATA_DIR || '/var/lib/fcs-standout-watch';
   const topic = process.env.NTFY_TOPIC;
   const push = process.env.STANDOUT_PUSH !== 'off';
-  runWatch({ fetchJson: fetchJsonLive, post: push && topic ? ntfyPoster(topic) : null, dataDir })
+  // The E052 step runs on the host unless CONSOLIDATION_WATCH=off; library callers (tests) opt in.
+  runWatch({ fetchJson: fetchJsonLive, post: push && topic ? ntfyPoster(topic) : null, dataDir, consolidationWatch: process.env.CONSOLIDATION_WATCH !== 'off' })
     .then(() => process.exit(0))
     .catch((e) => { console.error(`standout-watch failed: ${e?.stack || e}`); process.exit(1); });
 }

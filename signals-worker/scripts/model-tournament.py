@@ -77,8 +77,13 @@ GROUPS = {
     'funding': ['fundingRank'],
     'liquidity': ['bookImbalance', 'logDepth'],
     'supply': ['supplyGrowth30', 'supplyOverhang'],
+    # Lab E052 / DECISIONS L41 (a), 2026-12-09: where today's range and the week's box sit in the past year.
+    'squeeze': ['squeezeRank1', 'squeezeRank7', 'squeezeFlag7', 'squeezeVsNormal7'],
 }
-ALL_GROUPS = list(GROUPS) + ['leaders', 'calendar']
+# Fixed list, not list(GROUPS): "every input group" specs keep the model ids they were registered under when a
+# new group (squeeze, 2026-12-09) joins the menu.
+ALL_GROUPS = ['momentum', 'volatility', 'volume', 'market', 'lags', 'derivatives', 'funding', 'liquidity', 'supply',
+              'leaders', 'calendar']
 DAY = np.timedelta64(1, 'D')
 
 
@@ -123,6 +128,9 @@ def candidate_grid(target):
                 for c in (True, False) if not (s == 'trailing' and not c)]
         grid += [make('magnitude', 'harx', groups=g) for g in
                  ([], ['volume'], ['volatility'], ['derivatives', 'funding'], ['market'], ['calendar'])]
+        # Squeeze inputs (lab E052, L41 a): ranked on history by the weekly generator like every other entry;
+        # only forward forecasts can promote them. With weekday, the one input E052 Part B found helps size.
+        grid += [make('magnitude', 'harx', groups=g) for g in (['squeeze'], ['squeeze', 'calendar'])]
         # Calibrated toward the asset's class (2026-09-27, docs/MODEL_OVERFITTING.md).
         # The per-asset factor above is one mean over up to 730 fat-tailed
         # ratios, and measured walk-forward it is mostly noise: the
