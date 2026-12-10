@@ -80,6 +80,9 @@ def build_records(panel,cmc,hourly):
         for symbol in TRACKED+['CMC100','TRACKED_MEDIAN']:
             prices=cm if symbol=='CMC100' else data['BTC'] if symbol=='TRACKED_MEDIAN' else data[symbol]
             if any(m.shift(day,-n) not in prices for n in range(21)) or entry not in prices or end not in prices:continue
+            # The median reads every tracked coin, not just BTC. CoinGecko can return
+            # one day more history for some coins than others within a single run.
+            if symbol=='TRACKED_MEDIAN' and any(m.shift(day,-n) not in data[s] for s in TRACKED for n in range(21)):continue
             changes=[100*(prices[m.shift(day,-n)]['price']/prices[m.shift(day,-n-1)]['price']-1) for n in range(20)]
             target=float(np.median(list(individual.values()))) if symbol=='TRACKED_MEDIAN' else 100*(prices[end]['price']/prices[entry]['price']-1)
             ref=data['BTC'] if symbol in ['CMC100','TRACKED_MEDIAN'] else data[symbol]

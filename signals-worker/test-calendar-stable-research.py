@@ -41,6 +41,19 @@ class CalendarStable(unittest.TestCase):
   p=self.fixture();r,_=stable.build_records(p,{},None);proxy=r['TRACKED_MEDIAN'][0];targets=[next(x for x in r[s] if x['date']==proxy['date'])['target'] for s in stable.TRACKED]
   self.assertEqual(proxy['target'],float(np.median(targets)));self.assertEqual(proxy['majorityDown'],sum(x<0 for x in targets)>=4)
   past=[next(x for x in r[s] if x['date']==proxy['date'])['values']['ret1'] for s in stable.TRACKED];self.assertEqual(proxy['values']['ret1'],float(np.median(past)))
+ def test_coins_with_one_day_less_history_do_not_crash_the_median(self):
+  # 2026-12-08 00:01 UTC: CoinGecko returned 365 days for BTC and 364 for SOL,
+  # XRP, HYPE and ARB in one run. The median target checked only BTC's history,
+  # raised KeyError on the others, and the weekly summary was never published.
+  full,_=stable.build_records(self.fixture(),{},None)
+  p=self.fixture()
+  for s in ['SOL','XRP','HYPE','ARB']:p['assets'][s]=p['assets'][s][1:]
+  r,_=stable.build_records(p,{},None)
+  dates=lambda rs,k:[x['date'] for x in rs[k]]
+  # Exactly the one day that needed the missing observation goes; nothing is imputed.
+  self.assertEqual(dates(r,'TRACKED_MEDIAN'),dates(full,'TRACKED_MEDIAN')[1:])
+  self.assertEqual(r['TRACKED_MEDIAN'],full['TRACKED_MEDIAN'][1:])
+  self.assertEqual(dates(r,'BTC'),dates(full,'BTC'))
  def test_nested_model_selection_uses_only_matured_labels(self):
   rows=[{'date':stable.m.shift('2025-01-01',i),'targetDate':stable.m.shift('2025-01-01',i+1),'target':(-1)**i,'values':{}} for i in range(330)]
   original=stable.predictions;calls=[]
