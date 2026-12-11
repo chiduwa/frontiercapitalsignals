@@ -38,8 +38,9 @@ import {
 } from '../worker.js';
 import {
   recentPrints, latestReading, marketGauge, describeGauge, exhaustionAlertBody, hourLabel, tierOf, matchMarketCaps, tokenizedStockSymbols,
-  EXHAUSTION_PATH_RISK
+  EXHAUSTION_PATH_RISK, STRENGTH_EVIDENCE, marketMedian24, exhaustionStrength, strengthLabel, strengthShort
 } from './exhaustion-gauge.mjs';
+import { loadGaps, futuresGapFor } from './futures-gap.mjs';
 import { formatPct, formatPrice } from './price-change.mjs';
 import { combinePushes } from './push-batch.mjs';
 import { deliverSurgeBatch, loadPushedBars, sendPush, surgeBarKey } from './live-scan-delivery.mjs';
@@ -284,6 +285,23 @@ async function main() {
   if (!DRY_RUN) await scoreMatured(nowIso, priceBySymbol, closesBySymbol);
   const records = await loadLiveRecords();
 
+  // How many of the five warning signs each exhaustion cast carries (L42). The
+  // futures reading comes from the bot host; without it the grade is out of 4.
+  const exhaustionHits = fired.filter((f) => f.config.dir === -1);
+  try {
+    const gaps = await loadGaps(exhaustionHits.map((f) => f.features.at), { env, query: d1 });
+    const market = {};
+    for (const f of exhaustionHits) {
+      const at = f.features.at;
+      if (!(at in market)) market[at] = marketMedian24(barsBySymbol, at);
+      f.futuresGap = futuresGapFor(gaps[at], f.symbol);
+      f.marketMove24 = market[at];
+      f.strength = exhaustionStrength(f.features, { marketMove24: f.marketMove24, futuresGap: f.futuresGap });
+    }
+  } catch (e) {
+    console.error('strength grade failed (alerts go out without it):', e.message || e);
+  }
+
   // Log every cast, proven or not. This IS the learning loop — an unproven
   // configuration can only ever earn its way in by accumulating a real
   // forward record, and it cannot accumulate one if it is not cast.
@@ -293,12 +311,13 @@ async function main() {
         await d1(env, `
           INSERT INTO surge_signal_log
             (config_id, symbol, dir, cast_at, entry_price, horizon_hours, ratio, trade_ratio, bar_pct, liquidity, notified,
-             vol_z, bar_z, run24_z, liquidity_30d, market_cap)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+             vol_z, bar_z, run24_z, liquidity_30d, market_cap, strength, futures_gap, market_median24)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
           ON CONFLICT(config_id, symbol, cast_at) DO NOTHING`,
           [f.config.id, f.symbol, f.config.dir, f.features.at, f.features.close, f.config.horizonHours,
            f.features.ratio, f.features.tradeRatio, f.features.barPct, f.features.liquidity, 0,
-           f.features.volZ, f.features.barZ, f.features.run24Z, f.features.liquidity30d, f.features.marketCap]);
+           f.features.volZ, f.features.barZ, f.features.run24Z, f.features.liquidity30d, f.features.marketCap,
+           f.strength?.score ?? null, f.futuresGap ?? null, f.marketMove24 ?? null]);
       }
     });
   }
@@ -372,7 +391,8 @@ async function main() {
       const exhaustion = cfg.dir === -1;
       const message = exhaustion && bars
         ? exhaustionAlertBody(h, bars, gate.why, {
-            rulesFired: [e20Syms.has(h.symbol) && 'exhaustion20', calSyms.has(h.symbol) && 'exhaustion_calibrated'].filter(Boolean)
+            rulesFired: [e20Syms.has(h.symbol) && 'exhaustion20', calSyms.has(h.symbol) && 'exhaustion_calibrated'].filter(Boolean),
+            strength: h.strength
           })
         : `${h.symbol} just printed ${h.features.ratio.toFixed(1)}x its 48h median hourly volume`
           + `${h.features.tradeRatio != null ? ` on ${h.features.tradeRatio.toFixed(1)}x the trades` : ''}`
@@ -386,10 +406,10 @@ async function main() {
       const role = exhaustion ? (caution ? 'caution (large coin)' : held ? 'SELL WARNING, you hold it' : 'warning') : `strength ahead ~${cfg.horizonHours}h`;
       pending.push({
         symbol: h.symbol, cfg, h,
-        line: `${h.symbol}${last ? ` ${formatPrice(last)}` : ''}: ${cfg.label.toLowerCase()}, ${role}. The ${hourLabel(h.features.at)} closed ${formatPct(h.features.barPct)}`
+        line: `${h.symbol}${last ? ` ${formatPrice(last)}` : ''}: ${cfg.label.toLowerCase()}, ${h.strength ? `${strengthShort(h.strength)}, ` : ''}${role}. The ${hourLabel(h.features.at)} closed ${formatPct(h.features.barPct)}`
           + `${Number.isFinite(h.features.volZ) ? ` on volume ${h.features.volZ.toFixed(1)} sd above its 30-day norm` : ''} (${h.features.ratio.toFixed(1)}x its 48h median).`,
         push: {
-          title: `${h.symbol}: ${exhaustion ? (caution ? 'caution, ' : held ? 'sell warning, ' : '') + cfg.label.toLowerCase() : cfg.label}`,
+          title: `${h.symbol}: ${exhaustion ? (caution ? 'caution, ' : held ? 'sell warning, ' : '') + cfg.label.toLowerCase() : cfg.label}${h.strength ? `, ${strengthLabel(h.strength)}` : ''}`,
           message,
           priority: exhaustion && !caution ? 'high' : 'default',
           tags: [exhaustion ? 'warning' : 'chart_with_upwards_trend']
@@ -406,6 +426,9 @@ async function main() {
       noun: exhaustionOnly ? 'Volume exhaustion' : 'Volume signals',
       footer: [
         exhaustionOnly ? 'Read: weakness ahead over about a day on mid-size and thin coins; on the largest coins only a caution. Every print is listed under Recent exhaustion prints on the signals page.' : '',
+        pending.some((p) => p.h.strength)
+          ? `Strength counts the warning signs an alert carries. An ordinary hour is lower three days later ${Math.round(STRENGTH_EVIDENCE.ordinaryLower72 * 100)}% of the time. At every strength about ${Math.round(STRENGTH_EVIDENCE.run20 * 10)} in 10 still traded 20% higher at some point within two weeks.`
+          : '',
         // The caution a single alert carries must survive batching (Codex audit 2026-10-12).
         pending.some((p) => p.cfg.dir === -1)
           ? `Not a short entry: upside can continue. In pooled historical research, about ${Math.round(EXHAUSTION_PATH_RISK.all.ran85 * 10)} in 10 eligible signals saw the futures MARK price at least 8.5% above a modeled perpetual entry at the open 5 minutes after the signal hour closed, at some point in the following 24 hours. This measures an any-time excursion, not whether it preceded a decline or movement from this notification's current price.`

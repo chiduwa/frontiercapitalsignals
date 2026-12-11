@@ -1579,7 +1579,20 @@ CREATE TABLE IF NOT EXISTS surge_signal_log (
   followup_state TEXT,
   followup_vol1 REAL,
   followup_move1_pct REAL,
+  -- The strength grade an exhaustion cast was given and what it read (migration 0064).
+  strength INTEGER,
+  futures_gap REAL,
+  market_median24 REAL,
   UNIQUE (config_id, symbol, cast_at)
+);
+
+-- Each coin's Binance premium index at every hour's close, written by the bot
+-- host for live-scan's strength grade (migration 0064, scripts/futures-gap.mjs).
+CREATE TABLE IF NOT EXISTS futures_gap_hourly (
+  hour TEXT PRIMARY KEY,
+  n INTEGER NOT NULL,
+  gaps_json TEXT NOT NULL,
+  created_at TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_surge_log_open ON surge_signal_log(outcome, cast_at);

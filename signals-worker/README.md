@@ -304,7 +304,7 @@ Runs hourly over every Binance-global USDT pair (about 480 since 2026-09-26; 250
 
 `surge_config_status` carries each configuration's standing and the reason it is or is not currently allowed to speak, recomputed from `surge_signal_log` every run so it can never drift from the evidence. Scoring is directional against a 1% deadband, so a market that never moved credits neither side rather than flattering whichever was called.
 
-The alert says what the evidence says: **a warning not to chase, not an entry.**
+The alert says what the evidence says: **a warning not to chase, not an entry.** Since 2026-12-11 it also carries a strength from 0 to 5 with its record ([docs/EXHAUSTION_STRENGTH.md](docs/EXHAUSTION_STRENGTH.md)).
 
 ## Continuous quant strategy research
 

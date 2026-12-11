@@ -251,7 +251,8 @@ export function formatSummary(summary, { symbol = null } = {}) {
   lines.push(`${symbol ? symbol + ' ' : ''}${formatPrice(summary.price)} now.`);
   lines.push(...formatLadder(summary.ladder));
   if (summary.agreement === 'mixed') {
-    lines.push('  (these disagree: the move reversed inside the window, so pick the horizon you are trading.)');
+    // Not "the move reversed": after a fall that wording pointed the wrong way (lab E054, owner decision L42).
+    lines.push('  (these disagree: the price has moved both ways. That alone does not mean it has turned.)');
   }
   const range = formatRange(summary.range);
   if (range) lines.push(range);

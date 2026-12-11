@@ -1,0 +1,12 @@
+[Unit]
+Description=Futures gap 20 seconds after every hour UTC (before the live scan reads it, about 4 minutes past)
+Documentation=https://github.com/chiduwa/frontiercapitalsignals/blob/main/signals-worker/scripts/futures-gap.mjs
+
+[Timer]
+OnCalendar=*:00:20 UTC
+AccuracySec=1s
+Persistent=false
+Unit=fcs-futures-gap.service
+
+[Install]
+WantedBy=timers.target

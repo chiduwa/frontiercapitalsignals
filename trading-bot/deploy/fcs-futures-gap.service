@@ -1,0 +1,36 @@
+[Unit]
+Description=FrontierCapitalSignals: hourly futures gap (every Binance perp against spot, for the strength grade on exhaustion alerts)
+Documentation=https://github.com/chiduwa/frontiercapitalsignals/blob/main/signals-worker/scripts/futures-gap.mjs
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Reads the public premium index of about 515 perpetuals at the hour's close and
+# writes one D1 row (futures_gap_hourly) for the live scan, which runs where
+# Binance's futures API is blocked. Owner decision L42 (fcs-forecasting-lab,
+# 2026-12-11), evidence E056. No orders, no pushes, not under any trading lock.
+Type=oneshot
+User=fcsbot
+Group=fcsbot
+WorkingDirectory=/opt/fcs/signals-worker
+EnvironmentFile=/etc/fcs-trading-bot.env
+ExecStart=/usr/bin/node scripts/futures-gap.mjs
+TimeoutStartSec=180
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=fcs-futures-gap

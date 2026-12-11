@@ -309,16 +309,93 @@ export function runPosition(symbol, bars, f) {
     + `Prints this deep into a run have faded more (median ${formatPct(ev.medianExcess24)} against the market over a day) but about 1 in ${oneIn(ev.ripShare24)} kept running 20% or more past it.`;
 }
 
+// ---- strength --------------------------------------------------------------
+// Owner decision L42 (2026-12-11; fcs-forecasting-lab E054 and E056): how many of
+// five warning signs an exhaustion alert carries. One point each for volume 100x
+// normal, an hour up 10%, a thin coin, a market that is not already up 2.5% on the
+// day, and futures at least 0.69% below spot; one point off when futures sit above
+// spot. The gap cutoffs are 2023-24's lowest and highest fifths.
+//
+// It grades how often the coin is lower three days later. It does NOT say how far
+// the coin may run first: about 4 in 10 trade 20% higher within two weeks at every
+// strength, which is why the text says so and never calls it a short.
+// Deepest-book coins ('major') get no grade: there were too few to grade.
+export const STRENGTH_RULES = Object.freeze({ hugeVolume: 100, bigHourPct: 10, thinLiquidity: 33_000, marketRise24: 0.025, gapBelow: -0.00686, gapAbove: 0.00048 });
+// Every alert the current rules would have pushed on thin and mid-size coins,
+// delisted included, index = strength. Coins with a futures reading grade 0 to 5
+// (0 and 1 behave alike and are pooled), the rest 0 to 4.
+export const STRENGTH_EVIDENCE = Object.freeze({
+  period: 'Jan 2023 to Oct 2026', ordinaryLower72: 0.55, run20: 0.41,
+  withFutures: [{ n: 2959, lower72: 0.66 }, { n: 2959, lower72: 0.66 }, { n: 1855, lower72: 0.74 }, { n: 1573, lower72: 0.80 }, { n: 988, lower72: 0.83 }, { n: 401, lower72: 0.87 }],
+  spotOnly: [{ n: 527, lower72: 0.64 }, { n: 2584, lower72: 0.72 }, { n: 3693, lower72: 0.75 }, { n: 1953, lower72: 0.82 }, { n: 793, lower72: 0.85 }]
+});
+
+// The typical coin's move over the 24 hours to the close of the bar that opened at
+// `at`: the median coin that traded $20k+ in both hours, as a fraction.
+export function marketMedian24(barsBySymbol, at, { minCoins = 20, minVolume = 20_000 } = {}) {
+  const t = Date.parse(at);
+  const from = new Date(t - 24 * 3_600_000).toISOString();
+  const moves = [];
+  for (const bars of Object.values(barsBySymbol || {})) {
+    if (!Array.isArray(bars)) continue;
+    let a = null, b = null;
+    for (let i = bars.length - 1; i >= 0 && !(a && b); i--) {
+      if (bars[i].openTime === at) b = bars[i];
+      else if (bars[i].openTime === from) a = bars[i];
+      else if (bars[i].openTime < from) break;
+    }
+    if (a && b && a.close > 0 && b.close > 0 && a.quoteVolume >= minVolume && b.quoteVolume >= minVolume) moves.push(b.close / a.close - 1);
+  }
+  if (moves.length < minCoins) return null;
+  moves.sort((x, y) => x - y);
+  const m = moves.length >> 1;
+  return moves.length % 2 ? moves[m] : (moves[m - 1] + moves[m]) / 2;
+}
+
+export function exhaustionStrength(f, { marketMove24 = null, futuresGap = null } = {}) {
+  const tier = tierOf(f?.liquidity30d, f?.marketCap);
+  if (!f || tier == null || tier === 'major') return null;
+  const R = STRENGTH_RULES;
+  const hasGap = Number.isFinite(futuresGap);
+  const parts = {
+    volume: f.ratio >= R.hugeVolume,
+    hour: f.barPct >= R.bigHourPct,
+    thin: f.liquidity30d < R.thinLiquidity,
+    market: Number.isFinite(marketMove24) ? marketMove24 <= R.marketRise24 : null,
+    gap: hasGap ? (futuresGap <= R.gapBelow ? 1 : futuresGap >= R.gapAbove ? -1 : 0) : null
+  };
+  const max = hasGap ? 5 : 4;
+  const score = Math.max(0, [parts.volume, parts.hour, parts.thin, parts.market].filter(Boolean).length + (parts.gap ?? 0));
+  const record = (hasGap ? STRENGTH_EVIDENCE.withFutures : STRENGTH_EVIDENCE.spotOnly)[score];
+  return { score, max, parts, futuresGap: hasGap ? futuresGap : null, marketMove24: Number.isFinite(marketMove24) ? marketMove24 : null, record };
+}
+
+export const strengthLabel = (s) => `strength ${s.score}/${s.max}`;
+export const strengthShort = (s) => `${strengthLabel(s)} (past alerts like it: lower in 3 days ${Math.round(s.record.lower72 * 100)}% of the time)`;
+
+export function strengthLines(s) {
+  const E = STRENGTH_EVIDENCE;
+  const yes = (v) => (v == null ? 'not known' : v ? 'yes' : 'no');
+  const g = s.futuresGap;
+  const gap = g == null ? 'futures well below spot (no futures reading)'
+    : `futures well below spot (${s.parts.gap === 1 ? 'yes' : s.parts.gap === -1 ? 'no, above it, which takes one off' : 'no'}${s.parts.gap === -1 ? '' : `: ${Math.abs(g * 100).toFixed(2)}% ${g < 0 ? 'below' : 'above'}`})`;
+  return [
+    `Strength ${s.score} of ${s.max}. Past alerts like it were lower three days later ${Math.round(s.record.lower72 * 100)}% of the time (${s.record.n.toLocaleString('en-US')} since 2023; an ordinary hour: ${Math.round(E.ordinaryLower72 * 100)}%). About ${Math.round(E.run20 * 10)} in 10 still traded 20% higher at some point within two weeks.`,
+    `The signs: volume 100x normal (${yes(s.parts.volume)}), hour up 10% (${yes(s.parts.hour)}), thinly traded (${yes(s.parts.thin)}), market not up 2.5% on the day (${yes(s.parts.market)}), ${gap}.`
+  ];
+}
+
 // The message every exhaustion alert carries: the print with its anchors
 // stated, the move since then as a ladder, and what has followed prints like
 // it, taken from the measured record for coins of the same size.
-export function exhaustionAlertBody(h, bars, gateWhy, { rulesFired = [], nowTs = Date.now() } = {}) {
+export function exhaustionAlertBody(h, bars, gateWhy, { rulesFired = [], nowTs = Date.now(), strength = null } = {}) {
   const f = h.features;
   const idx = bars.length - 2;
   const tier = tierOf(f.liquidity30d, f.marketCap) || 'mid';
   const r24 = runPct(bars, idx, 24);
   const lines = [];
   lines.push(`${h.symbol} ${formatPrice(bars[bars.length - 1].close)} now.`);
+  if (strength && tier !== 'major') lines.push(...strengthLines(strength), '');
   lines.push(`The ${hourLabel(f.at)} closed ${formatPct(f.barPct)} (open to close)`
     + (Number.isFinite(f.volZ) ? ` on volume ${f.volZ.toFixed(1)} standard deviations above its own 30-day norm` : '')
     + ` and ${f.ratio.toFixed(1)}x its 48h median`

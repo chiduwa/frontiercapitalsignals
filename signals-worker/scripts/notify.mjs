@@ -319,6 +319,41 @@ export async function checkAndNotifyConfidentMoves(env, nowIso, signals, calibra
   return sent;
 }
 
+// What followed past falls of 10%+ in six hours (2026-12-11, owner decision L42,
+// fcs-forecasting-lab E054). These replace the words "now reversing", which fired
+// whenever the 1, 3, 6 and 24-hour changes disagreed. After a fall that usually
+// means the coin is still up on the day, so the fall is a pump being given back,
+// and those bounced LESS: higher three days later 38% of the time, against 57%.
+// Measured on prices sampled hourly, as production sees them: 22,168 falls (the
+// first each day) on every Binance perpetual trading $1M+ a day, delisted
+// included, Nov 2022 to Nov 2026. lowerLow: share that traded below the six-hour
+// low again within three days, by how far back toward the six-hour high it was:
+// [up to this far back, share, falls].
+export const FALL_EVIDENCE = Object.freeze({
+  pump: { n: 5170, higher72: 0.38, lowerLow: [[0.10, 0.99, 4550], [0.25, 0.93, 490], [Infinity, 0.82, 130]] },
+  day: { n: 16998, higher72: 0.57, lowerLow: [[0.10, 0.99, 16047], [0.25, 0.68, 657], [Infinity, 0.25, 294]] },
+  lowerLowAll: 0.97
+});
+
+export function fallReading(summary, windowHours = 6) {
+  const day = summary?.rungs?.find((r) => r.minutes === 1440);
+  const range = summary?.range;
+  if (!day || !Number.isFinite(range?.position)) return null;
+  const pump = day.pct > 0;
+  const e = pump ? FALL_EVIDENCE.pump : FALL_EVIDENCE.day;
+  const pct = (x) => `${Math.round(x * 100)}%`;
+  const n = e.n.toLocaleString('en-US');
+  const [, lower, lowerN] = e.lowerLow.find(([top]) => range.position < top);
+  return {
+    pump,
+    line: pump ? `giving back a pump, still ${formatPct(day.pct)} on the day` : '',
+    text: (pump
+      ? `Giving back a pump: it is still ${formatPct(day.pct)} on the day. Past falls like this were higher three days later ${pct(e.higher72)} of the time (${n} since late 2022), against ${pct(FALL_EVIDENCE.day.higher72)} when the coin was down on the day too.`
+      : `It is down on the day too. Past falls like this were higher three days later ${pct(e.higher72)} of the time (${n} since late 2022), but only 48% in 2026, so treat it as a coin flip.`)
+      + ` It has come ${pct(range.position)} of the way back from its ${windowHours}h low to its ${windowHours}h high. From there, the price went under that low within three days ${pct(lower)} of the time${lowerN < 1000 ? ` (only ${lowerN} cases)` : ''}.`
+  };
+}
+
 // User-requested 2026-08-24, broadening the original "hacked" ask: "any
 // breach or negative news that usually disrupts an asset/the entire
 // market" -- extremely good news is the flip side of the same request
@@ -410,20 +445,21 @@ export async function checkAndNotifySuddenMoves(env, nowIso, windowHours = 6, cr
       rangeWindowMin: windowHours * 60
     });
     const detail = summary ? `\n\n${formatSummary(summary, { symbol: m.symbol })}` : '';
-    const reversing = summary && summary.agreement === 'mixed';
+    const mixed = summary && summary.agreement === 'mixed';
+    const fall = dir === -1 && m.assetClass === 'crypto' ? fallReading(summary, windowHours) : null;
     const value = `${dir}@${dateBucket}`;
     if (!(await isNewNotification(env, 'suddenmove', m.symbol, value))) continue;
     const ladder = summary ? summary.rungs.map((r) => `${r.label} ${formatPct(r.pct)}`).join(', ') : '';
-    pending.push({ symbol: m.symbol, value,
-      line: `${m.symbol} ${formatPct(m.pct)} over ${windowHours}h${reversing ? ', now reversing' : ''}`
-        + `${summary ? ` — ${formatPrice(summary.price)} now (${ladder})` : ''}`,
+    pending.push({ symbol: m.symbol, value, fall,
+      line: `${m.symbol} ${formatPct(m.pct)} over ${windowHours}h${fall?.line ? `, ${fall.line}` : ''}`
+        + `${summary ? `; ${formatPrice(summary.price)} now (${ladder})` : ''}`,
       push: {
-      title: reversing
-        ? `${m.symbol}: ${formatPct(m.pct)} over ${windowHours}h, now reversing`
+      title: mixed
+        ? `${m.symbol}: ${formatPct(m.pct)} over ${windowHours}h${fall?.pump ? ', giving back a pump' : ''}`
         : `${m.symbol}: post-move ${dir === 1 ? 'spike' : 'drop'} detected`,
       message: `Observed after the move: ${m.symbol} (${m.assetClass}) changed ${formatPct(m.pct)} `
         + `measured against its price ~${windowHours}h ago.${detail}\n\n`
-        + 'This does not predict continuation or reversal and is not an entry/exit signal; '
+        + (fall ? `${fall.text}\n\nThose are odds from past falls, not an entry/exit signal; ` : 'This does not predict continuation or reversal and is not an entry/exit signal; ')
         + 'check verified news, liquidity, spread, and volume before acting.',
       priority: dir === 1 ? 'high' : 'urgent',
       tags: [dir === 1 ? 'rocket' : 'warning'],
@@ -435,7 +471,9 @@ export async function checkAndNotifySuddenMoves(env, nowIso, windowHours = 6, cr
   if (pending.length) {
     const push = combinePushes(pending, {
       noun: 'Post-move',
-      footer: `Observed after the moves, each against its price ~${windowHours}h ago. This does not predict continuation or reversal and is not an entry/exit signal; `
+      footer: `Observed after the moves, each against its price ~${windowHours}h ago. `
+        + (pending.some((p) => p.fall) ? `Past falls like these were higher three days later ${Math.round(FALL_EVIDENCE.pump.higher72 * 100)}% of the time when giving back a pump, ${Math.round(FALL_EVIDENCE.day.higher72 * 100)}% when down on the day too, and the price went under its six-hour low within three days ${Math.round(FALL_EVIDENCE.lowerLowAll * 100)}% of the time. ` : '')
+        + 'This does not predict continuation or reversal and is not an entry/exit signal; '
         + 'check verified news, liquidity, spread, and volume before acting.'
     });
     await sendNtfy(env.NTFY_TOPIC, push);

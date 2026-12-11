@@ -285,6 +285,18 @@ sudo systemctl enable --now fcs-market-log.timer
 sudo systemctl start fcs-market-log.service && journalctl -u fcs-market-log -n 3 --no-pager
 ```
 
+## Futures gap (added 2026-12-11)
+
+`fcs-futures-gap.timer` (hourly, :00:20 UTC) runs `signals-worker/scripts/futures-gap.mjs`: every Binance perpetual's
+premium index at the hour's close, one D1 row (`futures_gap_hourly`), for the strength grade on exhaustion alerts
+(`signals-worker/docs/EXHAUSTION_STRENGTH.md`). Public data in, no orders or pushes. It waits for the next minute when
+this address has used over 1,500 of Binance's 2,400 weight, and stops on a 429.
+
+```sh
+sudo systemctl enable --now fcs-futures-gap.timer
+sudo systemctl start fcs-futures-gap.service && journalctl -u fcs-futures-gap -n 3 --no-pager
+```
+
 ## Flash-risk shadow (added 2026-12-03)
 
 `fcs-flash-shadow.timer` (hourly, :02 UTC) runs `signals-worker/scripts/flash-shadow.mjs`. Owner decisions L27 (a) and
