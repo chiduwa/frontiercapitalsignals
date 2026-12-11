@@ -297,6 +297,23 @@ sudo systemctl enable --now fcs-futures-gap.timer
 sudo systemctl start fcs-futures-gap.service && journalctl -u fcs-futures-gap -n 3 --no-pager
 ```
 
+## Burst watch (added 2026-12-11)
+
+`fcs-burst-watch.timer` (every 5 minutes, 15 seconds after the candle closes) runs `signals-worker/scripts/burst-watch.mjs`.
+Owner decision L43, forecasting lab E057. It pushes the first sudden burst out of a quiet day on any crypto perpetual:
+20 times normal volume and 3% up in 15 minutes after a day with a range of 20% or less, when a frozen score says the odds
+of a 50% day are about double an ordinary burst's. At most 7 a day. Past odds for a push (April to December 2026): 7% rose
+50% within 24 hours, 14% rose 30%, 7% fell 20%, and 65% were lower a day later. It is a heads-up, not a signal to trade.
+
+Files in `/var/lib/fcs-burst-watch`: `state.json`, `fires-YYYY-MM.ndjson` (every burst, pushed or not), `scored-YYYY-MM.ndjson`
+(what followed) and `deliveries-YYYY-MM.ndjson` (pushes that needed a retry). Pushes stop by themselves, with one message,
+once 150 have been scored over 20 days and the record is clearly worse than an ordinary burst's. `BURST_PUSH=off` mutes it.
+
+```sh
+sudo systemctl enable --now fcs-burst-watch.timer
+sudo systemctl start fcs-burst-watch.service && journalctl -u fcs-burst-watch -n 3 --no-pager
+```
+
 ## Flash-risk shadow (added 2026-12-03)
 
 `fcs-flash-shadow.timer` (hourly, :02 UTC) runs `signals-worker/scripts/flash-shadow.mjs`. Owner decisions L27 (a) and

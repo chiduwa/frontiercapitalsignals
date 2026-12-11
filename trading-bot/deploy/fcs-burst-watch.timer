@@ -1,0 +1,13 @@
+[Unit]
+Description=Burst watch every five minutes, 15 seconds after the 5-minute candle closes
+Documentation=https://github.com/chiduwa/frontiercapitalsignals/blob/main/signals-worker/scripts/burst-watch.mjs
+
+[Timer]
+# Usually 3 Binance calls (weight 3); a closer look costs 2 per coin that rose 2% in 15 minutes, 60 coins at most.
+OnCalendar=*:00/5:15 UTC
+AccuracySec=1s
+Persistent=false
+Unit=fcs-burst-watch.service
+
+[Install]
+WantedBy=timers.target
