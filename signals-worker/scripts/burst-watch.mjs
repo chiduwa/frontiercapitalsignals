@@ -17,6 +17,10 @@
 //
 // Every burst is logged, pushed or not, and scored after 24 hours (fires-, scored-YYYY-MM.ndjson); pushes quote the
 // record. If the record falls clearly below an ordinary burst's, pushing stops and one message says so.
+//
+// Codex review (2026-12-12): the pushed record is scored from the ask when the push actually went out, not from the
+// candle after the burst, so a retried push gets no credit for a move before it arrived. Pushes also stop if, after 150
+// scored, they rose 30% no more often than the bursts below the line over the same days.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -119,9 +123,9 @@ export function risers(prices, ref, lastFire, boundary, P = BW) {
 }
 
 // What followed, from the candle after the burst.
-export function outcome(bars, P = BW) {
+export function outcome(bars, P = BW, entry = null) {
   if (bars.length < P.scoreBars - 8) return null;
-  const e = bars[0].o;
+  const e = entry > 0 ? entry : bars[0].o;
   return { entry: e, up: Math.max(...bars.map((b) => b.hi)) / e - 1, down: Math.min(...bars.map((b) => b.lo)) / e - 1, day: bars[bars.length - 1].c / e - 1 };
 }
 
@@ -143,16 +147,19 @@ export function wilsonHigh(k, n, z = 1.96) {
   return (p + (z * z) / (2 * n) + z * Math.sqrt((p * (1 - p)) / n + (z * z) / (4 * n * n))) / d;
 }
 
-// On until the live record is clearly worse than an ordinary burst's.
-export function gateOn(rec, P = BW) {
+// On until the live record is clearly worse than an ordinary burst's, or no better than the bursts below the line
+// over the same days.
+export function gateOn(rec, other = null, P = BW) {
   if (!rec || rec.n < P.gate.minScored || rec.days.length < P.gate.minDays) return true;
-  return wilsonHigh(rec.up30, rec.n) >= P.gate.floor;
+  if (wilsonHigh(rec.up30, rec.n) < P.gate.floor) return false;
+  if (other?.n >= P.gate.minScored && rec.up30 / rec.n <= other.up30 / other.n) return false;
+  return true;
 }
 
 const oneIn = (x) => `1 in ${Math.round(1 / x)}`;
 const money = (x) => `$${x >= 1 ? x.toFixed(x >= 100 ? 1 : 3) : Number(x.toPrecision(4)).toString().includes('e') ? x.toFixed(10).replace(/0+$/, '') : Number(x.toPrecision(4))}`;
 
-export function burstAlert(f, record = null, { last = false, H = HISTORY, P = BW } = {}) {
+export function burstAlert(f, record = null, { last = false, other = null, H = HISTORY, P = BW } = {}) {
   const coin = f.symbol.replace(/USDT$/, '');
   const at = new Date(f.t + MIN5).toISOString().slice(11, 16);
   const name = coin.replace(/[^\x20-\x7E]/g, '') || 'A coin';
@@ -163,7 +170,8 @@ export function burstAlert(f, record = null, { last = false, H = HISTORY, P = BW
     `Past bursts this strong (${H.n.toLocaleString('en-US')} since ${H.since}), over the next 24 hours: ${oneIn(H.up50)} rose 50% or more, ${oneIn(H.up30)} rose 30% or more, and ${oneIn(H.down20)} fell 20% or more. `
       + `A day later ${Math.round((1 - H.higher) * 100)}% were lower, and buying every one made nothing after costs.`,
     r?.n
-      ? `This alert so far (since 12-11): ${r.n} scored, ${r.up50} rose 50% or more, ${r.up30} rose 30% or more, ${r.down20} fell 20% or more.`
+      ? `This alert so far (since 12-11, from the price when each push went out): ${r.n} scored, ${r.up50} rose 50% or more, ${r.up30} rose 30% or more, ${r.down20} fell 20% or more.`
+        + (other?.n ? ` Weaker bursts over the same days: ${other.n} scored, ${other.up30} rose 30% or more.` : '')
       : 'This alert is new (12-11), so it has no record of its own yet.',
     '',
     'A heads-up that a big move may be starting, not a buy signal.'
@@ -181,6 +189,7 @@ function saveJson(p, v) { const tmp = `${p}.tmp`; writeFileSync(tmp, JSON.string
 const limited = (e) => /RATE LIMITED|GEOBLOCKED/.test(String(e?.message));
 
 export async function runBurstWatch({ fetchJson, post, dataDir, now = Date.now(), log = console.log, P = BW, M = MODEL }) {
+  const started = Date.now();
   mkdirSync(dataDir, { recursive: true });
   const statePath = join(dataDir, 'state.json');
   const st = loadJson(statePath, {});
@@ -233,11 +242,11 @@ export async function runBurstWatch({ fetchJson, post, dataDir, now = Date.now()
   // Phone: retries first, then the strongest of this run.
   const strong = fires.filter((f) => f.p != null && f.p >= M.threshold).sort((a, b) => b.p - a.p);
   for (const f of strong) f.strong = true;
-  const on = gateOn(st.record.pushed, P);
+  const on = gateOn(st.record.pushed, st.record.other, P);
   if (!on && !st.gateOff && post) {
     try {
       const r = st.record.pushed;
-      await post({ title: 'Burst alerts switched off', message: `Of ${r.n} burst alerts scored, ${r.up30} rose 30% or more within a day. That is clearly worse than an ordinary burst, so these alerts have stopped. They are still logged and scored.`, tags: 'mute' });
+      await post({ title: 'Burst alerts switched off', message: `Of ${r.n} burst alerts scored, ${r.up30} rose 30% or more within a day, against ${st.record.other.up30} of ${st.record.other.n} weaker bursts over the same days. That is no better than an ordinary burst, so these alerts have stopped. They are still logged and scored.`, tags: 'mute' });
       st.gateOff = now;
     } catch (e) { log(`burst-watch push failed: ${e.message || e}`); }
   }
@@ -249,31 +258,40 @@ export async function runBurstWatch({ fetchJson, post, dataDir, now = Date.now()
     if (!post || !on) continue;
     if (st.sentToday >= P.perDay) { over++; continue; }
     try {
-      await post(burstAlert(f, st.record.pushed, { last: st.sentToday + 1 >= P.perDay, P }));
+      await post(burstAlert(f, st.record.pushed, { last: st.sentToday + 1 >= P.perDay, other: st.record.other, P }));
       st.sentToday++; sent++; f.pushed = true;
+      let q = null;
+      try { q = await fetchJson(`${FAPI}/fapi/v1/ticker/bookTicker?symbol=${encodeURIComponent(f.symbol)}`); } catch (e) { log(`burst-watch quote ${f.symbol}: ${e.message || e}`); }
+      const d = { deliveredAt: now + (Date.now() - started), bid: Number(q?.bidPrice) > 0 ? Number(q.bidPrice) : null, ask: Number(q?.askPrice) > 0 ? Number(q.askPrice) : null };
+      Object.assign(f, d);
       const o = st.open.find((x) => x.symbol === f.symbol && x.t === f.t);
-      if (o) { o.pushed = true; append(dataDir, 'deliveries', now, { symbol: f.symbol, t: f.t, at: new Date(now).toISOString() }); }
+      if (o) Object.assign(o, { pushed: true }, d);
+      append(dataDir, 'deliveries', now, { symbol: f.symbol, t: f.t, ...d, at: new Date(d.deliveredAt).toISOString(), retry: !!o });
     } catch (e) { st.pending.push(f); log(`burst-watch push failed: ${e.message || e}`); }
   }
   for (const f of fires) {
     append(dataDir, 'fires', now, { ...f, strong: !!f.strong, pushed: !!f.pushed, loggedAt: new Date(now).toISOString() });
-    st.open.push({ symbol: f.symbol, t: f.t, p: f.p, strong: !!f.strong, pushed: !!f.pushed });
+    st.open.push({ symbol: f.symbol, t: f.t, p: f.p, strong: !!f.strong, pushed: !!f.pushed, deliveredAt: f.deliveredAt ?? null, ask: f.ask ?? null });
   }
   for (const [s, t] of Object.entries(st.lastFire)) if (now - t > 2 * DAY) delete st.lastFire[s];
   saveJson(statePath, st);                    // before scoring, so a failure below cannot repeat a push
 
   // Score bursts whose 24 hours have closed, a few per run.
   let scored = 0;
-  const due = st.open.filter((o) => now >= o.t + (P.scoreBars + 2) * MIN5).slice(0, 10);
+  // The research record runs from the candle after the burst; a push's own record from the ask when it went out.
+  const sent0 = (o) => (o.pushed && o.deliveredAt ? Math.floor(o.deliveredAt / MIN5) * MIN5 + MIN5 : o.t + MIN5);
+  const due = st.open.filter((o) => now >= Math.max(o.t + MIN5, sent0(o)) + (P.scoreBars + 1) * MIN5).slice(0, 10);
   for (const o of due) {
-    let out = null;
-    try { out = outcome(toBars(await klines(o.symbol, `startTime=${o.t + MIN5}&limit=${P.scoreBars}`), now), P); }
-    catch (e) { log(`burst-watch scoring ${o.symbol}: ${e.message || e}`); if (limited(e)) break; }
-    if (!out && now - o.t < P.giveUpMs) continue;
+    let out = null, got = null;
+    try {
+      out = outcome(toBars(await klines(o.symbol, `startTime=${o.t + MIN5}&limit=${P.scoreBars}`), now), P);
+      if (o.pushed) got = sent0(o) === o.t + MIN5 && !(o.ask > 0) ? out : outcome(toBars(await klines(o.symbol, `startTime=${sent0(o)}&limit=${P.scoreBars}`), now), P, o.ask);
+    } catch (e) { log(`burst-watch scoring ${o.symbol}: ${e.message || e}`); if (limited(e)) break; }
+    if ((!out || (o.pushed && !got)) && now - o.t < P.giveUpMs) continue;
     if (out) {
-      if (o.pushed) addOutcome(st.record.pushed, out, o.t);
+      if (o.pushed && got) addOutcome(st.record.pushed, got, o.t);
       addOutcome(o.strong ? st.record.strong : st.record.other, out, o.t);
-      append(dataDir, 'scored', now, { ...o, ...out, scoredAt: new Date(now).toISOString() });
+      append(dataDir, 'scored', now, { ...o, ...out, delivered: got, scoredAt: new Date(now).toISOString() });
       scored++;
     }
     st.open.splice(st.open.indexOf(o), 1);

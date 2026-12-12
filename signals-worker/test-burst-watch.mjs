@@ -107,6 +107,7 @@ function market({ burst = ['AAAUSDT'], supply = '100000', now = T } = {}) {
     if (m.limitAt && url.includes(m.limitAt)) throw new Error('RATE LIMITED: HTTP 429');
     if (u.pathname.endsWith('exchangeInfo')) return { symbols: names.map((b) => ({ symbol: `${b}USDT`, baseAsset: b, quoteAsset: 'USDT', contractType: 'PERPETUAL', status: 'TRADING', underlyingType: 'COIN' })) };
     if (u.pathname.endsWith('ticker/price')) return names.map((b) => ({ symbol: `${b}USDT`, price: String(burst.includes(`${b}USDT`) ? 100 * m.up : 100) }));
+    if (u.pathname.endsWith('bookTicker')) return { bidPrice: '104.9', askPrice: '105.1' };
     if (u.pathname.endsWith('openInterestHist')) return m.oiFails ? [] : [{ timestamp: m.now - 20 * 60_000, sumOpenInterest: '30000', CMCCirculatingSupply: supply }];
     if (u.pathname.endsWith('klines')) {
       const open = Math.floor(m.now / MIN5) * MIN5 - MIN5;
@@ -138,12 +139,24 @@ test('one burst, one push, then 24 hours of silence; scored after a day and quot
   assert.equal(sent.length, 1);
   const [f] = lines(d, 'fires');
   assert.ok(f.pushed && f.strong && f.p >= MODEL.threshold && f.why === null && Math.abs(f.oicap - 0.3) < 1e-9 && Math.abs(f.cap - 1e7) < 1e-6);
-  m.up = 1; m.now = T - MIN5 + (288 + 2) * MIN5 + 20_000;
+  m.up = 1; m.now = T + (288 + 2) * MIN5 + 20_000;
   const later = await runBurstWatch({ ...m, post, dataDir: d, log: () => {} });
   assert.equal(later.scored, 1);
   assert.deepEqual([later.state.record.pushed.n, later.state.record.pushed.up50, later.state.record.strong.n, later.state.record.other.n, later.state.open.length], [1, 1, 1, 0, 0]);
-  assert.equal(lines(d, 'scored').length, 1);
+  const [sc] = lines(d, 'scored');
+  assert.ok(Math.abs(sc.entry - 100) < 1e-9 && Math.abs(sc.delivered.entry - 105.1) < 1e-9, 'research from the next candle, the push from the ask when it went out');
+  const [dv] = lines(d, 'deliveries'); assert.deepEqual([dv.bid, dv.ask, dv.retry], [104.9, 105.1, false]);
 }));
+
+test('the gate also closes when pushes do no better than the weaker bursts over the same days', () => {
+  const days = Array.from({ length: 20 }, (_, i) => `d${i}`);
+  assert.equal(gateOn({ n: 150, up30: 20, days }, { n: 600, up30: 90 }), false, '13% against 15%');
+  assert.equal(gateOn({ n: 150, up30: 20, days }, { n: 600, up30: 40 }), true, '13% against 7%');
+  assert.equal(gateOn({ n: 150, up30: 20, days }, { n: 100, up30: 90 }), true, 'too few weaker bursts to compare');
+  assert.equal(gateOn({ n: 150, up30: 6, days }, { n: 600, up30: 18 }), true, '4% against 3%: the floor still decides that one');
+  const a = burstAlert({ symbol: 'ATUSDT', t: T - MIN5, close: 0.043, rise: 0.05, times: 30, range24: 0.1 }, { n: 10, up50: 1, up30: 2, down20: 1 }, { other: { n: 40, up30: 2 } });
+  assert.ok(a.message.includes('Weaker bursts over the same days: 40 scored, 2 rose 30% or more.'));
+});
 
 test('seven a day, strongest first; the rest are logged, not pushed', () => withDir(async (d) => {
   const m = market({ burst: Array.from({ length: 10 }, (_, i) => `B${i}USDT`) }), sent = []; const post = async (x) => { sent.push(x); };

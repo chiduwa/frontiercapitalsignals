@@ -139,6 +139,8 @@ test('paper result: signal-close net after 0.13%, quoted net after two taker fee
   const r = paperResult({ dir: 1, signalClose: 100, exitClose: 101, entryPx: 100.02, exitPx: 100.98 });
   assert.ok(Math.abs(r.research - (Math.log(1.01) - 0.0013)) < 1e-12);
   assert.ok(Math.abs(r.quoted - (Math.log(100.98 / 100.02) - 0.001)) < 1e-12);
+  assert.equal(r.quotedFunded, null, 'no funding read, no funded figure');
+  assert.ok(Math.abs(paperResult({ dir: 1, signalClose: 100, exitClose: 101, entryPx: 100.02, exitPx: 100.98, funding: -0.0003 }).quotedFunded - (r.quoted - 0.0003)) < 1e-12);
   const s = paperResult({ dir: -1, signalClose: 100, exitClose: 99, entryPx: null, exitPx: 99 });
   assert.ok(Math.abs(s.research - (Math.log(100 / 99) - 0.0013)) < 1e-12);
   assert.equal(s.quoted, null);
@@ -152,6 +154,11 @@ function fakeVenue(bars, quotes) {
       quotes.push(url);
       const c = bars.filter((b) => b.openTime + HOUR <= fakeVenue.now).at(-1).close;
       return { bidPrice: String(c * 0.9999), askPrice: String(c * 1.0001), time: fakeVenue.now };
+    }
+    if (u.pathname.endsWith('/fundingRate')) {
+      const a = Number(u.searchParams.get('startTime')), b = Number(u.searchParams.get('endTime')), out = [];
+      for (let t = Math.ceil(a / (8 * HOUR)) * 8 * HOUR; t <= b; t += 8 * HOUR) out.push({ fundingTime: t, fundingRate: '0.0001' });
+      return out;
     }
     const limit = Number(u.searchParams.get('limit')), end = u.searchParams.get('endTime');
     const upto = bars.filter((b) => (end == null || b.openTime <= Number(end)) && b.openTime + HOUR <= fakeVenue.now);
@@ -191,6 +198,9 @@ test('job step: history rebuilt silently; a break after the first run is paper-t
     assert.equal(st.consolidation.paperOpen.length, 0);
     assert.equal(st.consolidation.paperRecord.n, 1);
     assert.equal(st.consolidation.paperRecord.quotedN, 1);
+    assert.equal(st.consolidation.paperRecord.fundedN, 1);
+    const paid = st.consolidation.paperRecord.quotedSum - st.consolidation.paperRecord.fundedSum;
+    assert.ok(Math.abs(paid - 0.0003) < 1e-12, 'a long held 24 hours pays three 0.01% fundings');
     for (let k = 365; k <= creepIdx; k++) await run(k);
     assert.equal(posts.length, 1);
     const expected = stepCoin(bars, 400, {}, SMALL).find((e) => e.kind === 'creep');

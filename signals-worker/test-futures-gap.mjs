@@ -157,13 +157,15 @@ test('a fall says whether it is a pump being given back and how often the low he
   assert.equal(pump.pump, true);
   assert.equal(pump.line, 'giving back a pump, still +22.9% on the day');
   assert.match(pump.text, /^Giving back a pump: it is still \+22\.9% on the day\. Past falls like this were higher three days later 38% of the time \(5,170 since late 2022\), against 57%/);
-  assert.match(pump.text, /13% of the way back from its 6h low to its 6h high\. From there, the price went under that low within three days 93% of the time \(only 490 cases\)\./);
+  assert.match(pump.text, /13% of the way back from its 6h low to its 6h high\. From there, the price traded below that low \(the lowest hourly reading\) within three days 93% of the time \(only 490 cases\)\./);
   const day = fallReading(path([[24, 100], [6, 98], [3, 88], [1, 86], [0, 85]]));
   assert.equal(day.pump, false);
   assert.equal(day.line, '');
   assert.match(day.text, /down on the day too.*57% of the time \(16,998 since late 2022\), but only 48% in 2026, so treat it as a coin flip\..*0% of the way back.*99% of the time\./);
   assert.equal(fallReading(path([[6, 100], [3, 90], [0, 85]])), null, 'no 24-hour price, no reading');
   assert.equal(fallReading(null), null);
+  assert.equal(fallReading(path([[24, 100], [7, 100], [6, 93], [3, 88], [0, 85]])), null, 'a 15% fall over 7 hours that is only 8.6% over six: no six-hour odds');
+  assert.ok(fallReading(path([[24, 100], [6, 95], [3, 88], [0, 85.4]])), 'a 10% fall over six hours qualifies');
   for (const r of [pump, day]) assert.doesNotMatch(r.text, /revers|—/i);
   assert.ok(FALL_EVIDENCE.pump.higher72 < 0.5 && FALL_EVIDENCE.day.higher72 > FALL_EVIDENCE.pump.higher72);
 });
@@ -210,7 +212,7 @@ test('the post-move push for a pump being given back, end to end', async () => {
     assert.doesNotMatch(log.UP.message, /three days later/);
     assert.equal(pushes.length, 1);
     assert.match(pushes[0].body, /^CKB -15\.0% over 6h, giving back a pump, still \+41\.7% on the day; 85\.0000 now/m);
-    assert.match(pushes[0].body, /higher three days later 38% of the time when giving back a pump, 57% when down on the day too, and the price went under its six-hour low within three days 97% of the time/);
+    assert.match(pushes[0].body, /higher three days later 38% of the time when giving back a pump, 57% when down on the day too, and the price traded below the lowest hourly reading of those six hours within three days 97% of the time/);
     for (const t of [pushes[0].body, pushes[0].title, ...Object.values(log).flatMap((r) => [r.title, r.message])]) assert.doesNotMatch(t, /now reversing|move reversed|—/);
   } finally { globalThis.fetch = real; }
 });

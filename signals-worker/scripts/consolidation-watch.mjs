@@ -194,7 +194,9 @@ export function creepAlert(coin, c, record) {
 export function paperResult(p, P = CW) {
   const research = fin(p.exitClose) && fin(p.signalClose) ? p.dir * Math.log(p.exitClose / p.signalClose) - P.cost : null;
   const quoted = fin(p.entryPx) && fin(p.exitPx) ? p.dir * Math.log(p.exitPx / p.entryPx) - 2 * P.takerFee : null;
-  return { research, quoted };
+  // Funding paid or received while holding (positive rates: longs pay). Codex review 2026-12-12.
+  const quotedFunded = fin(quoted) && fin(p.funding) ? quoted + p.funding : null;
+  return { research, quoted, quotedFunded };
 }
 
 // ---- the job step ----------------------------------------------------------------------------------
@@ -229,6 +231,15 @@ async function loadBars(fetchJson, dataDir, coin, now, P, log) {
   saveJson(p, cached);
   if (fill) log(`consolidation-watch ${coin}: cache filled, ${cached.length} hours`);
   return cached.map(([openTime, open, high, low, close]) => ({ openTime, open, high, low, close }));
+}
+
+// Sum of funding over the hold, signed for the position: -dir x the rates settled after entry, up to the exit.
+async function fundingOver(fetchJson, coin, dir, fromMs, toMs) {
+  try {
+    const rows = await fetchJson(`${FAPI}/fapi/v1/fundingRate?symbol=${coin}USDT&startTime=${fromMs + 1}&endTime=${toMs}&limit=20`);
+    if (!Array.isArray(rows)) return null;
+    return -dir * rows.filter((r) => Number(r.fundingTime) > fromMs && Number(r.fundingTime) <= toMs).reduce((a, r) => a + Number(r.fundingRate), 0);
+  } catch { return null; }
 }
 
 async function quote(fetchJson, coin, now) {
@@ -320,9 +331,14 @@ export async function runConsolidationStep({ fetchJson, st, post, dataDir, now, 
         if (q) Object.assign(x, { exitQuote: q, exitPx: p.dir > 0 ? q.bid : q.ask });
         else x.exitMissed = 'no quote at exit';
       } else if (fin(p.entryPx)) x.exitMissed = 'job late at exit';
+      if (fin(x.entryPx) && fin(x.exitPx)) {
+        const from = Date.parse(p.entryQuote?.at) || Date.parse(p.breakAt) + HOUR, to = Date.parse(x.exitQuote?.at) || exitBar.openTime + HOUR;
+        x.funding = await fundingOver(fetchJson, coin, p.dir, from, to);
+      }
       const res = paperResult(x, P);
-      Object.assign(x, { netResearch: res.research, netQuoted: res.quoted });
+      Object.assign(x, { netResearch: res.research, netQuoted: res.quoted, netQuotedFunded: res.quotedFunded });
       const r = s.paperRecord; r.n++;
+      if (fin(res.quotedFunded)) { r.fundedN = (r.fundedN || 0) + 1; r.fundedSum = (r.fundedSum || 0) + res.quotedFunded; }
       if (fin(res.research)) { r.researchSum += res.research; r.researchWins += res.research > 0 ? 1 : 0; }
       if (fin(res.quoted)) { r.quotedN++; r.quotedSum += res.quoted; } else r.missed++;
       ledger.push({ kind: 'paper-exit', ...x, closedAt: new Date(now).toISOString() });
@@ -345,7 +361,7 @@ export async function runConsolidationStep({ fetchJson, st, post, dataDir, now, 
   if (ledger.length) appendFileSync(monthFile(dataDir, now), ledger.map((x) => JSON.stringify({ version: P.id, ...x })).join('\n') + '\n');
   const pr = s.paperRecord, cr = s.creepRecord;
   log(`consolidation-watch: creeps new ${fresh.length}, pushed ${sent.length} (today ${s.pushedToday}/${P.pushPerDay}), record ${cr.withHits}/${cr.n} with; `
-    + `paper open ${s.paperOpen.length}, closed ${pr.n} (signal-close net ${pr.n ? (100 * pr.researchSum / pr.n).toFixed(3) : '-'}%, quoted ${pr.quotedN ? (100 * pr.quotedSum / pr.quotedN).toFixed(3) : '-'}%); `
+    + `paper open ${s.paperOpen.length}, closed ${pr.n} (signal-close net ${pr.n ? (100 * pr.researchSum / pr.n).toFixed(3) : '-'}%, quoted ${pr.quotedN ? (100 * pr.quotedSum / pr.quotedN).toFixed(3) : '-'}%, with funding ${pr.fundedN ? (100 * pr.fundedSum / pr.fundedN).toFixed(3) : '-'}%); `
     + `boxes open: ${Object.entries(summary).filter(([, v]) => v.open).map(([k, v]) => `${k} ${v.open.slice(5, 13)}`).join(', ') || 'none'}`);
   return { fresh, sent, ledger, summary };
 }

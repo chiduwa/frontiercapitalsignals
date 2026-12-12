@@ -326,8 +326,8 @@ export async function checkAndNotifyConfidentMoves(env, nowIso, signals, calibra
 // and those bounced LESS: higher three days later 38% of the time, against 57%.
 // Measured on prices sampled hourly, as production sees them: 22,168 falls (the
 // first each day) on every Binance perpetual trading $1M+ a day, delisted
-// included, Nov 2022 to Nov 2026. lowerLow: share that traded below the six-hour
-// low again within three days, by how far back toward the six-hour high it was:
+// included, Nov 2022 to Nov 2026. lowerLow: share whose traded low went below the
+// lowest HOURLY reading of the six hours (not the true traded low) within three days, by how far back toward the six-hour high it was:
 // [up to this far back, share, falls].
 export const FALL_EVIDENCE = Object.freeze({
   pump: { n: 5170, higher72: 0.38, lowerLow: [[0.10, 0.99, 4550], [0.25, 0.93, 490], [Infinity, 0.82, 130]] },
@@ -335,10 +335,15 @@ export const FALL_EVIDENCE = Object.freeze({
   lowerLowAll: 0.97
 });
 
+// The odds were measured on falls of 10%+ over exactly six hours. The detector
+// accepts a span of 3 to 7 hours, so the reading is attached only when the
+// six-hour change itself qualifies (Codex review, 2026-12-12).
 export function fallReading(summary, windowHours = 6) {
   const day = summary?.rungs?.find((r) => r.minutes === 1440);
+  const six = summary?.rungs?.find((r) => r.minutes === 360);
   const range = summary?.range;
   if (!day || !Number.isFinite(range?.position)) return null;
+  if (!(six?.available !== false && Number.isFinite(six?.pct) && six.pct <= -10)) return null;
   const pump = day.pct > 0;
   const e = pump ? FALL_EVIDENCE.pump : FALL_EVIDENCE.day;
   const pct = (x) => `${Math.round(x * 100)}%`;
@@ -350,7 +355,7 @@ export function fallReading(summary, windowHours = 6) {
     text: (pump
       ? `Giving back a pump: it is still ${formatPct(day.pct)} on the day. Past falls like this were higher three days later ${pct(e.higher72)} of the time (${n} since late 2022), against ${pct(FALL_EVIDENCE.day.higher72)} when the coin was down on the day too.`
       : `It is down on the day too. Past falls like this were higher three days later ${pct(e.higher72)} of the time (${n} since late 2022), but only 48% in 2026, so treat it as a coin flip.`)
-      + ` It has come ${pct(range.position)} of the way back from its ${windowHours}h low to its ${windowHours}h high. From there, the price went under that low within three days ${pct(lower)} of the time${lowerN < 1000 ? ` (only ${lowerN} cases)` : ''}.`
+      + ` It has come ${pct(range.position)} of the way back from its ${windowHours}h low to its ${windowHours}h high. From there, the price traded below that low (the lowest hourly reading) within three days ${pct(lower)} of the time${lowerN < 1000 ? ` (only ${lowerN} cases)` : ''}.`
   };
 }
 
@@ -472,7 +477,7 @@ export async function checkAndNotifySuddenMoves(env, nowIso, windowHours = 6, cr
     const push = combinePushes(pending, {
       noun: 'Post-move',
       footer: `Observed after the moves, each against its price ~${windowHours}h ago. `
-        + (pending.some((p) => p.fall) ? `Past falls like these were higher three days later ${Math.round(FALL_EVIDENCE.pump.higher72 * 100)}% of the time when giving back a pump, ${Math.round(FALL_EVIDENCE.day.higher72 * 100)}% when down on the day too, and the price went under its six-hour low within three days ${Math.round(FALL_EVIDENCE.lowerLowAll * 100)}% of the time. ` : '')
+        + (pending.some((p) => p.fall) ? `Past falls like these were higher three days later ${Math.round(FALL_EVIDENCE.pump.higher72 * 100)}% of the time when giving back a pump, ${Math.round(FALL_EVIDENCE.day.higher72 * 100)}% when down on the day too, and the price traded below the lowest hourly reading of those six hours within three days ${Math.round(FALL_EVIDENCE.lowerLowAll * 100)}% of the time. ` : '')
         + 'This does not predict continuation or reversal and is not an entry/exit signal; '
         + 'check verified news, liquidity, spread, and volume before acting.'
     });
