@@ -3,7 +3,20 @@ name: Deploy
 on:
   push:
     branches: [main]
+  pull_request:
+    paths:
+      - "package*.json"
+      - "next.config.*"
+      - "open-next.config.*"
+      - "wrangler.toml"
+      - "custom-worker.js"
+      - "src/**"
+      - "scripts/**"
+      - ".github/workflows/deploy.yml"
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   deploy:
@@ -12,6 +25,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -22,14 +37,21 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build and deploy to Cloudflare Workers
-        run: npx opennextjs-cloudflare build && npx opennextjs-cloudflare populateCache local && npx wrangler deploy
+      - name: Run website tests
+        run: node --test scripts/test-market-globe.mjs scripts/tests/*.test.mjs
+
+      - name: Build the production Worker
+        run: npx opennextjs-cloudflare build
+
+      - name: Deploy to Cloudflare Workers
+        if: github.event_name != 'pull_request'
+        run: npx opennextjs-cloudflare populateCache local && npx wrangler deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          GOOGLE_AI_API_KEY: ${{ secrets.GOOGLE_AI_API_KEY }}
 
       - name: Submit new URLs to IndexNow
+        if: github.event_name != 'pull_request'
         # Only after a successful deploy, so engines are never sent a 404. A
         # failure here is reported on the run but does not undo the deploy.
         continue-on-error: true
