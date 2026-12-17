@@ -181,6 +181,7 @@ First decide whether it describes a business, market, policy or investment event
 
 Otherwise write a concise investment intelligence brief. Rules:
 - Use only facts stated in the source content above. Do not add numbers, names, dates, quotes or outcomes that are not in it
+- Keep percentages exactly as the source states them. A rate or level ("a 40% duty") is not an increase ("raised by 40%"), and a move in percentage points ("from 10% to 12%") is not a percent change. If the source is unclear which it means, say so rather than choosing
 - Attribute reported facts to ${sourceName} (for example "${sourceName} reports that ...")
 - Write in a direct, plain, human tone like a senior analyst briefing a fund manager; state uncertainty where the source is thin
 - No em dashes (use commas or periods instead)
