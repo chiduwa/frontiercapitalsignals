@@ -1,0 +1,177 @@
+// Simulation watch: engine (no look-ahead, calibration on a random walk), scoring, and the job's issue/settle/digest cycle.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { invNorm, quantileSorted, toDaily, prepare, issueAt, engineVH, engineAN, engineZ0, pitOf, pinball, cover80, trackLabel, scaleBack,
+  readSim, liveSims, bestFamily, runSimWatch, replay, QS, SIM } from './scripts/sim-watch.mjs';
+
+const DAY = 86_400_000;
+function rng(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+function normal(r) { const u = Math.max(r(), 1e-12), v = r(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); }
+const iso = (t) => new Date(t).toISOString().slice(0, 10);
+// n daily closes of a random walk (sd per day), ending on `endDay`.
+function walk(n, sd, seed, endDay = '2026-12-13', start = 100) {
+  const r = rng(seed), end = Date.parse(endDay + 'T00:00:00Z'), out = []; let c = start;
+  for (let i = 0; i < n; i++) { c *= Math.exp(sd * normal(r)); out.push({ day: iso(end - (n - 1 - i) * DAY), c }); }
+  return out;
+}
+
+test('invNorm and quantileSorted match known values', () => {
+  assert.ok(Math.abs(invNorm(0.975) - 1.959963985) < 1e-8);
+  assert.ok(Math.abs(invNorm(0.05) + 1.644853627) < 1e-8);
+  assert.ok(Math.abs(invNorm(0.5)) < 1e-12);
+  assert.equal(quantileSorted([1, 2, 3, 4], 0.25), 1.75);      // numpy linear
+  assert.equal(QS.length, 19); assert.equal(QS[0], 0.05); assert.equal(QS[18], 0.95);
+});
+
+test('toDaily fills missing days with NaN and keeps calendar positions', () => {
+  const d = toDaily([{ day: '2026-01-01', c: 1 }, { day: '2026-01-03', c: 3 }]);
+  assert.equal(d.length, 3); assert.ok(Number.isNaN(d[1].c)); assert.equal(d[2].day, '2026-01-03');
+});
+
+test('an issue at day t never changes when later days change (no look-ahead), every engine and horizon', () => {
+  const full = walk(1200, 0.03, 11); const t = 900;
+  const altered = [...full.slice(0, t + 1), ...walk(299, 0.2, 99, full[1199].day, full[t].c)];
+  const A = prepare(toDaily(full)), B = prepare(toDaily(altered)), C = prepare(toDaily(full.slice(0, t + 1)));
+  for (const H of SIM.horizons) {
+    const a = issueAt(A, t, H), b = issueAt(B, t, H), c = issueAt(C, t, H);
+    for (const f of ['VH', 'AN', 'Z0']) {
+      assert.deepEqual(a[f].q, b[f].q, `${f} ${H}`); assert.deepEqual(a[f].q, c[f].q, `${f} ${H} cut`);
+    }
+    assert.deepEqual(a.AN.ends, c.AN.ends);
+  }
+});
+
+test('analog picks are 20, nearest first, none within 30 days of another', () => {
+  const A = prepare(toDaily(walk(1500, 0.03, 5))); const an = engineAN(A, 1400, 14);
+  assert.equal(an.ends.length, 20);
+  const idx = an.ends.map((d) => A.days.indexOf(d));
+  for (let i = 0; i < idx.length; i++) for (let j = i + 1; j < idx.length; j++) assert.ok(Math.abs(idx[i] - idx[j]) > 30);
+  for (let i = 1; i < an.dist.length; i++) assert.ok(an.dist[i] >= an.dist[i - 1] - 1e-12);
+});
+
+test('on a random walk, VH and Z0 80% ranges hold about 80% of the time', () => {
+  const daily = toDaily(walk(2600, 0.035, 3)); const A = prepare(daily);
+  const hits = { VH: [0, 0], Z0: [0, 0] };
+  for (let t = 400; t + 14 < daily.length; t += 7) {
+    const y = Math.log(daily[t + 14].c / daily[t].c);
+    for (const [f, e] of [['VH', engineVH(A, t, 14)], ['Z0', engineZ0(A, t, 14)]]) { hits[f][0] += cover80(e.q[13], y) ? 1 : 0; hits[f][1]++; }
+  }
+  for (const f of ['VH', 'Z0']) { const r = hits[f][0] / hits[f][1]; assert.ok(r > 0.72 && r < 0.88, `${f} ${r}`); }
+});
+
+test('pit, pinball, labels and scale-back behave at the edges', () => {
+  const q = QS.map((p) => invNorm(p) * 0.1);
+  assert.equal(pitOf(q, -1), 0.025); assert.equal(pitOf(q, 1), 0.975);
+  assert.ok(Math.abs(pitOf(q, 0) - 0.5) < 1e-9);
+  assert.ok(pinball(q, 0) >= 0); assert.ok(pinball(q, 0.5) > pinball(q, 0));
+  assert.equal(cover80(q, 0), true); assert.equal(cover80(q, 0.2), false);
+  assert.equal(trackLabel(0.5), 'on track'); assert.equal(trackLabel(0.05), 'off track, below'); assert.equal(trackLabel(0.8), 'running above');
+  const half = scaleBack(q, 5, 20); assert.ok(Math.abs(half[18] - q[18] * 0.5) < 1e-12);
+});
+
+test('readSim: per-day percentile today, target-only approximate, point gap, and live sims settle only at their end', () => {
+  const q = QS.map((p) => invNorm(p) * 0.05);
+  const perDay = { id: 'x', kind: 'per-day', ref: 100, ref_day: '2026-12-05', days: ['2026-12-06', '2026-12-07', '2026-12-08'], q: [q, q, q] };
+  const prices = new Map([['2026-12-06', 100], ['2026-12-07', 100]]);
+  let r = readSim(perDay, prices);
+  assert.ok(Math.abs(r.pct - 0.5) < 1e-9); assert.equal(r.matured.length, 0); assert.equal(r.nextTarget, '2026-12-08');
+  prices.set('2026-12-08', 200); r = readSim(perDay, prices);
+  assert.equal(r.matured.length, 1); assert.equal(r.matured[0].held, false); assert.equal(r.matured[0].pct, 0.975);
+  const tgt = { id: 'y', kind: 'target-only', ref: 100, start_day: '2026-12-01', days: ['2026-12-21'], q: [q] };
+  r = readSim(tgt, new Map([['2026-12-11', 100]])); assert.equal(r.approx, true); assert.ok(Math.abs(r.pct - 0.5) < 1e-9);
+  const pt = { id: 'z', kind: 'point', ref: 100, start_day: '2026-12-01', days: ['2026-12-03', '2026-12-30'], levels: [90, 80] };
+  r = readSim(pt, new Map([['2026-12-03', 99], ['2026-12-10', 88]]));
+  assert.equal(r.matured.length, 1); assert.ok(Math.abs(r.matured[0].gap - (99 / 90 - 1)) < 1e-12); assert.ok(Math.abs(r.gapToNext - (88 / 80 - 1)) < 1e-12);
+  const live = liveSims([{ id: 'F|2026-12-06|BTC|7', ref_day: '2026-12-06', asset: 'BTC', H: 7, ref: 100, engines: { VH: { q: Array(7).fill(q) } } }])[0];
+  const lp = new Map(); for (let i = 1; i <= 5; i++) lp.set(iso(Date.parse('2026-12-06T00:00:00Z') + i * DAY), 100);
+  assert.equal(readSim(live, lp).matured.length, 0);
+  lp.set('2026-12-12', 101); lp.set('2026-12-13', 101); assert.equal(readSim(live, lp).matured.length, 1);
+});
+
+test('duplicate issue lines are read once', () => {
+  const is = { id: 'F|2026-12-06|BTC|7', ref_day: '2026-12-06', asset: 'BTC', H: 7, ref: 1, engines: { VH: { q: [[0]] }, Z0: { q: [[0]] } } };
+  assert.equal(liveSims([is, is]).length, 2);
+});
+
+test('bestFamily uses the forward record once it has enough, otherwise the replay', () => {
+  assert.equal(bestFamily({}, { replay_best: 'VH' }).family, 'VH');
+  const rec = { VH: { n: 30, held: 24, meanPit: 0.5 }, AN: { n: 30, held: 15, meanPit: 0.3 } };
+  assert.deepEqual(bestFamily(rec, { replay_best: 'AN' }), { family: 'VH', basis: 'forward record' });
+});
+
+// ---- the job --------------------------------------------------------------------------------------
+function fakeMarket(nowMs) {
+  const series = {}; let seed = 1;
+  for (const a of SIM.assets) series[a] = walk(1500, 0.035, seed++, iso(nowMs - DAY), 50 + seed);
+  series.TOTAL = walk(200, 0.02, 77, iso(nowMs - DAY), 1e12);
+  for (const a of ['SPX', 'IXIC', 'RUT']) series[a] = walk(300, 0.01, seed++, iso(nowMs - DAY), 5000);
+  const calls = [];
+  const fetchJson = async (url) => {
+    calls.push(url);
+    const m = url.match(/symbol=([A-Z]+)USDT.*startTime=(\d+)/);
+    if (m) {
+      const s = series[m[1]].filter((x) => Date.parse(x.day + 'T00:00:00Z') >= +m[2]).slice(0, 1000);
+      return s.map((x) => { const t = Date.parse(x.day + 'T00:00:00Z'); return [t, '0', '0', '0', String(x.c), '0', t + DAY - 1]; });
+    }
+    if (url.includes('coinmarketcap')) return { data: { quotes: series.TOTAL.map((x) => ({ timestamp: iso(Date.parse(x.day + 'T00:00:00Z') + DAY) + 'T05:50:00.000Z', quote: [{ totalMarketCap: x.c }] })) } };
+    const y = url.match(/chart\/([^?]+)/);
+    if (y) { const a = { '%5EGSPC': 'SPX', '%5EIXIC': 'IXIC', '%5ERUT': 'RUT' }[y[1]]; return { chart: { result: [{ timestamp: series[a].map((x) => Date.parse(x.day + 'T14:30:00Z') / 1000), indicators: { quote: [{ close: series[a].map((x) => x.c) }] } }] } }; }
+    throw new Error('unexpected ' + url);
+  };
+  const postJson = async (url, body) => series.HYPE.filter((x) => Date.parse(x.day + 'T00:00:00Z') >= body.req.startTime)
+    .map((x) => ({ t: Date.parse(x.day + 'T00:00:00Z'), T: Date.parse(x.day + 'T00:00:00Z') + DAY - 1, c: String(x.c) }));
+  return { series, fetchJson, postJson, calls };
+}
+
+test('job: Monday issues once, settles once, posts the digest once, retries a failed post', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'simw-'));
+  try {
+    const monday = Date.parse('2026-12-14T00:40:00Z');
+    const mk = fakeMarket(monday);
+    const q = QS.map((p) => invNorm(p) * 0.05);
+    const registry = { sims: [
+      { id: 'E048|vol-history|BTC', lab: 'E048', family: 'vol-history', label: 'test', asset: 'BTC', ref: mk.series.BTC.at(-8).c, ref_day: mk.series.BTC.at(-8).day, kind: 'per-day',
+        days: Array.from({ length: 7 }, (_, i) => mk.series.BTC.at(-7 + i).day), q: Array(7).fill(q) },
+      { id: 'E011|V0_zero|SPX', lab: 'E011', family: 'zero-drift', label: 'test', asset: 'SPX', ref: 5000, start_day: '2026-11-04', ref_day: '2026-11-04', kind: 'target-only', days: ['2027-04-30'], q: [q] }
+    ] };
+    const posts = []; let fail = true;
+    const post = async (m) => { if (fail) throw new Error('down'); posts.push(m); };
+    let r = await runSimWatch({ ...mk, post, dataDir: dir, registry, evidence: { replay_best: 'VH', replay: { VH: { cover80: 0.79, n: 100 } } }, now: monday, log: () => {} });
+    assert.equal(r.issued.length, SIM.assets.length * SIM.horizons.length);
+    assert.equal(r.newlySettled.length, 1);                      // the E048-like sim ended yesterday
+    assert.equal(r.sent, false); assert.equal(posts.length, 0);
+    fail = false;
+    r = await runSimWatch({ ...mk, post, dataDir: dir, registry, evidence: { replay_best: 'VH' }, now: monday + 3_600_000, log: () => {} });
+    assert.equal(r.issued.length, 0); assert.equal(r.newlySettled.length, 0); assert.equal(r.sent, true); assert.equal(posts.length, 1);
+    assert.ok(Buffer.byteLength(posts[0].message) < 4096, `digest ${Buffer.byteLength(posts[0].message)} bytes`);
+    assert.match(posts[0].message, /Next 7 \/ 30 days/); assert.match(posts[0].message, /E048 BTC/);
+    r = await runSimWatch({ ...mk, post, dataDir: dir, registry, evidence: null, now: monday + 7_200_000, log: () => {} });
+    assert.equal(r.sent, false); assert.equal(posts.length, 1);
+    const issues = readdirSync(dir).filter((f) => f.startsWith('issues-'));
+    const lines = issues.flatMap((f) => readFileSync(join(dir, f), 'utf8').trim().split('\n'));
+    assert.equal(lines.length, SIM.assets.length * SIM.horizons.length);
+    for (const l of lines) {
+      const x = JSON.parse(l); assert.equal(x.ref_day, '2026-12-13'); assert.ok(x.sha256.length === 64); assert.ok(x.engines.VH && x.engines.Z0);
+      // with ~2 years of history (HYPE) 20 analogs 30+ days apart cannot always be found: AN is then left out, never padded
+      if (x.asset !== 'HYPE') assert.ok(x.engines.AN, `${x.asset} ${x.H}`);
+    }
+    // too late in the week: no issue
+    const dir2 = mkdtempSync(join(tmpdir(), 'simw2-'));
+    r = await runSimWatch({ ...fakeMarket(Date.parse('2026-12-16T00:40:00Z')), post: null, dataDir: dir2, registry: { sims: [] }, now: Date.parse('2026-12-16T00:40:00Z'), log: () => {} });
+    assert.equal(r.issued.length, 0); rmSync(dir2, { recursive: true, force: true });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('replay writes scored rows from the same engine', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'simr-'));
+  try {
+    writeFileSync(join(dir, 'BTC.json'), JSON.stringify(walk(900, 0.03, 4, '2026-12-13')));
+    const n = replay(dir, join(dir, 'out.ndjson'), { firstIssue: '2025-01-01', lastTarget: '2026-12-13' });
+    assert.ok(n > 100);
+    const row = JSON.parse(readFileSync(join(dir, 'out.ndjson'), 'utf8').split('\n')[0]);
+    assert.ok(['VH', 'AN', 'Z0'].includes(row.engine)); assert.ok(row.pit > 0 && row.pit < 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

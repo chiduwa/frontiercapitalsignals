@@ -1,0 +1,356 @@
+// Levels watch: a daily price-levels card for the 8 tracked coins and NEAR, plus a push when price reaches an unusual level.
+//
+// Kwame, 2026-12-17: "look especially and how to locate and notify me of trade entry levels like the resistance level and
+// such so i get an idea of what price ranges to buy or sell and asset. focus on the always tracked and any other coin thats
+// most predictable".
+//
+// Evidence (forecasting lab E059, Binance USD-M 1-minute candles, test period 2025-01 to 2026-11, 9 coins):
+//  - The LADDER is calibrated. From the 00:00 UTC close, the price "reached 1 day in 2" sits 0.61 daily moves below (and
+//    0.55 above), "1 day in 5" 1.25 below (1.19 above); reached 51% / 21% (buy side) and 50% / 19% (sell side) in 2025-26,
+//    every coin within a few points. Same for the next 7 days. A "daily move" is the EWMA (lambda 0.94) of daily returns.
+//  - WATCHED LEVELS (yesterday's high/low, last week's high/low, swing highs/lows, 90-day volume nodes) held no more often
+//    than any price the same distance away (0 of 8 tests). They are shown with their calibrated chance to be reached, never
+//    as a floor, ceiling, buy or sell.
+//  - Acting at the ladder did not pay on average (0 of 4): it tells you where an order fills, not whether the trade pays.
+// So the card gives price levels and odds; the touch push says a coin has reached its "1 day in 5" level for the day.
+//
+// Runs every 10 minutes (:08). First run after 00:00 UTC sends the card and settles the previous cards' ladders, so the
+// card carries its own running record. No D1 writes, no orders.
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync, renameSync, existsSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { pathToFileURL, fileURLToPath } from 'node:url';
+
+const DAY = 86_400_000, HOUR = 3_600_000;
+const FAPI = 'https://fapi.binance.com';
+export const COINS = Object.freeze(['BTC', 'ETH', 'SOL', 'XRP', 'XLM', 'HYPE', 'HBAR', 'ARB', 'NEAR']);
+export const CFG = Object.freeze({ id: 'levels-watch-v1', lambda: 0.94, swingWindow: 11, swingLookback: 365, volumeHours: 2160, bin: Math.log(1.005),
+  minDist: 0.25, maxDist: 3, cardHourUtc: 0, touchPush: true });
+const finite = Number.isFinite;
+
+// ---- pure engine (matches lab E059 code/e059.py) -----------------------------------------------------
+
+// sigma[i]: EWMA (lambda) of squared daily log returns through the close of day i, seeded by the sample variance (ddof 1)
+// of the first 30 returns. closes oldest first.
+export function ewmaSigma(closes, lambda = CFG.lambda) {
+  const n = closes.length, out = new Array(n).fill(NaN);
+  const r = closes.map((c, i) => (i ? Math.log(c / closes[i - 1]) : NaN));
+  const i0 = r.findIndex((x) => finite(x));
+  if (i0 < 0 || n - i0 < 31) return out;
+  const first = r.slice(i0, i0 + 30); const m = first.reduce((a, b) => a + b, 0) / 30;
+  let v = first.reduce((a, b) => a + (b - m) ** 2, 0) / 29; out[i0 + 29] = Math.sqrt(v);
+  for (let i = i0 + 30; i < n; i++) { if (finite(r[i])) v = lambda * v + (1 - lambda) * r[i] ** 2; out[i] = Math.sqrt(v); }
+  return out;
+}
+
+// 11-day centred local extrema of daily lows/highs (pandas rolling(11, center=True) == value).
+export function localExtrema(lows, highs, w = CFG.swingWindow) {
+  const n = lows.length, h = (w - 1) / 2, mins = new Array(n).fill(false), maxs = new Array(n).fill(false);
+  for (let i = h; i < n - h; i++) {
+    let mn = Infinity, mx = -Infinity, ok = true;
+    for (let j = i - h; j <= i + h; j++) { if (!finite(lows[j]) || !finite(highs[j])) { ok = false; break; } mn = Math.min(mn, lows[j]); mx = Math.max(mx, highs[j]); }
+    if (!ok) continue;
+    mins[i] = lows[i] === mn; maxs[i] = highs[i] === mx;
+  }
+  return { mins, maxs };
+}
+
+// 90-day volume profile nodes: bins of 0.5% in log price, typical price x quote volume; a node is a bin at least 1.5x the
+// median non-empty bin and no smaller than either neighbour. Bin centres returned ascending.
+export function volumeNodes(tp, qv, W = CFG.bin) {
+  const b = [], v = [];
+  for (let i = 0; i < tp.length; i++) if (finite(tp[i]) && finite(qv[i]) && qv[i] > 0) { b.push(Math.floor(Math.log(tp[i]) / W)); v.push(qv[i]); }
+  if (b.length < 100) return [];
+  const b0 = Math.min(...b), bins = new Array(Math.max(...b) - b0 + 1).fill(0);
+  for (let i = 0; i < b.length; i++) bins[b[i] - b0] += v[i];
+  const nz = bins.filter((x) => x > 0).sort((x, y) => x - y);
+  const med = nz.length % 2 ? nz[(nz.length - 1) / 2] : (nz[nz.length / 2 - 1] + nz[nz.length / 2]) / 2;
+  const out = [];
+  for (let i = 0; i < bins.length; i++) {
+    const l = i ? bins[i - 1] : 0, r = i < bins.length - 1 ? bins[i + 1] : 0;
+    if (bins[i] >= 1.5 * med && bins[i] >= l && bins[i] >= r) out.push(Math.exp((i + b0 + 0.5) * W));
+  }
+  return out;
+}
+
+export function nearest(levels, ref, s, side) {
+  let best = NaN;
+  for (const L of levels) {
+    if (side === 'down' && L >= ref * Math.exp(-CFG.maxDist * s) && L <= ref * Math.exp(-CFG.minDist * s)) best = finite(best) ? Math.max(best, L) : L;
+    if (side === 'up' && L >= ref * Math.exp(CFG.minDist * s) && L <= ref * Math.exp(CFG.maxDist * s)) best = finite(best) ? Math.min(best, L) : L;
+  }
+  return best;
+}
+export function inWindow(L, ref, s, side) {
+  if (!finite(L)) return NaN;
+  const d = Math.log(L / ref) / s;
+  return (side === 'down' && d >= -CFG.maxDist && d <= -CFG.minDist) || (side === 'up' && d >= CFG.minDist && d <= CFG.maxDist) ? L : NaN;
+}
+
+const isoDay = (t) => new Date(t).toISOString().slice(0, 10);
+// Monday-Sunday week (UTC) key of a day: the Monday's date.
+const weekKey = (t) => { const d = new Date(t); const back = (d.getUTCDay() + 6) % 7; return isoDay(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - back * DAY); };
+
+// daily: [{t (open ms), l, h, c}] closed days, oldest first, the last one is the day just closed (issue = its close).
+// hourly: [{t, h, l, c, qv}] the 2160 closed hours before issue.
+export function namedLevels(daily, hourly) {
+  const n = daily.length, last = daily[n - 1], issueT = last.t + DAY;
+  const sig = ewmaSigma(daily.map((x) => x.c)), s = sig[n - 1], ref = last.c;
+  if (!(s > 0)) return null;
+  // last COMPLETED Monday-Sunday week before the issue day
+  const issueWeek = weekKey(issueT); const prevWeek = isoDay(Date.parse(issueWeek + 'T00:00:00Z') - 7 * DAY);
+  const wk = daily.filter((x) => weekKey(x.t) === prevWeek);
+  const { mins, maxs } = localExtrema(daily.map((x) => x.l), daily.map((x) => x.h));
+  // E059: lo_i = max(0, di-365), hi_i = di-5 where di = issue day's index (= n): indices n-365 .. n-6
+  const lo = Math.max(0, n - CFG.swingLookback), hi = n - 5;
+  const swLo = [], swHi = [];
+  for (let i = lo; i < hi; i++) { if (mins[i]) swLo.push(daily[i].l); if (maxs[i]) swHi.push(daily[i].h); }
+  const vn = hourly.length > 200 ? volumeNodes(hourly.map((x) => (x.h + x.l + x.c) / 3), hourly.map((x) => x.qv)) : [];
+  return {
+    ref, s, issueDay: isoDay(issueT),
+    levels: {
+      'DAY-down': inWindow(last.l, ref, s, 'down'), 'DAY-up': inWindow(last.h, ref, s, 'up'),
+      'WEEK-down': wk.length === 7 ? inWindow(Math.min(...wk.map((x) => x.l)), ref, s, 'down') : NaN,
+      'WEEK-up': wk.length === 7 ? inWindow(Math.max(...wk.map((x) => x.h)), ref, s, 'up') : NaN,
+      'SWING-down': nearest(swLo, ref, s, 'down'), 'SWING-up': nearest(swHi, ref, s, 'up'),
+      'VOLUME-down': nearest(vn, ref, s, 'down'), 'VOLUME-up': nearest(vn, ref, s, 'up')
+    }
+  };
+}
+
+// Chance a level at distance d (in daily moves) is reached, from the pooled excursion CDF (99 quantiles, E059 v2).
+export function reachProb(dist, side, cdf) {
+  const ps = cdf.map((_, i) => (i + 1) / 100);
+  const interp = (x) => {
+    if (x < cdf[0]) return 0; if (x > cdf[98]) return 1;
+    for (let i = 0; i < 98; i++) if (x <= cdf[i + 1]) return ps[i] + (x - cdf[i]) / ((cdf[i + 1] - cdf[i]) || 1) * (ps[i + 1] - ps[i]);
+    return 1;
+  };
+  return side === 'down' ? interp(-dist) : 1 - interp(dist);
+}
+
+export function ladderFor(ref, s, Q) {
+  const L = (z) => ref * Math.exp(z * s);
+  const out = {};
+  for (const h of ['24h', '7d']) out[h] = { buy50: L(Q[h].low['0.5']), buy20: L(Q[h].low['0.2']), sell50: L(Q[h].high['0.5']), sell80: L(Q[h].high['0.8']) };
+  return out;
+}
+
+export function coinCard(coin, daily, hourly, ev) {
+  const nl = namedLevels(daily, hourly); if (!nl) return null;
+  const Q = ev.ladder.quantiles;
+  const lad = ladderFor(nl.ref, nl.s, Q);
+  const watched = [];
+  for (const [k, L] of Object.entries(nl.levels)) {
+    if (!finite(L)) continue;
+    const side = k.endsWith('down') ? 'down' : 'up', d = Math.abs(Math.log(L / nl.ref)) / nl.s;
+    watched.push({ key: k, level: L, dist: d, p24: reachProb(d, side, Q['24h'][side === 'down' ? 'low_cdf' : 'high_cdf']),
+      p7: reachProb(d, side, Q['7d'][side === 'down' ? 'low_cdf' : 'high_cdf']) });
+  }
+  return { coin, issueDay: nl.issueDay, ref: nl.ref, s: nl.s, ladder: lad, watched };
+}
+
+// ---- wording --------------------------------------------------------------------------------------
+
+export function fmtP(x) {
+  if (!finite(x)) return '?';
+  if (x >= 1000) return Math.round(x).toLocaleString('en-US');
+  if (x >= 100) return x.toFixed(1);
+  if (x >= 10) return x.toFixed(2);
+  if (x >= 1) return x.toFixed(3);
+  return x.toPrecision(4);
+}
+const NAME = { 'DAY-down': 'yday low', 'DAY-up': 'yday high', 'WEEK-down': 'last-wk low', 'WEEK-up': 'last-wk high', 'SWING-down': 'swing low', 'SWING-up': 'swing high', 'VOLUME-down': 'vol node', 'VOLUME-up': 'vol node' };
+const pc = (p) => `${Math.round(100 * p)}%`;
+
+export function cardLines(c) {
+  const a = c.ladder['24h'], w = c.ladder['7d'];
+  const lines = [`${c.coin} ${fmtP(c.ref)} (daily move ${(100 * (Math.exp(c.s) - 1)).toFixed(1)}%)`,
+    ` today buy ${fmtP(a.buy50)} | ${fmtP(a.buy20)}  sell ${fmtP(a.sell50)} | ${fmtP(a.sell80)}`,
+    ` 7 days buy ${fmtP(w.buy50)} | ${fmtP(w.buy20)}  sell ${fmtP(w.sell50)} | ${fmtP(w.sell80)}`];
+  // the same price named twice (a swing high that is also last week's high) is shown once with both names
+  const merge = (xs) => {
+    const out = [];
+    for (const x of xs.sort((a, b) => a.dist - b.dist)) {
+      const m = out.find((y) => Math.abs(y.level / x.level - 1) < 1e-9);
+      if (m) { m.names.push(NAME[x.key]); m.daily = m.daily && x.key.startsWith('DAY'); } else out.push({ ...x, names: [NAME[x.key]], daily: x.key.startsWith('DAY') });
+    }
+    return out;
+  };
+  const down = merge(c.watched.filter((x) => x.key.endsWith('down')));
+  const up = merge(c.watched.filter((x) => x.key.endsWith('up')));
+  const fmtW = (x) => `${x.names.join(' = ')} ${fmtP(x.level)} (${pc(x.p24)}${x.daily ? '' : `/${pc(x.p7)}`})`;
+  if (down.length) lines.push(` below: ${down.map(fmtW).join(', ')}`);
+  if (up.length) lines.push(` above: ${up.map(fmtW).join(', ')}`);
+  return lines;
+}
+
+export function formatCard(cards, record, ev, issueDay) {
+  const head = `Price levels for ${issueDay} (from the 00:00 UTC close). "buy a | b" = prices reached about 1 day in 2 | 1 day in 5; sell the same upward.`;
+  const body = cards.flatMap(cardLines);
+  const t = ev.test_rates;
+  const foot = [
+    `Watched levels: (x%/y%) = chance to be reached today / within 7 days. On these coins they have held about as often as any price that far away (lab E059, 0 of 8): use them as places others watch, not floors or ceilings.`,
+    `2025-26 check: today's 1-in-2 | 1-in-5 levels were reached ${pc(t.buy50)} | ${pc(t.buy20)} of days (buy side), ${pc(t.sell50)} | ${pc(t.sell80)} (sell side). The ladder says where an order fills, not whether the trade pays (buying or selling there did not beat the day's close on average). Not financial advice.`
+  ];
+  if (record && record.n24 > 0) {
+    const w = record.w, n7 = record.n7;
+    foot.unshift(`Live record since ${record.since}: today-levels reached ${record.b50}/${record.n24} (1-in-2 buy), ${record.b20}/${record.n24} (1-in-5 buy), ${record.s50}/${record.n24} (1-in-2 sell), ${record.s80}/${record.n24} (1-in-5 sell)` +
+      (n7 > 0 ? `; 7-day levels ${w.b50}/${n7}, ${w.b20}/${n7}, ${w.s50}/${n7}, ${w.s80}/${n7}.` : '.'));
+  }
+  return { title: `Price levels ${issueDay}`, message: [head, ...body, ...foot].join('\n') };
+}
+
+export function formatTouches(hits) {
+  const lines = hits.map((h) => `${h.coin} ${h.side === 'buy' ? 'fell to' : 'rose to'} ${fmtP(h.extreme)}, past today's 1-in-5 ${h.side === 'buy' ? 'low' : 'high'} level ${fmtP(h.level)}; now ${fmtP(h.price)} (${h.move >= 0 ? '+' : ''}${(100 * h.move).toFixed(1)}% from 00:00 UTC).`);
+  lines.push('A move this size happens on about 1 day in 5. It is not a bottom or top call: in 2025-26, buying at this level and selling at the day\'s close made +23.4 bp on average before fees, selling there -18.5 bp, neither better than chance (lab E059, p 0.15 and 0.37). Not financial advice.');
+  const sides = [...new Set(hits.map((h) => h.side))];
+  return { title: `Unusual ${sides.length === 2 ? 'moves' : sides[0] === 'buy' ? 'fall' : 'rise'}: ${hits.map((h) => h.coin).join(', ')}`, message: lines.join('\n') };
+}
+
+// Settle a card's 24h ladder from the day's high/low, and a 7-day ladder from the next 7 days.
+export function settleLadder(ladder, lo, hi) {
+  return { b50: lo <= ladder.buy50, b20: lo <= ladder.buy20, s50: hi >= ladder.sell50, s80: hi >= ladder.sell80 };
+}
+
+// ---- job --------------------------------------------------------------------------------------------
+
+const kl = (x) => ({ t: +x[0], o: +x[1], h: +x[2], l: +x[3], c: +x[4], qv: +x[7], T: +x[6] });
+
+export async function runLevels({ fetchJson, post, dataDir, evidence, now = Date.now(), log = console.log, touchPush = CFG.touchPush, cardLimit = 3900 }) {
+  mkdirSync(dataDir, { recursive: true });
+  const statePath = join(dataDir, 'state.json');
+  const state = existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : { cardDay: null, cards: {}, touched: {}, record: null, history: [] };
+  const today = isoDay(now), errors = [];
+  const sent = [];
+  // 1. the daily card (first run of the UTC day)
+  if (state.cardDay !== today && new Date(now).getUTCHours() >= CFG.cardHourUtc) {
+    const cards = [], dailyBy = {};
+    for (const coin of COINS) {
+      try {
+        const d = (await fetchJson(`${FAPI}/fapi/v1/klines?symbol=${coin}USDT&interval=1d&limit=500`)).map(kl).filter((x) => x.T < now);
+        const endH = Date.parse(today + 'T00:00:00Z') - 1;
+        const h1 = (await fetchJson(`${FAPI}/fapi/v1/klines?symbol=${coin}USDT&interval=1h&endTime=${endH}&limit=1500`)).map(kl);
+        const h0 = (await fetchJson(`${FAPI}/fapi/v1/klines?symbol=${coin}USDT&interval=1h&endTime=${h1[0].t - 1}&limit=${CFG.volumeHours - h1.length}`)).map(kl);
+        const hourly = [...h0, ...h1].filter((x) => x.T < now).slice(-CFG.volumeHours);
+        if (!d.length || isoDay(d[d.length - 1].t + DAY) !== today) throw new Error('daily bars not up to the close');
+        dailyBy[coin] = d;
+        const c = coinCard(coin, d, hourly, evidence);
+        if (c) cards.push(c);
+      } catch (e) { errors.push(`${coin}: ${e.message || e}`); log(`card ${coin} failed: ${e.message || e}`); }
+    }
+    // settle earlier cards: 24h ladders of their own day, 7-day ladders once all 7 days have closed. Each entry is settled
+    // once (its flag is stored), so the running record counts every ladder exactly once even when a run is retried.
+    const rec = state.record || { since: today, n24: 0, b50: 0, b20: 0, s50: 0, s80: 0, n7: 0, w: { b50: 0, b20: 0, s50: 0, s80: 0 } };
+    const month = join(dataDir, `settled-${today.slice(0, 7)}.ndjson`);
+    for (const [coin, d] of Object.entries(dailyBy)) {
+      const byDay = new Map(d.map((x) => [isoDay(x.t), x]));
+      for (const h of state.history.filter((x) => x.coin === coin)) {
+        if (!h.settled24 && byDay.has(h.issueDay)) {
+          const bar = byDay.get(h.issueDay); h.settled24 = settleLadder(h.ladder['24h'], bar.l, bar.h);
+          rec.n24++; for (const k of ['b50', 'b20', 's50', 's80']) rec[k] += h.settled24[k] ? 1 : 0;
+          appendFileSync(month, JSON.stringify({ coin, issueDay: h.issueDay, horizon: '24h', ...h.settled24 }) + '\n');
+        }
+        const days = Array.from({ length: 7 }, (_, i) => isoDay(Date.parse(h.issueDay + 'T00:00:00Z') + i * DAY));
+        if (!h.settled7 && days.every((x) => byDay.has(x))) {
+          const bars = days.map((x) => byDay.get(x));
+          h.settled7 = settleLadder(h.ladder['7d'], Math.min(...bars.map((b) => b.l)), Math.max(...bars.map((b) => b.h)));
+          rec.n7++; for (const k of ['b50', 'b20', 's50', 's80']) rec.w[k] += h.settled7[k] ? 1 : 0;
+          appendFileSync(month, JSON.stringify({ coin, issueDay: h.issueDay, horizon: '7d', ...h.settled7 }) + '\n');
+        }
+      }
+    }
+    const cutoff = isoDay(Date.parse(today + 'T00:00:00Z') - 30 * DAY);
+    state.history = state.history.filter((x) => !(x.settled24 && x.settled7) && x.issueDay >= cutoff);
+    for (const c of cards) if (!state.history.some((x) => x.coin === c.coin && x.issueDay === c.issueDay)) state.history.push({ coin: c.coin, issueDay: c.issueDay, ladder: c.ladder });
+    state.record = rec;
+    if (cards.length) {
+      const msg = formatCard(cards, rec, evidence, today);
+      let ok = true;
+      if (post) {
+        const parts = splitMessage(msg, cardLimit), done = state.cardParts?.day === today ? state.cardParts.sent : 0;
+        for (let i = done; i < parts.length; i++) {
+          try { await post(parts[i]); sent.push(parts[i]); state.cardParts = { day: today, sent: i + 1 }; }
+          catch (e) { ok = false; errors.push(`ntfy card: ${e.message || e}`); break; }
+        }
+      }
+      state.cards = Object.fromEntries(cards.map((c) => [c.coin, { ref: c.ref, ladder: c.ladder['24h'] }]));
+      if (ok) {
+        appendFileSync(join(dataDir, `cards-${today.slice(0, 7)}.ndjson`), JSON.stringify({ day: today, cards }) + '\n');
+        state.cardDay = today;
+      } else log('card push failed; it is rebuilt and retried on the next run');
+      if (state.cardsDay !== today) state.touched = {};
+      state.cardsDay = today;
+    }
+  }
+  // 2. touches of today's 1-in-5 levels
+  if (touchPush && state.cardsDay === today) {
+    const hits = [];
+    for (const [coin, c] of Object.entries(state.cards)) {
+      const done = state.touched[coin] || {};
+      if (done.buy && done.sell) continue;
+      try {
+        const k = (await fetchJson(`${FAPI}/fapi/v1/klines?symbol=${coin}USDT&interval=5m&startTime=${Date.parse(today + 'T00:00:00Z')}&limit=300`)).map(kl);
+        if (!k.length) continue;
+        const lo = Math.min(...k.map((x) => x.l)), hi = Math.max(...k.map((x) => x.h)), last = k[k.length - 1].c;
+        if (!done.buy && lo <= c.ladder.buy20) hits.push({ coin, side: 'buy', level: c.ladder.buy20, extreme: lo, price: last, move: last / c.ref - 1 });
+        if (!done.sell && hi >= c.ladder.sell80) hits.push({ coin, side: 'sell', level: c.ladder.sell80, extreme: hi, price: last, move: last / c.ref - 1 });
+      } catch (e) { errors.push(`${coin} 5m: ${e.message || e}`); }
+    }
+    if (hits.length) {
+      let ok = !post;
+      if (post) { try { await post(formatTouches(hits)); ok = true; sent.push('touches'); } catch (e) { errors.push(`ntfy touch: ${e.message || e}`); } }
+      if (ok) for (const h of hits) { state.touched[h.coin] = { ...(state.touched[h.coin] || {}), [h.side]: new Date(now).toISOString() }; }
+      appendFileSync(join(dataDir, `touches-${today.slice(0, 7)}.ndjson`), JSON.stringify({ at: new Date(now).toISOString(), hits, pushed: ok }) + '\n');
+    }
+  }
+  writeFileSync(statePath + '.tmp', JSON.stringify(state)); renameSync(statePath + '.tmp', statePath);
+  return { state, sent, errors };
+}
+
+export function splitMessage(msg, limit = 3900) {
+  if (Buffer.byteLength(msg.message) <= limit) return [msg];
+  const lines = msg.message.split('\n'), parts = []; let cur = [];
+  for (const l of lines) {
+    if (Buffer.byteLength([...cur, l].join('\n')) > limit && cur.length) { parts.push(cur); cur = []; }
+    cur.push(l);
+  }
+  if (cur.length) parts.push(cur);
+  return parts.map((p, i) => ({ title: `${msg.title} (${i + 1}/${parts.length})`, message: p.join('\n') }));
+}
+
+// ---- CLI ---------------------------------------------------------------------------------------------
+
+async function fetchJsonLive(url, tries = 3) {
+  for (let i = 0; i < tries; i++) {
+    const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), 15_000);
+    try {
+      const res = await fetch(url, { signal: ctrl.signal, headers: { 'User-Agent': 'fcs-levels-watch/1' } });
+      if (res.ok) return await res.json();
+      if (res.status < 500 && res.status !== 429) throw new Error(`HTTP ${res.status}`);
+    } catch (e) { if (i === tries - 1) throw e; } finally { clearTimeout(t); }
+    await new Promise((r) => setTimeout(r, 1500 * (i + 1)));
+  }
+  throw new Error('fetch failed');
+}
+function ntfyPoster(topic) {
+  return async ({ title, message }) => {
+    const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), 10_000);
+    try {
+      const res = await fetch(`https://ntfy.sh/${encodeURIComponent(topic)}`, {
+        method: 'POST', body: message, signal: ctrl.signal,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8', Title: title.replace(/[^\x20-\x7E]/g, ''), Tags: 'triangular_ruler' }
+      });
+      if (!res.ok) throw new Error(`ntfy HTTP ${res.status}`);
+    } finally { clearTimeout(t); }
+  };
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const evidence = JSON.parse(readFileSync(join(here, 'levels-evidence.json'), 'utf8'));
+  const topic = process.env.NTFY_TOPIC;
+  runLevels({ fetchJson: fetchJsonLive, post: process.env.LEVELS_PUSH !== 'off' && topic ? ntfyPoster(topic) : null,
+    dataDir: process.env.LEVELS_DATA_DIR || '/var/lib/fcs-levels-watch', evidence, touchPush: process.env.LEVELS_TOUCH_PUSH !== 'off' })
+    .then(({ sent, errors }) => { console.log(`sent ${sent.length}, errors ${errors.length}${errors.length ? ': ' + errors.join('; ') : ''}`); process.exit(errors.length > 4 ? 1 : 0); })
+    .catch((e) => { console.error(`levels-watch failed: ${e?.stack || e}`); process.exit(1); });
+}

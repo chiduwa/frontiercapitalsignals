@@ -1,0 +1,34 @@
+[Unit]
+Description=FrontierCapitalSignals: simulation watch (weekly 7/14/30-day simulations for 8 tracked coins + NEAR, every lab simulation scored daily, Monday ntfy digest; lab E060)
+Documentation=https://github.com/chiduwa/frontiercapitalsignals/blob/main/signals-worker/scripts/sim-watch.mjs
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=fcsbot
+Group=fcsbot
+WorkingDirectory=/opt/fcs/signals-worker
+EnvironmentFile=/etc/fcs-trading-bot.env
+StateDirectory=fcs-sim-watch
+Environment=SIM_DATA_DIR=/var/lib/fcs-sim-watch
+ExecStart=/usr/bin/node scripts/sim-watch.mjs
+TimeoutStartSec=600
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=fcs-sim-watch

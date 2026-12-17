@@ -1,0 +1,13 @@
+[Unit]
+Description=Levels watch every 10 minutes from :08 UTC (first run after 00:00 sends the card; later runs check for 1-in-5 touches)
+Documentation=https://github.com/chiduwa/frontiercapitalsignals/blob/main/signals-worker/scripts/levels-watch.mjs
+
+[Timer]
+# :08 is after the daily bar closes at 00:00 and clear of :02 flash shadow, :03 stand-out, :04 fuel, :05 bot and sampler, :06 range watch.
+OnCalendar=*:08/10 UTC
+AccuracySec=30s
+Persistent=false
+Unit=fcs-levels-watch.service
+
+[Install]
+WantedBy=timers.target
