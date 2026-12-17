@@ -147,7 +147,7 @@ test('job: Monday issues once, settles once, posts the digest once, retries a fa
     r = await runSimWatch({ ...mk, post, dataDir: dir, registry, evidence: { replay_best: 'VH' }, now: monday + 3_600_000, log: () => {} });
     assert.equal(r.issued.length, 0); assert.equal(r.newlySettled.length, 0); assert.equal(r.sent, true); assert.equal(posts.length, 1);
     assert.ok(Buffer.byteLength(posts[0].message) < 4096, `digest ${Buffer.byteLength(posts[0].message)} bytes`);
-    assert.match(posts[0].message, /Next 7 \/ 30 days/); assert.match(posts[0].message, /E048 BTC/);
+    assert.match(posts[0].message, /Next 7 \/ 14 \/ 30 days/); assert.match(posts[0].message, /E048 BTC/);
     r = await runSimWatch({ ...mk, post, dataDir: dir, registry, evidence: null, now: monday + 7_200_000, log: () => {} });
     assert.equal(r.sent, false); assert.equal(posts.length, 1);
     const issues = readdirSync(dir).filter((f) => f.startsWith('issues-'));
@@ -174,4 +174,80 @@ test('replay writes scored rows from the same engine', () => {
     const row = JSON.parse(readFileSync(join(dir, 'out.ndjson'), 'utf8').split('\n')[0]);
     assert.ok(['VH', 'AN', 'Z0'].includes(row.engine)); assert.ok(row.pit > 0 && row.pit < 1);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+const frozen = JSON.parse(readFileSync(new URL('./scripts/sim-registry.json', import.meta.url), 'utf8'));
+
+test('registry uses frozen E017 read dates and E011 stock settlement sessions', () => {
+  const mirrors = frozen.sims.filter((s) => s.lab === 'E017');
+  assert.equal(mirrors.length, 4);
+  for (const s of mirrors) assert.deepEqual(s.days, ['2026-11-10', '2026-12-03', '2027-02-02', '2027-05-04', '2027-11-03']);
+  const views = frozen.sims.filter((s) => s.lab === 'E011');
+  assert.equal(views.length, 25);
+  for (const s of views) {
+    const stock = ['SPX','IXIC','RUT'].includes(s.asset);
+    const prices = new Map([['2027-01-29', s.ref * Math.exp(s.q[2][9])]]);
+    const r = readSim(s, prices);
+    if (stock) {
+      assert.equal(r.matured[0].target, '2027-01-31');
+      assert.equal(r.matured[0].closeDay, '2027-01-29');
+      assert.equal(r.approx, false);
+      assert.ok(Math.abs(r.pct - 0.5) < 1e-9);
+      assert.equal(r.nextTarget, '2027-04-30');
+      assert.equal(readSim(s, new Map([['2027-02-01', s.ref]])).matured.length, 0);
+    } else {
+      assert.equal(r.matured.length, 0);
+      assert.equal(r.approx, true);
+      assert.equal(r.nextTarget, '2027-01-31');
+    }
+  }
+});
+
+test('partial Monday issue recovers just missing assets on Tuesday from Sunday history', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'sim-retry-'));
+  try {
+    const now = Date.parse('2026-12-21T00:41:00Z'), mk = fakeMarket(now);
+    const opts = { ...mk, now, dataDir, registry: frozen, log: () => {}, post: null };
+    const first = await runSimWatch({ ...opts, fetchJson: async (url) => {
+      if (url.includes('symbol=ETHUSDT')) throw new Error('offline');
+      return mk.fetchJson(url);
+    } });
+    assert.equal(first.issued.length, 24);
+    assert.match(first.digest.message, /ETH unavailable this week/);
+    const retry = await runSimWatch({ ...opts, ...fakeMarket(now + DAY), now: now + DAY });
+    assert.deepEqual(retry.issued.map((x) => x.asset), ['ETH','ETH','ETH']);
+    assert.ok(retry.issued.every((x) => x.ref_day === '2026-12-20'));
+    const ids = readFileSync(join(dataDir, 'issues-2026.ndjson'), 'utf8').trim().split('\n').map((l) => JSON.parse(l).id);
+    assert.equal(ids.length, new Set(ids).size);
+    assert.equal(ids.length, 27);
+  } finally { rmSync(dataDir, { recursive: true, force: true }); }
+});
+
+test('weekly replay ends when the longest horizon is due for all engines', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sim-cutoff-'));
+  try {
+    writeFileSync(join(dir, 'BTC.json'), JSON.stringify(walk(1200, 0.03, 4, '2026-12-16')));
+    const path = join(dir, 'out.ndjson');
+    replay(dir, path, { firstIssue: '2026-11-01', lastTarget: '2026-12-14' });
+    const rows = readFileSync(path, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    for (const h of SIM.horizons) assert.equal(rows.filter((x) => x.H === h).at(-1).issue, '2026-11-08');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('full registry digest resumes after an interrupted delivery on the next daily timer', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'sim-digest-'));
+  try {
+    const now = Date.parse('2026-12-21T00:41:00Z'), delivered = [];
+    const run = (t, post) => runSimWatch({ ...fakeMarket(t), now: t, dataDir, registry: frozen, log: () => {}, post });
+    const original = await run(now, async (m) => {
+      if (delivered.length) throw new Error('interrupted');
+      delivered.push(m);
+    });
+    assert.equal(original.sent, false);
+    const next = await run(now + DAY, async (m) => delivered.push(m));
+    assert.equal(next.sent, true);
+    assert.ok(delivered.every((m) => Buffer.byteLength(m.message) <= 3900));
+    assert.equal(delivered.map((m) => m.message).join('\n'), original.digest.message);
+    assert.equal((await run(now + DAY, async () => assert.fail())).digest, null);
+  } finally { rmSync(dataDir, { recursive: true, force: true }); }
 });

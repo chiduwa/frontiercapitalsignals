@@ -16,7 +16,7 @@
 //     on track (25-75), running below/above (10-25, 75-90) or off track (outside 10-90). On a target date the final
 //     percentile, whether the 80% range (10-90) held, and the quantile loss are written once to settled-YYYY.ndjson.
 //  3. TELL. Monday ~00:45 UTC: what matured, each family's record (ranges held / issued, and whether outcomes keep landing
-//     on one side), what is running, and the next 7/30 days from the family with the best record.
+//     on one side), what is running, and the next 7/14/30 days from the family with the best record.
 //
 // What it does not claim: the simulation that has tracked best so far is not a better guide to the rest (lab E048, 0 of
 // 24). A family's coverage over many issues is what counts. Every range is about size, not direction.
@@ -24,6 +24,7 @@
 // No D1 writes, no orders.
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync, renameSync, existsSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
+import { splitMessage } from './levels-watch.mjs';
 import { createHash } from 'node:crypto';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 
@@ -181,15 +182,18 @@ export function readSim(sim, prices, latestDay = null) {
   const ln = dayNum(latest);
   const y = Math.log(prices.get(latest) / sim.ref);
   const out = { latestDay: latest, price: prices.get(latest), ret: y, matured: [] };
-  const targets = sim.days.map((d, i) => ({ d, i, n: dayNum(d) }));
+  const targets = sim.days.map((d, i) => {
+    const close = sim.settle_days?.[i] || d;
+    return { d, i, close, n: dayNum(close) };
+  });
   for (const tg of targets) {
-    if (tg.n > ln || !prices.has(tg.d)) continue;
-    const yt = Math.log(prices.get(tg.d) / sim.ref);
-    if (sim.kind === 'point') { out.matured.push({ target: tg.d, level: sim.levels[tg.i], gap: prices.get(tg.d) / sim.levels[tg.i] - 1 }); continue; }
+    if (tg.n > ln || !(prices.get(tg.close) > 0)) continue;
+    const yt = Math.log(prices.get(tg.close) / sim.ref);
+    if (sim.kind === 'point') { out.matured.push({ target: tg.d, level: sim.levels[tg.i], gap: prices.get(tg.close) / sim.levels[tg.i] - 1 }); continue; }
     const isEnd = sim.kind === 'target-only' || tg.i === targets.length - 1;
     if (!isEnd) continue;
     const q = sim.q[tg.i];
-    out.matured.push({ target: tg.d, pct: pitOf(q, yt), held: cover80(q, yt), loss: pinball(q, yt), y: yt });
+    out.matured.push({ target: tg.d, closeDay: tg.close, pct: pitOf(q, yt), held: cover80(q, yt), loss: pinball(q, yt), y: yt });
   }
   const open = targets.filter((tg) => tg.n > ln);
   if (!open.length) return out;
@@ -201,6 +205,9 @@ export function readSim(sim, prices, latestDay = null) {
     else if (ln < targets[0].n) { out.pct = NaN; }
     return out;
   }
+  // On the observation date use the actual frozen quantiles, even if later targets remain open.
+  const exact = targets.find((tg) => tg.n === ln);
+  if (exact) { out.pct = pitOf(sim.q[exact.i], y); out.approx = false; return out; }
   const e = ln - startDay, T = open[0].n - startDay;
   if (e > 0 && T > 0) { out.pct = pitOf(scaleBack(sim.q[open[0].i], e, T), y); out.approx = true; }
   return out;
@@ -245,8 +252,8 @@ export function formatDigest({ nowMs, matured, record, running, outlook, evidenc
   if (plain) L.push(plain);
   const fam = (f) => SIM.families[f] || f;
   if (matured.length) {
-    L.push('Ended this week:');
-    for (const m of matured.slice(0, 8)) L.push(`- ${m.text}`);
+    L.push('Scored this week:');
+    for (const m of matured) L.push(`- ${m.text}`);
   }
   L.push('Record of 80% ranges at their end dates (held / ended):');
   const keys = Object.keys(record).sort((a, b) => record[b].n - record[a].n);
@@ -258,10 +265,10 @@ export function formatDigest({ nowMs, matured, record, running, outlook, evidenc
   if (!keys.length) L.push('- none ended yet');
   if (running.length) {
     L.push('Running now (where price sits inside each simulation\'s spread today):');
-    for (const r of running.slice(0, 18)) L.push(`- ${r}`);
+    for (const r of running) L.push(`- ${r}`);
   }
   if (outlook.length) {
-    L.push(`Next 7 / 30 days, 80% range, ${fam(best.family)} (best record, ${best.basis}):`);
+    L.push(`Next 7 / 14 / 30 days, median [80% range], ${fam(best.family)} (${best.basis}):`);
     for (const o of outlook) L.push(`- ${o}`);
   }
   L.push('Ranges say how far, not which way. The simulation that tracked best so far has not been a better guide to the rest (lab E048, 0 of 24); the family record above is what counts. Not financial advice.');
@@ -338,10 +345,13 @@ export function liveSims(issues) {
   return out;
 }
 
+const lastSundayClose = (now) => isoDay(dayNum(new Date(now).toISOString()) - (new Date(now).getUTCDay() || 7));
+
 export async function runSimWatch({ fetchJson, postJson, post, dataDir, registry, evidence = null, now = Date.now(), forceDigest = false, log = console.log }) {
   mkdirSync(dataDir, { recursive: true });
   const nowMs = now, ym = new Date(nowMs).toISOString().slice(0, 7);
   const statePath = join(dataDir, 'state.json');
+  const save = () => { writeFileSync(statePath + '.tmp', JSON.stringify(state)); renameSync(statePath + '.tmp', statePath); };
   const state = existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : { digests: [], issuedRefs: [] };
   const assets = new Set([...SIM.assets, ...registry.sims.map((s) => s.asset)]);
   const prices = {}; const errors = [];
@@ -351,30 +361,39 @@ export async function runSimWatch({ fetchJson, postJson, post, dataDir, registry
   }
   // 1. issue (Monday, from Sunday's close, once)
   const issued = [];
-  const lastSunday = isoDay(dayNum(new Date(nowMs).toISOString().slice(0, 10)) - ((new Date(nowMs).getUTCDay() + 7) % 7 || 7));
+  // Recover partial writes using the immutable issue IDs even if state.json was never updated.
+  const issues = readNdjson(dataDir, 'issues-');
+  const written = new Set(issues.map((row) => row.id));
+  const lastSunday = lastSundayClose(nowMs);
   const sundayCloseMs = (dayNum(lastSunday) + 1) * DAY;
   const fresh = nowMs - sundayCloseMs <= SIM.issueLateHours * 3_600_000;
-  if (!state.issuedRefs.includes(lastSunday) && fresh) {
+  const issueId = (a, H) => `F|${lastSunday}|${a}|${H}`;
+  const complete = (a) => SIM.horizons.every((H) => written.has(issueId(a, H)));
+  if (fresh && !SIM.assets.every(complete)) {
     for (const a of SIM.assets) {
+      if (complete(a)) continue;
       const series = prices[a]; if (!series?.length) continue;
       const daily = toDaily(series); const t = daily.findIndex((x) => x.day === lastSunday);
       if (t < 0 || !finite(daily[t].c) || t < SIM.minHistory) { log(`${a}: no issue (${t < 0 ? 'no Sunday close' : 'short history'})`); continue; }
       const A = prepare(daily.slice(0, t + 1));
+      if (!(A.sig[t] > 0)) { errors.push(`${a}: incomplete volatility history`); continue; }
       for (const H of SIM.horizons) {
+        if (written.has(issueId(a, H))) continue;
         const eng = issueAt(A, t, H);
         const engines = {};
         for (const [f, e] of Object.entries(eng)) if (e) engines[f] = { ...e, q: round6(e.q) };
         const rec = { id: `F|${lastSunday}|${a}|${H}`, protocol: SIM.id, ref_day: lastSunday, asset: a, H, ref: daily[t].c, sig: A.sig[t], engines, issued_at: new Date(nowMs).toISOString() };
         rec.sha256 = createHash('sha256').update(JSON.stringify(rec)).digest('hex');
         appendFileSync(join(dataDir, `issues-${lastSunday.slice(0, 4)}.ndjson`), JSON.stringify(rec) + '\n');
-        issued.push(rec);
+        issued.push(rec); issues.push(rec); written.add(rec.id);
       }
     }
-    state.issuedRefs.push(lastSunday); state.issuedRefs = state.issuedRefs.slice(-60);
+    if (SIM.assets.every(complete) && !state.issuedRefs.includes(lastSunday)) {
+      state.issuedRefs.push(lastSunday); state.issuedRefs = state.issuedRefs.slice(-60);
+    }
     log(`issued ${issued.length} from the ${lastSunday} close`);
   }
   // 2. score
-  const issues = readNdjson(dataDir, 'issues-');
   const sims = [...registry.sims, ...liveSims(issues)];
   const settledPrev = readNdjson(dataDir, 'settled-'); const seen = new Set(settledPrev.map((s) => `${s.id}|${s.target}`));
   const newlySettled = [], reads = [];
@@ -397,14 +416,27 @@ export async function runSimWatch({ fetchJson, postJson, post, dataDir, registry
   const isDigestDay = new Date(nowMs).getUTCDay() === SIM.digestWeekday;
   const today = new Date(nowMs).toISOString().slice(0, 10);
   let sent = false, digest = null;
-  if ((isDigestDay && !state.digests.includes(today)) || forceDigest) {
-    digest = buildDigest({ nowMs, settled, reads, prices, evidence });
+  // Resume the identical digest after delivery failures, including on the next daily timer.
+  if (state.pending && (dayNum(today) - dayNum(state.pending.day) >= 7 || (isDigestDay && state.pending.day !== today))) delete state.pending;
+  if ((isDigestDay && !state.digests.includes(today)) || forceDigest || state.pending) {
+    digest = state.pending?.digest || buildDigest({ nowMs, settled, reads, prices, evidence });
     if (post) {
-      try { await post(digest); sent = true; state.digests.push(today); state.digests = state.digests.slice(-30); }
-      catch (e) { errors.push(`ntfy: ${e.message || e}`); log(`push failed: ${e.message || e}`); }
+      const batch = state.pending ||= { day: today, digest, parts: splitMessage(digest), sent: 0 };
+      save();
+      try {
+        while (batch.sent < batch.parts.length) {
+          await post(batch.parts[batch.sent]);
+          batch.sent++;
+          save();
+        }
+        sent = true;
+        state.digests.push(batch.day);
+        state.digests = state.digests.slice(-30);
+        delete state.pending;
+      } catch (e) { errors.push(`ntfy: ${e.message || e}`); log(`push failed: ${e.message || e}`); }
     }
   }
-  writeFileSync(statePath + '.tmp', JSON.stringify(state)); renameSync(statePath + '.tmp', statePath);
+  save();
   return { issued, newlySettled, reads, digest, sent, errors };
 }
 
@@ -415,13 +447,13 @@ export function buildDigest({ nowMs, settled, reads, prices, evidence }) {
   const labRec = familyRecord(settled.filter((s) => s.lab !== 'weekly' && s.pct != null).map((s) => ({ ...s, family: `lab ${s.family.split(':')[1]}` })));
   const record = { ...liveRec, ...labRec };
   // matured this week: group lab sims by lab+asset; weekly by horizon+family
-  const recent = settled.filter((s) => s.target > weekAgo && s.pct != null);
+  const recent = settled.filter((s) => (s.settled_at || s.target).slice(0, 10) > weekAgo && s.pct != null);
   const byKey = new Map();
-  for (const s of recent) { const k = s.lab === 'weekly' ? `weekly ${s.id.split('|')[3]}d ${s.family}` : `${s.lab} ${s.asset}`; if (!byKey.has(k)) byKey.set(k, []); byKey.get(k).push(s); }
+  for (const s of recent) { const k = s.lab === 'weekly' ? `weekly ${s.id.split('|')[3]}d ${s.family}` : `${s.lab} ${s.asset} to ${s.target}`; if (!byKey.has(k)) byKey.set(k, []); byKey.get(k).push(s); }
   const matured = [...byKey.entries()].map(([k, rows]) => {
     if (k.startsWith('weekly')) return { text: `${k}: 80% range held ${rows.filter((r) => r.held).length}/${rows.length} coins; median percentile ${pctTxt(median(rows.map((r) => r.pct)))}` };
     const fams = rows.map((r) => `${r.family.split(':')[1]} ${pctTxt(r.pct)}${r.held ? '' : ' (missed)'}`);
-    return { text: `${k} (ended ${rows[0].target}): ${fams.join(', ')}` };
+    return { text: `${k}: ${fams.join(', ')}` };
   });
   // running: lab sims grouped by lab+asset+next target; weekly sims summarised per family
   const groups = new Map();
@@ -452,13 +484,19 @@ export function buildDigest({ nowMs, settled, reads, prices, evidence }) {
   const plain = open.length ? `Plain reading: price is below the middle of ${open.filter((p) => p < 0.5).length} of ${open.length} open simulations (under the 10th percentile in ${open.filter((p) => p < 0.1).length}), above it in ${open.filter((p) => p >= 0.5).length}.` : null;
   const best = bestFamily(liveRec, evidence);
   // outlook from the latest weekly issue of the best family; price levels from that issue's reference
-  const latestRef = reads.filter(({ sim }) => sim.lab === 'weekly').map(({ sim }) => sim.ref_day).sort().pop();
+  const latestRef = lastSundayClose(nowMs);
   const outlook = [];
-  for (const a of SIM.assets) {
-    const get = (H) => reads.find(({ sim }) => sim.lab === 'weekly' && sim.ref_day === latestRef && sim.asset === a && sim.H === H && sim.family === best.family);
-    const s7 = get(7), s30 = get(30); if (!s7 || !s30) continue;
-    const band = (s) => { const q = s.sim.q[s.sim.H - 1]; return `${fmtPrice(s.sim.ref * Math.exp(q[1]))}-${fmtPrice(s.sim.ref * Math.exp(q[17]))}`; };
-    outlook.push(`${a} ${fmtPrice(s7.sim.ref)}: ${band(s7)} / ${band(s30)}`);
+  const weekly = reads.filter(({ sim }) => sim.lab === 'weekly' && sim.ref_day === latestRef);
+  if (weekly.length) for (const a of SIM.assets) {
+    const bands = (family) => SIM.horizons.map((H) => weekly.find(({ sim }) => sim.asset === a && sim.H === H && sim.family === family));
+    let rows = bands(best.family), fallback = '';
+    if (!rows.every(Boolean) && best.family !== 'VH') { rows = bands('VH'); fallback = ' (plain history)'; }
+    if (!rows.every(Boolean)) { outlook.push(`${a} unavailable this week`); continue; }
+    const band = ({ sim }) => {
+      const q = sim.q[sim.H - 1], price = (i) => fmtPrice(sim.ref * Math.exp(q[i]));
+      return `${price(9)} [${price(1)}-${price(17)}]`;
+    };
+    outlook.push(`${a}${fallback} ${rows.map(band).join(' / ')}`);
   }
   return formatDigest({ nowMs, matured, record, running, outlook, evidence, best, plain });
 }
@@ -474,6 +512,7 @@ export function replay(closesDir, outPath, { firstIssue = '2021-01-03', lastTarg
     const A = prepare(daily);
     for (let t = 0; t < daily.length; t++) {
       const day = daily[t].day;
+      if (isoDay(dayNum(day) + Math.max(...SIM.horizons)) > lastTarget) break;
       if (day < firstIssue || new Date(day + 'T00:00:00Z').getUTCDay() !== 0 || !finite(daily[t].c) || t < SIM.minHistory) continue;
       for (const H of SIM.horizons) {
         if (isoDay(dayNum(day) + H) > lastTarget || t + H >= daily.length || !finite(daily[t + H].c)) continue;

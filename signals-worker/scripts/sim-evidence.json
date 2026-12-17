@@ -1,27 +1,27 @@
 {
  "experiment": "E060",
- "source": "fcs-forecasting-lab experiments/E060-simulation-scoreboard (replay 2021-01 to 2026-12, 9 coins, weekly Sunday issues, this file's engine)",
+ "source": "E060 registered common cutoff through the 2026-11-08 Sunday issue, 306 weeks. See the Codex review dated 2026-12-17.",
  "replay_best": "VH",
- "replay_best_note": "VH beat similar-past-pattern analogs on every period (T1 PASS, analogs 7.3% worse); VH and no-drift tie (T2 p 0.34)",
+ "replay_best_note": "VH chosen for lower loss than AN on the eight paired assets (AN 6.6% worse). No significant difference vs Z0 on nine assets (p 0.118). Z0 has the best pooled coverage and centering score.",
  "replay": {
   "AN": {
-   "cover80": 0.783,
-   "mean_pit": 0.475,
-   "n": 5939
+   "cover80": 0.787,
+   "mean_pit": 0.478,
+   "n": 5883
   },
   "VH": {
    "cover80": 0.793,
-   "mean_pit": 0.475,
-   "n": 6831
+   "mean_pit": 0.477,
+   "n": 6768
   },
   "Z0": {
    "cover80": 0.794,
-   "mean_pit": 0.484,
-   "n": 6831
+   "mean_pit": 0.486,
+   "n": 6768
   }
  },
  "t1": {
-  "rel_to_vh": 0.0726015030507723,
+  "rel_to_vh": 0.06569296657660259,
   "p": 0.0009995002498750624,
   "holm": 0.001999000499750125,
   "pass": true
