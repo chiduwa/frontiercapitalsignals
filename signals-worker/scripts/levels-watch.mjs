@@ -11,7 +11,7 @@
 //  - WATCHED LEVELS (yesterday's high/low, last week's high/low, swing highs/lows, 90-day volume nodes) held no more often
 //    than any price the same distance away (0 of 8 tests). They are shown with their calibrated chance to be reached, never
 //    as a floor, ceiling, buy or sell.
-//  - Acting at the ladder did not pay on average (0 of 4): it tells you where an order fills, not whether the trade pays.
+//  - The four v1 trade tests found no reliable edge. A v2 price touch guarantees neither execution nor a reversal.
 // So the card gives price levels and odds; the touch push says a coin has reached its "1 day in 5" level for the day.
 //
 // Runs every 10 minutes (:08). First run after 00:00 UTC sends the card and settles the previous cards' ladders, so the
@@ -165,8 +165,8 @@ const pc = (p) => `${Math.round(100 * p)}%`;
 export function cardLines(c) {
   const a = c.ladder['24h'], w = c.ladder['7d'];
   const lines = [`${c.coin} ${fmtP(c.ref)} (daily move ${(100 * (Math.exp(c.s) - 1)).toFixed(1)}%)`,
-    ` today buy ${fmtP(a.buy50)} | ${fmtP(a.buy20)}  sell ${fmtP(a.sell50)} | ${fmtP(a.sell80)}`,
-    ` 7 days buy ${fmtP(w.buy50)} | ${fmtP(w.buy20)}  sell ${fmtP(w.sell50)} | ${fmtP(w.sell80)}`];
+    ` today lower ${fmtP(a.buy50)} | ${fmtP(a.buy20)}  upper ${fmtP(a.sell50)} | ${fmtP(a.sell80)}`,
+    ` 7 days lower ${fmtP(w.buy50)} | ${fmtP(w.buy20)}  upper ${fmtP(w.sell50)} | ${fmtP(w.sell80)}`];
   // the same price named twice (a swing high that is also last week's high) is shown once with both names
   const merge = (xs) => {
     const out = [];
@@ -179,32 +179,48 @@ export function cardLines(c) {
   const down = merge(c.watched.filter((x) => x.key.endsWith('down')));
   const up = merge(c.watched.filter((x) => x.key.endsWith('up')));
   const fmtW = (x) => `${x.names.join(' = ')} ${fmtP(x.level)} (${pc(x.p24)}${x.daily ? '' : `/${pc(x.p7)}`})`;
-  if (down.length) lines.push(` below: ${down.map(fmtW).join(', ')}`);
-  if (up.length) lines.push(` above: ${up.map(fmtW).join(', ')}`);
+  if (down.length) lines.push(` support watch: ${down.map(fmtW).join(', ')}`);
+  if (up.length) lines.push(` resistance watch: ${up.map(fmtW).join(', ')}`);
   return lines;
 }
 
-export function formatCard(cards, record, ev, issueDay) {
-  const head = `Price levels for ${issueDay} (from the 00:00 UTC close). "buy a | b" = prices reached about 1 day in 2 | 1 day in 5; sell the same upward.`;
+export function formatCard(cards, record, ev, issueDay, missing = []) {
+  const head = `Binance USDT perpetuals, ${issueDay} from 00:00 UTC. Each lower or upper pair shows prices reached about 1 in 2 | 1 in 5 times over that horizon. A touch does not guarantee a fill or reversal.`;
   const body = cards.flatMap(cardLines);
-  const t = ev.test_rates;
+  if (missing.length) body.unshift(`Waiting for data on ${missing.join(', ')}. Retrying separately.`);
+  const rates = (t) => `lower ${pc(t.buy50)} | ${pc(t.buy20)}, upper ${pc(t.sell50)} | ${pc(t.sell80)}`;
   const foot = [
-    `Watched levels: (x%/y%) = chance to be reached today / within 7 days. On these coins they have held about as often as any price that far away (lab E059, 0 of 8): use them as places others watch, not floors or ceilings.`,
-    `2025-26 check: today's 1-in-2 | 1-in-5 levels were reached ${pc(t.buy50)} | ${pc(t.buy20)} of days (buy side), ${pc(t.sell50)} | ${pc(t.sell80)} (sell side). The ladder says where an order fills, not whether the trade pays (buying or selling there did not beat the day's close on average). Not financial advice.`
+    'Watch levels show estimated chances of a touch from midnight (today / within 7 days). None of 8 support or resistance tests showed a reliable bounce advantage over nearby prices.',
+    `2025-26 touch rates (E059) over 24h, ${rates(ev.test_rates)}. Over 7 days, ${rates(ev.test_rates_7d)}. No reliable trading edge in the original ladder tests.`
   ];
   if (record && record.n24 > 0) {
     const w = record.w, n7 = record.n7;
-    foot.unshift(`Live record since ${record.since}: today-levels reached ${record.b50}/${record.n24} (1-in-2 buy), ${record.b20}/${record.n24} (1-in-5 buy), ${record.s50}/${record.n24} (1-in-2 sell), ${record.s80}/${record.n24} (1-in-5 sell)` +
+    foot.unshift(`Live record since ${record.since}: 24h levels reached ${record.b50}/${record.n24} (1-in-2 lower), ${record.b20}/${record.n24} (1-in-5 lower), ${record.s50}/${record.n24} (1-in-2 upper), ${record.s80}/${record.n24} (1-in-5 upper)` +
       (n7 > 0 ? `; 7-day levels ${w.b50}/${n7}, ${w.b20}/${n7}, ${w.s50}/${n7}, ${w.s80}/${n7}.` : '.'));
   }
   return { title: `Price levels ${issueDay}`, message: [head, ...body, ...foot].join('\n') };
 }
 
+function nearbyLevels(price, watched = []) {
+  // Compare against the latest trade, even if a previous low is now above it.
+  const sorted = watched.filter((w) => finite(w.level)).sort((a, b) => a.level - b.level);
+  const describe = (w, where) => w && `${where} ${fmtP(w.level)} (${NAME[w.key]})`;
+  return [describe(sorted.filter((w) => w.level < price).at(-1), 'below'),
+    describe(sorted.find((w) => w.level > price), 'above')].filter(Boolean).join(', ');
+}
+
 export function formatTouches(hits) {
-  const lines = hits.map((h) => `${h.coin} ${h.side === 'buy' ? 'fell to' : 'rose to'} ${fmtP(h.extreme)}, past today's 1-in-5 ${h.side === 'buy' ? 'low' : 'high'} level ${fmtP(h.level)}; now ${fmtP(h.price)} (${h.move >= 0 ? '+' : ''}${(100 * h.move).toFixed(1)}% from 00:00 UTC).`);
-  lines.push('A move this size happens on about 1 day in 5. It is not a bottom or top call: in 2025-26, buying at this level and selling at the day\'s close made +23.4 bp on average before fees, selling there -18.5 bp, neither better than chance (lab E059, p 0.15 and 0.37). Not financial advice.');
+  const lines = hits.map((h) => {
+    const side = h.side === 'buy' ? 'low' : 'high';
+    const when = h.firstBar == null ? '' : ` in the 5m bar starting ${new Date(h.firstBar).toISOString().slice(11, 16)} UTC`;
+    const gap = h.price / h.level - 1;
+    const position = gap === 0 ? 'at level' : `${(100 * Math.abs(gap)).toFixed(2)}% ${gap > 0 ? 'above' : 'below'} level`;
+    return `${h.coin} touched the 1-in-5 ${side} ${fmtP(h.level)}${when}. Now ${fmtP(h.price)} (${position}). Day ${side} ${fmtP(h.extreme)}.` +
+      (h.nearby ? ` Watch ${h.nearby}.` : '');
+  });
+  lines.push('Binance USDT perpetuals. These are price touches. The original tests found no reliable reversal or trading edge.');
   const sides = [...new Set(hits.map((h) => h.side))];
-  return { title: `Unusual ${sides.length === 2 ? 'moves' : sides[0] === 'buy' ? 'fall' : 'rise'}: ${hits.map((h) => h.coin).join(', ')}`, message: lines.join('\n') };
+  return { title: `Unusual ${sides.length === 2 ? 'moves' : sides[0] === 'buy' ? 'fall' : 'rise'}: ${[...new Set(hits.map((h) => h.coin))].join(', ')}`, message: lines.join('\n') };
 }
 
 // Settle a card's 24h ladder from the day's high/low, and a 7-day ladder from the next 7 days.
@@ -222,20 +238,36 @@ export async function runLevels({ fetchJson, post, dataDir, evidence, now = Date
   const state = existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : { cardDay: null, cards: {}, touched: {}, record: null, history: [] };
   const today = isoDay(now), errors = [];
   const sent = [];
-  // 1. the daily card (first run of the UTC day)
-  if (state.cardDay !== today && new Date(now).getUTCHours() >= CFG.cardHourUtc) {
+  const save = () => { if (!post) return; writeFileSync(statePath + '.tmp', JSON.stringify(state)); renameSync(statePath + '.tmp', statePath); };
+  // Legacy state could hold an uncompleted delivery without the original message parts.
+  if (state.cardsDay === today && !state.pending && state.cardDay !== today) state.cards = {};
+  delete state.cardParts;
+  if (state.cardsDay !== today) {
+    state.cards = {};
+    state.touched = {};
+    state.cardsDay = today;
+    delete state.pending;
+  }
+  // A retry must use the identical parts, even if a missing coin has since recovered.
+  const missing = COINS.filter((coin) => !state.cards[coin]);
+  if (!state.pending && missing.length && new Date(now).getUTCHours() >= CFG.cardHourUtc) {
     const cards = [], dailyBy = {};
-    for (const coin of COINS) {
+    for (const coin of missing) {
       try {
         const d = (await fetchJson(`${FAPI}/fapi/v1/klines?symbol=${coin}USDT&interval=1d&limit=500`)).map(kl).filter((x) => x.T < now);
+        if (!d.length || isoDay(d.at(-1).t + DAY) !== today) throw new Error('daily bars not up to the close');
+        if (d.length < 90 || d.some((x, i) => !(x.l > 0 && x.l <= x.c && x.c <= x.h && finite(x.h)) ||
+          (i && x.t !== d[i - 1].t + DAY))) throw new Error('incomplete daily history');
+        dailyBy[coin] = d;
         const endH = Date.parse(today + 'T00:00:00Z') - 1;
         const h1 = (await fetchJson(`${FAPI}/fapi/v1/klines?symbol=${coin}USDT&interval=1h&endTime=${endH}&limit=1500`)).map(kl);
         const h0 = (await fetchJson(`${FAPI}/fapi/v1/klines?symbol=${coin}USDT&interval=1h&endTime=${h1[0].t - 1}&limit=${CFG.volumeHours - h1.length}`)).map(kl);
         const hourly = [...h0, ...h1].filter((x) => x.T < now).slice(-CFG.volumeHours);
-        if (!d.length || isoDay(d[d.length - 1].t + DAY) !== today) throw new Error('daily bars not up to the close');
-        dailyBy[coin] = d;
+        if (hourly.length !== CFG.volumeHours || hourly.some((x, i) => x.t !== endH + 1 - (CFG.volumeHours - i) * HOUR ||
+          !(x.l > 0 && x.l <= x.c && x.c <= x.h && finite(x.h) && finite(x.qv)))) throw new Error('incomplete hourly history');
         const c = coinCard(coin, d, hourly, evidence);
-        if (c) cards.push(c);
+        if (!c) throw new Error('daily scale unavailable');
+        cards.push(c);
       } catch (e) { errors.push(`${coin}: ${e.message || e}`); log(`card ${coin} failed: ${e.message || e}`); }
     }
     // settle earlier cards: 24h ladders of their own day, 7-day ladders once all 7 days have closed. Each entry is settled
@@ -248,14 +280,14 @@ export async function runLevels({ fetchJson, post, dataDir, evidence, now = Date
         if (!h.settled24 && byDay.has(h.issueDay)) {
           const bar = byDay.get(h.issueDay); h.settled24 = settleLadder(h.ladder['24h'], bar.l, bar.h);
           rec.n24++; for (const k of ['b50', 'b20', 's50', 's80']) rec[k] += h.settled24[k] ? 1 : 0;
-          appendFileSync(month, JSON.stringify({ coin, issueDay: h.issueDay, horizon: '24h', ...h.settled24 }) + '\n');
+          if (post) appendFileSync(month, JSON.stringify({ coin, issueDay: h.issueDay, horizon: '24h', ...h.settled24 }) + '\n');
         }
         const days = Array.from({ length: 7 }, (_, i) => isoDay(Date.parse(h.issueDay + 'T00:00:00Z') + i * DAY));
         if (!h.settled7 && days.every((x) => byDay.has(x))) {
           const bars = days.map((x) => byDay.get(x));
           h.settled7 = settleLadder(h.ladder['7d'], Math.min(...bars.map((b) => b.l)), Math.max(...bars.map((b) => b.h)));
           rec.n7++; for (const k of ['b50', 'b20', 's50', 's80']) rec.w[k] += h.settled7[k] ? 1 : 0;
-          appendFileSync(month, JSON.stringify({ coin, issueDay: h.issueDay, horizon: '7d', ...h.settled7 }) + '\n');
+          if (post) appendFileSync(month, JSON.stringify({ coin, issueDay: h.issueDay, horizon: '7d', ...h.settled7 }) + '\n');
         }
       }
     }
@@ -264,22 +296,28 @@ export async function runLevels({ fetchJson, post, dataDir, evidence, now = Date
     for (const c of cards) if (!state.history.some((x) => x.coin === c.coin && x.issueDay === c.issueDay)) state.history.push({ coin: c.coin, issueDay: c.issueDay, ladder: c.ladder });
     state.record = rec;
     if (cards.length) {
-      const msg = formatCard(cards, rec, evidence, today);
-      let ok = true;
-      if (post) {
-        const parts = splitMessage(msg, cardLimit), done = state.cardParts?.day === today ? state.cardParts.sent : 0;
-        for (let i = done; i < parts.length; i++) {
-          try { await post(parts[i]); sent.push(parts[i]); state.cardParts = { day: today, sent: i + 1 }; }
-          catch (e) { ok = false; errors.push(`ntfy card: ${e.message || e}`); break; }
-        }
-      }
-      state.cards = Object.fromEntries(cards.map((c) => [c.coin, { ref: c.ref, ladder: c.ladder['24h'] }]));
-      if (ok) {
-        appendFileSync(join(dataDir, `cards-${today.slice(0, 7)}.ndjson`), JSON.stringify({ day: today, cards }) + '\n');
-        state.cardDay = today;
-      } else log('card push failed; it is rebuilt and retried on the next run');
-      if (state.cardsDay !== today) state.touched = {};
-      state.cardsDay = today;
+      const supplement = Object.keys(state.cards).length > 0;
+      for (const c of cards) state.cards[c.coin] = { ref: c.ref, ladder: c.ladder['24h'], watched: c.watched };
+      const msg = formatCard(cards, rec, evidence, today, COINS.filter((coin) => !state.cards[coin]));
+      if (supplement) msg.title += ' (update)';
+      state.pending = { cards, parts: splitMessage(msg, cardLimit), sent: 0 };
+      save();
+    }
+  }
+  if (state.pending) {
+    const batch = state.pending;
+    while (post && batch.sent < batch.parts.length) {
+      const part = batch.parts[batch.sent];
+      try { await post(part); sent.push(part); }
+      catch (e) { errors.push(`ntfy card: ${e.message || e}`); break; }
+      batch.sent++;
+      save();
+    }
+    if (batch.sent === batch.parts.length) {
+      appendFileSync(join(dataDir, `cards-${today.slice(0, 7)}.ndjson`), JSON.stringify({ day: today, cards: batch.cards }) + '\n');
+      state.cardDay = today;
+      delete state.pending;
+      save();
     }
   }
   // 2. touches of today's 1-in-5 levels
@@ -289,21 +327,35 @@ export async function runLevels({ fetchJson, post, dataDir, evidence, now = Date
       const done = state.touched[coin] || {};
       if (done.buy && done.sell) continue;
       try {
-        const k = (await fetchJson(`${FAPI}/fapi/v1/klines?symbol=${coin}USDT&interval=5m&startTime=${Date.parse(today + 'T00:00:00Z')}&limit=300`)).map(kl);
-        if (!k.length) continue;
-        const lo = Math.min(...k.map((x) => x.l)), hi = Math.max(...k.map((x) => x.h)), last = k[k.length - 1].c;
-        if (!done.buy && lo <= c.ladder.buy20) hits.push({ coin, side: 'buy', level: c.ladder.buy20, extreme: lo, price: last, move: last / c.ref - 1 });
-        if (!done.sell && hi >= c.ladder.sell80) hits.push({ coin, side: 'sell', level: c.ladder.sell80, extreme: hi, price: last, move: last / c.ref - 1 });
+        const start = Date.parse(today + 'T00:00:00Z'), step = 300_000;
+        // The active candle's high/low are already traded prices. Exclude later bars and reject stale snapshots.
+        const k = (await fetchJson(`${FAPI}/fapi/v1/klines?symbol=${coin}USDT&interval=5m&startTime=${start}&limit=300`))
+          .map(kl).filter((x) => x.t >= start && x.t <= now);
+        if (!k.length || k.at(-1).t + step <= now || k.some((x, i) => x.t !== start + i * step ||
+          !(x.l > 0 && x.l <= x.c && x.c <= x.h && finite(x.h)))) throw new Error('stale or incomplete bars');
+        const price = k.at(-1).c, nearby = nearbyLevels(price, c.watched);
+        for (const [side, level] of [['buy', c.ladder.buy20], ['sell', c.ladder.sell80]]) {
+          if (done[side]) continue;
+          const first = k.find((x) => side === 'buy' ? x.l <= level : x.h >= level);
+          if (!first) continue;
+          const extreme = side === 'buy' ? Math.min(...k.map((x) => x.l)) : Math.max(...k.map((x) => x.h));
+          hits.push({ coin, side, level, extreme, firstBar: first.t, price, move: price / c.ref - 1, nearby });
+        }
       } catch (e) { errors.push(`${coin} 5m: ${e.message || e}`); }
     }
-    if (hits.length) {
-      let ok = !post;
-      if (post) { try { await post(formatTouches(hits)); ok = true; sent.push('touches'); } catch (e) { errors.push(`ntfy touch: ${e.message || e}`); } }
-      if (ok) for (const h of hits) { state.touched[h.coin] = { ...(state.touched[h.coin] || {}), [h.side]: new Date(now).toISOString() }; }
-      appendFileSync(join(dataDir, `touches-${today.slice(0, 7)}.ndjson`), JSON.stringify({ at: new Date(now).toISOString(), hits, pushed: ok }) + '\n');
+    // Bound the longest possible nine-coin alert.
+    for (let i = 0; i < hits.length; i += 9) {
+      const group = hits.slice(i, i + 9);
+      let ok = false;
+      if (post) { try { await post(formatTouches(group)); ok = true; sent.push('touches'); } catch (e) { errors.push(`ntfy touch: ${e.message || e}`); } }
+      if (ok) {
+        for (const h of group) (state.touched[h.coin] ||= {})[h.side] = new Date(now).toISOString();
+        save();
+      }
+      if (post) appendFileSync(join(dataDir, `touches-${today.slice(0, 7)}.ndjson`), JSON.stringify({ at: new Date(now).toISOString(), hits: group, pushed: ok }) + '\n');
     }
   }
-  writeFileSync(statePath + '.tmp', JSON.stringify(state)); renameSync(statePath + '.tmp', statePath);
+  save();
   return { state, sent, errors };
 }
 
