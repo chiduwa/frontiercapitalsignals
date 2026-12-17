@@ -452,8 +452,10 @@ export function buildDigest({ nowMs, settled, reads, prices, evidence }) {
   for (const s of recent) { const k = s.lab === 'weekly' ? `weekly ${s.id.split('|')[3]}d ${s.family}` : `${s.lab} ${s.asset} to ${s.target}`; if (!byKey.has(k)) byKey.set(k, []); byKey.get(k).push(s); }
   const matured = [...byKey.entries()].map(([k, rows]) => {
     if (k.startsWith('weekly')) return { text: `${k}: 80% range held ${rows.filter((r) => r.held).length}/${rows.length} coins; median percentile ${pctTxt(median(rows.map((r) => r.pct)))}` };
-    const fams = rows.map((r) => `${r.family.split(':')[1]} ${pctTxt(r.pct)}${r.held ? '' : ' (missed)'}`);
-    return { text: `${k}: ${fams.join(', ')}` };
+    // one line per lab, asset and date: how many views held and the spread of their final percentiles
+    const ps = rows.map((r) => r.pct).filter(finite), lo = Math.min(...ps), hi = Math.max(...ps);
+    const range = pctTxt(lo) === pctTxt(hi) ? pctTxt(lo) : `${pctTxt(lo)} to ${pctTxt(hi)}`;
+    return { text: `${k}: ${rows.filter((r) => r.held).length} of ${rows.length} views held; final percentile ${range}` };
   });
   // running: lab sims grouped by lab+asset+next target; weekly sims summarised per family
   const groups = new Map();
@@ -469,7 +471,8 @@ export function buildDigest({ nowMs, settled, reads, prices, evidence }) {
     if (!ps.length) return `${k}: not started`;
     const lo = Math.min(...ps), hi = Math.max(...ps), approx = xs.some((x) => x.r.approx) ? ' (approx.)' : '';
     const fams = [...new Set(xs.map((x) => x.sim.family))];
-    return `${k}: ${fams.length > 1 ? `${xs.length} views ` : ''}${pctTxt(lo)}${hi > lo + 0.02 ? `-${pctTxt(hi)}` : ''} pct${approx}, ${trackLabel(median(ps))}`;
+    const span = pctTxt(lo) === pctTxt(hi) ? pctTxt(lo) : `${pctTxt(lo)}-${pctTxt(hi)}`;
+    return `${k}: ${fams.length > 1 ? `${xs.length} views ` : ''}${span} pct${approx}, ${trackLabel(median(ps))}`;
   });
   const weeklyOpen = reads.filter(({ sim, r }) => sim.lab === 'weekly' && r.nextTarget && finite(r.pct));
   const running = [];

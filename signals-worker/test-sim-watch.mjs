@@ -239,10 +239,8 @@ test('full registry digest resumes after an interrupted delivery on the next dai
   try {
     const now = Date.parse('2026-12-21T00:41:00Z'), delivered = [];
     const run = (t, post) => runSimWatch({ ...fakeMarket(t), now: t, dataDir, registry: frozen, log: () => {}, post });
-    const original = await run(now, async (m) => {
-      if (delivered.length) throw new Error('interrupted');
-      delivered.push(m);
-    });
+    // the digest now usually fits one push: interrupt the first delivery attempt, whatever the number of parts
+    const original = await run(now, async () => { throw new Error('interrupted'); });
     assert.equal(original.sent, false);
     const next = await run(now + DAY, async (m) => delivered.push(m));
     assert.equal(next.sent, true);

@@ -1,10 +1,11 @@
 [Unit]
-Description=Simulation watch daily at 00:41 UTC (issues from Sunday's close on Mondays, scores every open simulation, Monday digest)
+Description=Simulation watch at 00:41, 06:41, 12:41 and 18:41 UTC (Monday issues from Sunday's close, daily scoring, Monday digest; later runs retry a missed issue or digest)
 Documentation=https://github.com/chiduwa/frontiercapitalsignals/blob/main/signals-worker/scripts/sim-watch.mjs
 
 [Timer]
-# 00:41: daily closes are in, clear of the :37 updater, :43 policy history and the 00:20 futures gap.
-OnCalendar=*-*-* 00:41:00 UTC
+# 00:41: daily closes are in, clear of the :37 updater, :43 policy history and the 00:20 futures gap. The later runs only
+# do work when something is missing: an issue is retried while Sunday's close is under 36 hours old, a digest until sent.
+OnCalendar=*-*-* 00,06,12,18:41:00 UTC
 AccuracySec=30s
 Persistent=true
 Unit=fcs-sim-watch.service

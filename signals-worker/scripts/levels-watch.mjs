@@ -185,7 +185,7 @@ export function cardLines(c) {
 }
 
 export function formatCard(cards, record, ev, issueDay, missing = []) {
-  const head = `Binance USDT perpetuals, ${issueDay} from 00:00 UTC. Each lower or upper pair shows prices reached about 1 in 2 | 1 in 5 times over that horizon. A touch does not guarantee a fill or reversal.`;
+  const head = `Binance USDT perpetuals, ${issueDay} from 00:00 UTC. Lower = buy side, upper = sell side; each pair shows prices reached about 1 in 2 | 1 in 5 times over that horizon. A touch does not guarantee a fill or reversal.`;
   const body = cards.flatMap(cardLines);
   if (missing.length) body.unshift(`Waiting for data on ${missing.join(', ')}. Retrying separately.`);
   const rates = (t) => `lower ${pc(t.buy50)} | ${pc(t.buy20)}, upper ${pc(t.sell50)} | ${pc(t.sell80)}`;
