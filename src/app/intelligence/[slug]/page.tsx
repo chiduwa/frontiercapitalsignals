@@ -25,7 +25,7 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
     // template: at 27 characters it pushed these headlines past what Google
     // renders. seoTitle adds the brand back whenever it fits. og:title below
     // keeps the untruncated headline, since social cards have a wider budget.
-    title: { absolute: seoTitle(post.title) },
+    title: { absolute: seoTitle(post.seoTitle ?? post.title) },
     description: seoDescription(post.summary),
     keywords: [
       post.country,

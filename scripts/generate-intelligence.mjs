@@ -190,7 +190,7 @@ Otherwise write a concise investment intelligence brief. Rules:
 - Return valid JSON only:
 {
   "relevant": true,
-  "title": "compelling headline under 80 chars, investment-focused",
+  "title": "headline of at most 65 characters, investment-focused: name the company, agency or country and the key figure the way a reader would search for them; no trailing tagline such as ': What It Means for Investors'",
   "summary": "one sentence, 20-30 words, capturing the core investment signal",
   "body": "the three-paragraph analysis",
   "country": "${countryHint} or the most relevant of: Ghana, Nigeria, Kenya, Malawi, Uganda, Africa",

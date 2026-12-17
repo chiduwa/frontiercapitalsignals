@@ -1,5 +1,6 @@
 ---
 title: "Malawi Hikes Scrap Metal Export Duty Amid Infrastructure Theft Concerns"
+seoTitle: "Malawi: MRA Raises Scrap Metal Export Tax by 40%"
 date: "2026-11-01"
 summary: "Malawi's MRA increased scrap metal export duty by 40 percent, a move aimed at curbing the theft of public infrastructure equipment."
 country: "Malawi"

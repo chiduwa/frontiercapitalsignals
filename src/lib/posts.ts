@@ -19,6 +19,10 @@ export interface Post {
   source?: string;
   sourceUrl?: string;
   sourcePublished?: string;
+  // Optional <title> override, set by hand on a brief whose generated headline
+  // is clipped by seoTitle() or misses the wording people search for. The
+  // headline itself (H1, og:title, cards) is unchanged.
+  seoTitle?: string;
   content?: string;
 }
 
@@ -108,6 +112,7 @@ export async function getPostBySlug(slug: string): Promise<Post | null> {
     source: typeof data.source === "string" && data.source.trim() ? data.source.trim() : undefined,
     sourceUrl: typeof data.sourceUrl === "string" && /^https?:\/\//.test(data.sourceUrl) ? data.sourceUrl : undefined,
     sourcePublished: typeof data.sourcePublished === "string" && data.sourcePublished ? data.sourcePublished : undefined,
+    seoTitle: typeof data.seoTitle === "string" && data.seoTitle.trim() ? data.seoTitle.trim() : undefined,
     content: processed.toString(),
   };
 }
