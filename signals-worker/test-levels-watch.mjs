@@ -180,7 +180,7 @@ test('job: card once a day, ladders match an independent calculation, touches on
     mk.override.BTC = (b) => (b[0] === at('2026-12-17', '00:15') ? [b[0], b[1], b[2], btc.ladder.buy20 * 0.99, b[4], b[5], b[6], b[7]] : b);
     r = await run(at('2026-12-17', '00:28'));
     assert.equal(p.sent.length, before + 1);
-    assert.equal(p.sent.at(-1).title, 'Unusual fall: BTC');
+    assert.match(p.sent.at(-1).title, /^BTC back above 1-in-5 low /);
     assert.match(p.sent.at(-1).message, /BTC touched the 1-in-5 low .*00:15 UTC/);
     r = await run(at('2026-12-17', '00:38')); assert.equal(p.sent.length, before + 1);
 
@@ -189,7 +189,7 @@ test('job: card once a day, ladders match an independent calculation, touches on
     mk.override.XLM = (b) => (b[0] === at('2026-12-17', '00:40') ? [b[0], b[1], xlm.ladder.sell80 * 1.01, b[3], b[4], b[5], b[6], b[7]] : b);
     p.failOn(1);
     r = await run(at('2026-12-17', '00:48')); assert.equal(p.sent.length, before + 1); assert.ok(!r.state.touched.XLM);
-    r = await run(at('2026-12-17', '00:58')); assert.equal(p.sent.length, before + 2); assert.equal(p.sent.at(-1).title, 'Unusual rise: XLM');
+    r = await run(at('2026-12-17', '00:58')); assert.equal(p.sent.length, before + 2); assert.match(p.sent.at(-1).title, /^XLM back below 1-in-5 high /);
     const touchLog = readFileSync(join(dir, 'touches-2026-12.ndjson'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     assert.deepEqual(touchLog.map((x) => x.pushed), [true, false, true]);
     delete mk.override.BTC; delete mk.override.XLM;
@@ -312,4 +312,13 @@ test('stale and future bars cannot trigger, active bar can, dry runs do not cons
     assert.equal(current.state.touched.BTC.sell, undefined);
     assert.match(p.sent.at(-1).message, /00:15 UTC.*above level.*Watch (below|above)/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('single-touch titles distinguish trades beyond the level from returns inside it', () => {
+  const title = (side, price) => formatTouches([{ coin: 'SOL', side, price, level: 100, extreme: price }]).title;
+  assert.equal(title('buy', 99), 'SOL below 1-in-5 low 100.0');
+  assert.equal(title('buy', 101), 'SOL back above 1-in-5 low 100.0');
+  assert.equal(title('sell', 101), 'SOL above 1-in-5 high 100.0');
+  assert.equal(title('sell', 99), 'SOL back below 1-in-5 high 100.0');
+  assert.equal(title('sell', 100), 'SOL at 1-in-5 high 100.0');
 });

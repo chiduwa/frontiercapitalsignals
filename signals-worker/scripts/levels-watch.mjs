@@ -219,6 +219,12 @@ export function formatTouches(hits) {
       (h.nearby ? ` Watch ${h.nearby}.` : '');
   });
   lines.push('Binance USDT perpetuals. These are price touches. The original tests found no reliable reversal or trading edge.');
+  if (hits.length === 1) {
+    const { coin, side, price, level } = hits[0];
+    const lower = side === 'buy';
+    const where = price === level ? 'at' : price > level ? (lower ? 'back above' : 'above') : (lower ? 'below' : 'back below');
+    return { title: `${coin} ${where} 1-in-5 ${lower ? 'low' : 'high'} ${fmtP(level)}`, message: lines.join('\n') };
+  }
   const sides = [...new Set(hits.map((h) => h.side))];
   return { title: `Unusual ${sides.length === 2 ? 'moves' : sides[0] === 'buy' ? 'fall' : 'rise'}: ${[...new Set(hits.map((h) => h.coin))].join(', ')}`, message: lines.join('\n') };
 }
@@ -238,7 +244,12 @@ export async function runLevels({ fetchJson, post, dataDir, evidence, now = Date
   const state = existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : { cardDay: null, cards: {}, touched: {}, record: null, history: [] };
   const today = isoDay(now), errors = [];
   const sent = [];
-  const save = () => { if (!post) return; writeFileSync(statePath + '.tmp', JSON.stringify(state)); renameSync(statePath + '.tmp', statePath); };
+  // A dry run returns the candidate state without consuming deliveries or changing the record.
+  const save = () => {
+    if (!post) return;
+    writeFileSync(statePath + '.tmp', JSON.stringify(state));
+    renameSync(statePath + '.tmp', statePath);
+  };
   // Legacy state could hold an uncompleted delivery without the original message parts.
   if (state.cardsDay === today && !state.pending && state.cardDay !== today) state.cards = {};
   delete state.cardParts;
@@ -344,15 +355,16 @@ export async function runLevels({ fetchJson, post, dataDir, evidence, now = Date
       } catch (e) { errors.push(`${coin} 5m: ${e.message || e}`); }
     }
     // Bound the longest possible nine-coin alert.
-    for (let i = 0; i < hits.length; i += 9) {
+    for (let i = 0; post && i < hits.length; i += 9) {
       const group = hits.slice(i, i + 9);
       let ok = false;
-      if (post) { try { await post(formatTouches(group)); ok = true; sent.push('touches'); } catch (e) { errors.push(`ntfy touch: ${e.message || e}`); } }
+      try { await post(formatTouches(group)); ok = true; sent.push('touches'); }
+      catch (e) { errors.push(`ntfy touch: ${e.message || e}`); }
       if (ok) {
         for (const h of group) (state.touched[h.coin] ||= {})[h.side] = new Date(now).toISOString();
         save();
       }
-      if (post) appendFileSync(join(dataDir, `touches-${today.slice(0, 7)}.ndjson`), JSON.stringify({ at: new Date(now).toISOString(), hits: group, pushed: ok }) + '\n');
+      appendFileSync(join(dataDir, `touches-${today.slice(0, 7)}.ndjson`), JSON.stringify({ at: new Date(now).toISOString(), hits: group, pushed: ok }) + '\n');
     }
   }
   save();
