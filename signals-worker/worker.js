@@ -7432,15 +7432,17 @@ export function dayZoneNotification(due, record = null) {
     const parts = [];
     if (lowRows.length === 1) {
       const d = lowRows[0];
-      parts.push(`${d.symbol} ${zonePrice(d.price)} ${d.stage === 'lower' ? 'new low for the day (lower entry)' : 'near the low for the day'}`);
+      parts.push(`${d.symbol} ${zonePrice(d.price)} ${d.stage === 'lower' ? 'below prior alert, near the UTC low' : 'near the UTC low so far'}`);
     } else {
-      if (firstLows.length) parts.push(`${syms(firstLows)} near the low for the day`);
-      if (lowerLows.length) parts.push(`${syms(lowerLows)} new low for the day (lower entry)`);
+      if (firstLows.length) parts.push(`${syms(firstLows)} near the UTC low so far`);
+      if (lowerLows.length) parts.push(`${syms(lowerLows)} below prior alert, near the UTC low`);
     }
     title = `Buy watch: ${parts.join(' | ')}${tops.length ? ` | Forecast top: ${syms(tops)}` : ''}`;
   }
   const pct = x => `${x >= 0 ? '+' : ''}${x.toFixed(2)}%`;
-  const gapTable = d => DAY_ZONE_MEDIAN_GAP_BY_COIN[d.symbol] || (d.source === 'binance-spot' && DAY_ZONE_REPLAY_COINS.has(d.symbol) ? DAY_ZONE_MEDIAN_GAP : null);
+  // Both the pooled replay and NEAR's separate replay used Binance spot.
+  const gapTable = d => d.source !== 'binance-spot' ? null
+    : DAY_ZONE_MEDIAN_GAP_BY_COIN[d.symbol] || (DAY_ZONE_REPLAY_COINS.has(d.symbol) ? DAY_ZONE_MEDIAN_GAP : null);
   const lines = due.map(d => {
     if (d.side === 'top') {
       const ev = DAY_ZONE_EVIDENCE.top[d.volumeGroup] || DAY_ZONE_EVIDENCE.top.all;
@@ -7457,7 +7459,7 @@ export function dayZoneNotification(due, record = null) {
     const venue = d.source === 'hyperliquid-perp' ? 'Hyperliquid perp' : 'Binance spot';
     const table = gapTable(d);
     const g = table && table[d.stage] ? table[d.stage][w] : null;
-    const second = g ? ` Second buy ${zonePrice(d.price / (1 + g / 100))}: past alerts like this saw the day's low a median ${(100 - 100 / (1 + g / 100)).toFixed(1)}% lower (half went further).` : '';
+    const second = g ? ` Typical low ${zonePrice(d.price / (1 + g / 100))} (2025 replay, ${(100 - 100 / (1 + g / 100)).toFixed(1)}% below alert).` : '';
     return `${d.symbol} ${zonePrice(d.price)}, ${location} today's forecast low ${zonePrice(d.level)} (${pct(d.movePct)} from the 00:00 UTC open). UTC low so far ${zonePrice(d.dayLow)}, price ${gap}% above it.${earlier} Busy: ${activity}. ${venue}.${second}`;
   });
   const lows = lowRows.length > 0;
@@ -7476,7 +7478,7 @@ export function dayZoneNotification(due, record = null) {
     }
     if (record) lines.push(dayLowRecordLine(record));
     const observed = lowRows[0].checkedAt;
-    lines.push(`Checked ${observed.slice(0, 10)} ${observed.slice(11, 16)} UTC. Buy in stages: the day can still go lower. A price level, not a bottom call. Not financial advice.`);
+    lines.push(`Checked ${observed.slice(0, 10)} ${observed.slice(11, 16)} UTC. The day can still go lower. The daily low can precede the alert. This is not a bottom call. Not financial advice.`);
   }
   if (tops.length) {
     const t = DAY_ZONE_EVIDENCE.top;

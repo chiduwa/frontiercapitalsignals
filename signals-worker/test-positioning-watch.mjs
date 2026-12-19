@@ -356,10 +356,10 @@ test('accounts record (L46 d): seeded from the ledger, scored 24 h later, quoted
   const r = accountsRecord(log);
   assert.deepEqual([r.n, r.against, r.since], [2, 1, '2026-12-03']);
   const line = accountsRecordLine(r);
-  assert.equal(line, 'Record of these pushes since 2026-12-03: price went against the leaning crowd over the next 24 h in 1 of 2 (BTC 12-03 long -9.7%, BTC 12-16 long +6.5%); too few to judge.');
+  assert.equal(line, 'Since 2026-12-03, price was against the crowd 24 h after the hourly snapshot in 1 of 2 (BTC 12-03 long -9.7%, BTC 12-16 long +6.5%), too few to judge.');
   const m = formatAccounts({ sym: 'BTCUSDT', zone: 'HIGH', t: T, ratio: 3.995, q: 0.9977, top_pos_ls: 2.0638, price: 92010, r24: 0 }, cfg, r);
   assert.ok(m.message.includes(line));
   assert.match(m.message, /Not a direction call\.$/);
   assert.doesNotMatch(m.title + m.message, /bearish|bullish|squeeze|expect|will |—/i);
-  assert.equal(accountsRecordLine(accountsRecord([])), 'Record of these pushes: none scored yet (price 24 h later).');
+  assert.equal(accountsRecordLine(accountsRecord([])), 'No scored alerts yet. Measurement starts at the hourly snapshot.');
 });

@@ -300,7 +300,7 @@ export function seedAccountsLog(dir, now) {
   return out.slice(-ACCOUNTS_LOG_MAX);
 }
 
-/** Price 24 h after each push: the open of the hourly candle that starts then. Unscored rows wait for the next run. */
+/** Price 24 h after the signal snapshot, before delivery lag is considered: the open of the hourly candle that starts then. Unscored rows wait for the next run. */
 export async function scoreAccountsLog(entries, fetchJson, now) {
   for (const e of entries) {
     if (finite(e.p24) || now < e.t + 25 * HOUR) continue;
@@ -321,8 +321,8 @@ export function accountsRecord(entries) {
 }
 
 export function accountsRecordLine(r) {
-  if (!r.n) return 'Record of these pushes: none scored yet (price 24 h later).';
-  return `Record of these pushes since ${r.since}: price went against the leaning crowd over the next 24 h in ${r.against} of ${r.n} (${r.recent.join(', ')})${r.n < 10 ? '; too few to judge' : ''}.`;
+  if (!r.n) return 'No scored alerts yet. Measurement starts at the hourly snapshot.';
+  return `Since ${r.since}, price was against the crowd 24 h after the hourly snapshot in ${r.against} of ${r.n} (${r.recent.join(', ')})${r.n < 10 ? ', too few to judge' : ''}.`;
 }
 
 export function formatAccounts(a, cfg, record = null) {
@@ -418,7 +418,7 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
   });
   const mem = loadMem(dataDir);
   const { events, unwinds, accounts, mem: next, breadth } = detect(states, mem, cfg);
-  // the accounts pushes' own record: seeded once from the event ledgers, scored 24 h after each push
+  // the accounts pushes' own record: seeded once from the event ledgers, scored 24 h from the hourly snapshot
   next.accountsLog = Array.isArray(mem.accountsLog) ? mem.accountsLog : seedAccountsLog(dataDir, now);
   await scoreAccountsLog(next.accountsLog, fetchJson, now);   // fetches only for pushes now 25 h old and unscored
   const accRecord = accountsRecord(next.accountsLog);
