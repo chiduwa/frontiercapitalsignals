@@ -7432,10 +7432,10 @@ export function dayZoneNotification(due, record = null) {
     const parts = [];
     if (lowRows.length === 1) {
       const d = lowRows[0];
-      parts.push(`${d.symbol} ${zonePrice(d.price)} ${d.stage === 'lower' ? 'below prior alert, near the UTC low' : 'near the UTC low so far'}`);
+      parts.push(`${d.symbol} ${zonePrice(d.price)} ${d.stage === 'lower' ? 'lower than the last alert, near the low for the day' : 'near the low for the day'}`);
     } else {
-      if (firstLows.length) parts.push(`${syms(firstLows)} near the UTC low so far`);
-      if (lowerLows.length) parts.push(`${syms(lowerLows)} below prior alert, near the UTC low`);
+      if (firstLows.length) parts.push(`${syms(firstLows)} near the low for the day`);
+      if (lowerLows.length) parts.push(`${syms(lowerLows)} lower than the last alert, near the low for the day`);
     }
     title = `Buy watch: ${parts.join(' | ')}${tops.length ? ` | Forecast top: ${syms(tops)}` : ''}`;
   }
@@ -7478,7 +7478,7 @@ export function dayZoneNotification(due, record = null) {
     }
     if (record) lines.push(dayLowRecordLine(record));
     const observed = lowRows[0].checkedAt;
-    lines.push(`Checked ${observed.slice(0, 10)} ${observed.slice(11, 16)} UTC. The day can still go lower. The daily low can precede the alert. This is not a bottom call. Not financial advice.`);
+    lines.push(`Checked ${observed.slice(0, 10)} ${observed.slice(11, 16)} UTC. The day can still go lower, or the low may already be in. This is not a bottom call. Not financial advice.`);
   }
   if (tops.length) {
     const t = DAY_ZONE_EVIDENCE.top;
