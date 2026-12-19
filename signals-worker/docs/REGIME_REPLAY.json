@@ -1,0 +1,1731 @@
+{
+  "1": {
+    "full": {
+      "n": 33265,
+      "dates": 1751,
+      "applied": 7240,
+      "ridge": 3.020499,
+      "adjusted": 3.02336,
+      "blind": 3.022836,
+      "zero": 2.978474,
+      "ungated": 3.029543,
+      "delta": 0.002861,
+      "ci95": [
+        0.001644,
+        0.004078
+      ],
+      "ridgeSign": 0.500228,
+      "adjustedSign": 0.499897
+    },
+    "size": {
+      "full": {
+        "n": 32645,
+        "fixed": {
+          "mae": 1.982709,
+          "pinball80": 0.949688,
+          "coverage": 0.79182
+        },
+        "volatility": {
+          "mae": 1.972177,
+          "pinball80": 0.948245,
+          "coverage": 0.789193
+        },
+        "conditional": {
+          "mae": 1.975117,
+          "pinball80": 0.946655,
+          "coverage": 0.790013
+        }
+      },
+      "recent": {
+        "n": 1180,
+        "fixed": {
+          "mae": 1.917233,
+          "pinball80": 0.951859,
+          "coverage": 0.786441
+        },
+        "volatility": {
+          "mae": 1.941234,
+          "pinball80": 0.962352,
+          "coverage": 0.800847
+        },
+        "conditional": {
+          "mae": 1.944174,
+          "pinball80": 0.964168,
+          "coverage": 0.790678
+        }
+      },
+      "byBTC": {
+        "bull": {
+          "n": 10533,
+          "fixed": {
+            "mae": 2.126344,
+            "pinball80": 1.024623,
+            "coverage": 0.744197
+          },
+          "volatility": {
+            "mae": 2.103986,
+            "pinball80": 1.005346,
+            "coverage": 0.764082
+          },
+          "conditional": {
+            "mae": 2.110564,
+            "pinball80": 1.004973,
+            "coverage": 0.77308
+          }
+        },
+        "transition": {
+          "n": 4094,
+          "fixed": {
+            "mae": 1.730882,
+            "pinball80": 0.810422,
+            "coverage": 0.819339
+          },
+          "volatility": {
+            "mae": 1.750057,
+            "pinball80": 0.824103,
+            "coverage": 0.791266
+          },
+          "conditional": {
+            "mae": 1.755113,
+            "pinball80": 0.824471,
+            "coverage": 0.789877
+          }
+        },
+        "neutral": {
+          "n": 9503,
+          "fixed": {
+            "mae": 1.885304,
+            "pinball80": 0.908741,
+            "coverage": 0.820446
+          },
+          "volatility": {
+            "mae": 1.86656,
+            "pinball80": 0.910078,
+            "coverage": 0.791313
+          },
+          "conditional": {
+            "mae": 1.863988,
+            "pinball80": 0.904883,
+            "coverage": 0.790916
+          }
+        },
+        "bear": {
+          "n": 8515,
+          "fixed": {
+            "mae": 2.034575,
+            "pinball80": 0.969534,
+            "coverage": 0.805706
+          },
+          "volatility": {
+            "mae": 2.033562,
+            "pinball80": 0.979828,
+            "coverage": 0.816989
+          },
+          "conditional": {
+            "mae": 2.037117,
+            "pinball80": 0.979809,
+            "coverage": 0.810086
+          }
+        }
+      }
+    },
+    "placebo": {
+      "asGoodOrBetter": 79,
+      "q05": 0.001605,
+      "median": 0.002494,
+      "q95": 0.003111
+    },
+    "byYear": {
+      "2022": {
+        "n": 5490,
+        "dates": 305,
+        "applied": 745,
+        "ridge": 3.556738,
+        "adjusted": 3.563009,
+        "blind": 3.561133,
+        "zero": 3.46994,
+        "ungated": 3.5776,
+        "delta": 0.006271,
+        "ci95": [
+          0.002368,
+          0.010174
+        ],
+        "ridgeSign": 0.500911,
+        "adjustedSign": 0.497996
+      },
+      "2023": {
+        "n": 6762,
+        "dates": 365,
+        "applied": 1507,
+        "ridge": 2.494247,
+        "adjusted": 2.495848,
+        "blind": 2.49625,
+        "zero": 2.466282,
+        "ungated": 2.499657,
+        "delta": 0.001601,
+        "ci95": [
+          -0.000814,
+          0.004016
+        ],
+        "ridgeSign": 0.49682,
+        "adjustedSign": 0.498117
+      },
+      "2024": {
+        "n": 6954,
+        "dates": 366,
+        "applied": 1202,
+        "ridge": 3.215068,
+        "adjusted": 3.218493,
+        "blind": 3.217496,
+        "zero": 3.174411,
+        "ungated": 3.228366,
+        "delta": 0.003425,
+        "ci95": [
+          0.001296,
+          0.005554
+        ],
+        "ridgeSign": 0.497555,
+        "adjustedSign": 0.497843
+      },
+      "2025": {
+        "n": 7059,
+        "dates": 365,
+        "applied": 1368,
+        "ridge": 3.226409,
+        "adjusted": 3.229046,
+        "blind": 3.228022,
+        "zero": 3.197972,
+        "ungated": 3.233608,
+        "delta": 0.002637,
+        "ci95": [
+          0.000683,
+          0.00459
+        ],
+        "ridgeSign": 0.497606,
+        "adjustedSign": 0.497145
+      },
+      "2026": {
+        "n": 7000,
+        "dates": 350,
+        "applied": 2418,
+        "ridge": 2.683812,
+        "adjusted": 2.684659,
+        "blind": 2.685366,
+        "zero": 2.650538,
+        "ungated": 2.683821,
+        "delta": 0.000847,
+        "ci95": [
+          -0.001118,
+          0.002812
+        ],
+        "ridgeSign": 0.508714,
+        "adjustedSign": 0.508429
+      }
+    },
+    "byBTC": {
+      "transition": {
+        "n": 4303,
+        "dates": 227,
+        "applied": 996,
+        "ridge": 2.732594,
+        "adjusted": 2.735987,
+        "blind": 2.732772,
+        "zero": 2.691976,
+        "ungated": 2.743295,
+        "delta": 0.003394,
+        "ci95": [
+          0.000637,
+          0.00615
+        ],
+        "ridgeSign": 0.493364,
+        "adjustedSign": 0.488827
+      },
+      "bear": {
+        "n": 8683,
+        "dates": 457,
+        "applied": 1672,
+        "ridge": 3.153973,
+        "adjusted": 3.157512,
+        "blind": 3.156683,
+        "zero": 3.099249,
+        "ungated": 3.165468,
+        "delta": 0.00354,
+        "ci95": [
+          0.000668,
+          0.006411
+        ],
+        "ridgeSign": 0.495699,
+        "adjustedSign": 0.493283
+      },
+      "neutral": {
+        "n": 9600,
+        "dates": 504,
+        "applied": 2117,
+        "ridge": 2.796006,
+        "adjusted": 2.797567,
+        "blind": 2.797439,
+        "zero": 2.746305,
+        "ungated": 2.80054,
+        "delta": 0.001561,
+        "ci95": [
+          -0.000967,
+          0.004089
+        ],
+        "ridgeSign": 0.493905,
+        "adjustedSign": 0.494759
+      },
+      "bull": {
+        "n": 10679,
+        "dates": 563,
+        "applied": 2455,
+        "ridge": 3.229205,
+        "adjusted": 3.232464,
+        "blind": 3.23292,
+        "zero": 3.203791,
+        "ungated": 3.239627,
+        "delta": 0.003259,
+        "ci95": [
+          0.001234,
+          0.005283
+        ],
+        "ridgeSign": 0.512331,
+        "adjustedSign": 0.51433
+      }
+    },
+    "byGate": {
+      "sparse": {
+        "n": 643,
+        "dates": 108,
+        "applied": 0,
+        "ridge": 3.540789,
+        "adjusted": 3.540789,
+        "blind": 3.552552,
+        "zero": 3.465512,
+        "ungated": 3.540789,
+        "delta": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "ridgeSign": 0.505095,
+        "adjustedSign": 0.505095
+      },
+      "learning": {
+        "n": 257,
+        "dates": 63,
+        "applied": 0,
+        "ridge": 3.326507,
+        "adjusted": 3.326507,
+        "blind": 3.348136,
+        "zero": 3.175391,
+        "ungated": 3.355615,
+        "delta": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "ridgeSign": 0.464978,
+        "adjustedSign": 0.464978
+      },
+      "applied": {
+        "n": 7240,
+        "dates": 1630,
+        "applied": 7240,
+        "ridge": 3.035979,
+        "adjusted": 3.049264,
+        "blind": 3.042643,
+        "zero": 2.997475,
+        "ungated": 3.049264,
+        "delta": 0.013285,
+        "ci95": [
+          0.007318,
+          0.019252
+        ],
+        "ridgeSign": 0.502576,
+        "adjustedSign": 0.498424
+      },
+      "underperforming": {
+        "n": 25125,
+        "dates": 1717,
+        "applied": 0,
+        "ridge": 3.011136,
+        "adjusted": 3.011136,
+        "blind": 3.011936,
+        "zero": 2.972321,
+        "ungated": 3.018661,
+        "delta": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "ridgeSign": 0.502412,
+        "adjustedSign": 0.502412
+      }
+    },
+    "byAsset": {
+      "BTC": {
+        "n": 1751,
+        "dates": 1751,
+        "applied": 273,
+        "ridge": 1.831113,
+        "adjusted": 1.83477,
+        "blind": 1.833002,
+        "zero": 1.800235,
+        "ungated": 1.839424,
+        "delta": 0.003657,
+        "ci95": [
+          0.000937,
+          0.006376
+        ],
+        "ridgeSign": 0.496288,
+        "adjustedSign": 0.491148
+      },
+      "ETH": {
+        "n": 1751,
+        "dates": 1751,
+        "applied": 298,
+        "ridge": 2.463647,
+        "adjusted": 2.468185,
+        "blind": 2.465001,
+        "zero": 2.427239,
+        "ungated": 2.475526,
+        "delta": 0.004538,
+        "ci95": [
+          0.002047,
+          0.00703
+        ],
+        "ridgeSign": 0.505425,
+        "adjustedSign": 0.501428
+      },
+      "SOL": {
+        "n": 1751,
+        "dates": 1751,
+        "applied": 303,
+        "ridge": 3.496173,
+        "adjusted": 3.500185,
+        "blind": 3.501744,
+        "zero": 3.412597,
+        "ungated": 3.511923,
+        "delta": 0.004013,
+        "ci95": [
+          0.001457,
+          0.006569
+        ],
+        "ridgeSign": 0.483152,
+        "adjustedSign": 0.482581
+      },
+      "XRP": {
+        "n": 1751,
+        "dates": 1751,
+        "applied": 454,
+        "ridge": 2.687548,
+        "adjusted": 2.685202,
+        "blind": 2.686275,
+        "zero": 2.632779,
+        "ungated": 2.689771,
+        "delta": -0.002346,
+        "ci95": [
+          -0.007024,
+          0.002332
+        ],
+        "ridgeSign": 0.504283,
+        "adjustedSign": 0.507139
+      },
+      "XLM": {
+        "n": 1751,
+        "dates": 1751,
+        "applied": 404,
+        "ridge": 2.881213,
+        "adjusted": 2.881547,
+        "blind": 2.882774,
+        "zero": 2.821877,
+        "ungated": 2.891617,
+        "delta": 0.000334,
+        "ci95": [
+          -0.002704,
+          0.003372
+        ],
+        "ridgeSign": 0.512279,
+        "adjustedSign": 0.508852
+      },
+      "HYPE": {
+        "n": 474,
+        "dates": 474,
+        "applied": 63,
+        "ridge": 3.645516,
+        "adjusted": 3.658098,
+        "blind": 3.651982,
+        "zero": 3.584291,
+        "ungated": 3.662344,
+        "delta": 0.012582,
+        "ci95": [
+          0.002118,
+          0.023046
+        ],
+        "ridgeSign": 0.506329,
+        "adjustedSign": 0.495781
+      },
+      "HBAR": {
+        "n": 1751,
+        "dates": 1751,
+        "applied": 438,
+        "ridge": 3.344064,
+        "adjusted": 3.345544,
+        "blind": 3.344893,
+        "zero": 3.277332,
+        "ungated": 3.351742,
+        "delta": 0.00148,
+        "ci95": [
+          -0.002266,
+          0.005226
+        ],
+        "ridgeSign": 0.484866,
+        "adjustedSign": 0.484866
+      },
+      "ARB": {
+        "n": 1273,
+        "dates": 1273,
+        "applied": 370,
+        "ridge": 3.605561,
+        "adjusted": 3.607866,
+        "blind": 3.60924,
+        "zero": 3.567113,
+        "ungated": 3.610718,
+        "delta": 0.002304,
+        "ci95": [
+          -0.002869,
+          0.007477
+        ],
+        "ridgeSign": 0.494894,
+        "adjustedSign": 0.499607
+      },
+      "DOT": {
+        "n": 1751,
+        "dates": 1751,
+        "applied": 363,
+        "ridge": 3.033154,
+        "adjusted": 3.035883,
+        "blind": 3.035075,
+        "zero": 3.027624,
+        "ungated": 3.040142,
+        "delta": 0.002729,
+        "ci95": [
+          -0.001448,
+          0.006906
+        ],
+        "ridgeSign": 0.525985,
+        "adjustedSign": 0.524272
+      },
+      "ADA": {
+        "n": 1751,
+        "dates": 1751,
+        "applied": 438,
+        "ridge": 3.108743,
+        "adjusted": 3.111036,
+        "blind": 3.110036,
+        "zero": 3.064207,
+        "ungated": 3.11419,
+        "delta": 0.002293,
+        "ci95": [
+          -0.000711,
+          0.005296
+        ],
+        "ridgeSign": 0.49229,
+        "adjustedSign": 0.491719
+      },
+      "LINK": {
+        "n": 1751,
+        "dates": 1751,
+        "applied": 344,
+        "ridge": 3.296541,
+        "adjusted": 3.301319,
+        "blind": 3.299891,
+        "zero": 3.246875,
+        "ungated": 3.303634,
+        "delta": 0.004777,
+        "ci95": [
+          -0.000305,
+          0.00986
+        ],
+        "ridgeSign": 0.476299,
+        "adjustedSign": 0.472873
+      },
+      "LTC": {
+        "n": 1751,
+        "dates": 1751,
+        "applied": 359,
+        "ridge": 2.662449,
+        "adjusted": 2.664489,
+        "blind": 2.665333,
+        "zero": 2.638979,
+        "ungated": 2.671373,
+        "delta": 0.00204,
+        "ci95": [
+          -0.001845,
+          0.005924
+        ],
+        "ridgeSign": 0.519703,
+        "adjustedSign": 0.51799
+      },
+      "FIL": {
+        "n": 1751,
+        "dates": 1751,
+        "applied": 415,
+        "ridge": 3.617408,
+        "adjusted": 3.61917,
+        "blind": 3.618098,
+        "zero": 3.581915,
+        "ungated": 3.627017,
+        "delta": 0.001762,
+        "ci95": [
+          -0.001308,
+          0.004832
+        ],
+        "ridgeSign": 0.498572,
+        "adjustedSign": 0.501999
+      },
+      "ETC": {
+        "n": 1751,
+        "dates": 1751,
+        "applied": 357,
+        "ridge": 2.996675,
+        "adjusted": 2.999529,
+        "blind": 2.998716,
+        "zero": 2.964431,
+        "ungated": 3.005281,
+        "delta": 0.002854,
+        "ci95": [
+          -0.000644,
+          0.006352
+        ],
+        "ridgeSign": 0.513992,
+        "adjustedSign": 0.517419
+      },
+      "AVAX": {
+        "n": 1751,
+        "dates": 1751,
+        "applied": 378,
+        "ridge": 3.474356,
+        "adjusted": 3.47676,
+        "blind": 3.47522,
+        "zero": 3.419817,
+        "ungated": 3.484181,
+        "delta": 0.002404,
+        "ci95": [
+          -0.002583,
+          0.007391
+        ],
+        "ridgeSign": 0.477441,
+        "adjustedSign": 0.480297
+      },
+      "BNB": {
+        "n": 1751,
+        "dates": 1751,
+        "applied": 448,
+        "ridge": 1.994755,
+        "adjusted": 1.996833,
+        "blind": 1.996316,
+        "zero": 1.960856,
+        "ungated": 1.998892,
+        "delta": 0.002078,
+        "ci95": [
+          -0.000707,
+          0.004864
+        ],
+        "ridgeSign": 0.500857,
+        "adjustedSign": 0.498572
+      },
+      "TRX": {
+        "n": 1751,
+        "dates": 1751,
+        "applied": 431,
+        "ridge": 1.608146,
+        "adjusted": 1.610577,
+        "blind": 1.609112,
+        "zero": 1.595238,
+        "ungated": 1.614401,
+        "delta": 0.002431,
+        "ci95": [
+          0.000459,
+          0.004404
+        ],
+        "ridgeSign": 0.518561,
+        "adjustedSign": 0.519132
+      },
+      "ZEC": {
+        "n": 1751,
+        "dates": 1751,
+        "applied": 327,
+        "ridge": 3.972517,
+        "adjusted": 3.97803,
+        "blind": 3.981431,
+        "zero": 3.935384,
+        "ungated": 3.98818,
+        "delta": 0.005513,
+        "ci95": [
+          0.0008,
+          0.010225
+        ],
+        "ridgeSign": 0.500286,
+        "adjustedSign": 0.500286
+      },
+      "DOGE": {
+        "n": 1751,
+        "dates": 1751,
+        "applied": 372,
+        "ridge": 3.191387,
+        "adjusted": 3.194005,
+        "blind": 3.193483,
+        "zero": 3.164244,
+        "ungated": 3.204727,
+        "delta": 0.002618,
+        "ci95": [
+          -0.001665,
+          0.006901
+        ],
+        "ridgeSign": 0.509423,
+        "adjustedSign": 0.509994
+      },
+      "NEAR": {
+        "n": 1751,
+        "dates": 1751,
+        "applied": 405,
+        "ridge": 4.001124,
+        "adjusted": 4.006397,
+        "blind": 4.00406,
+        "zero": 3.947684,
+        "ungated": 4.008889,
+        "delta": 0.005272,
+        "ci95": [
+          0.000019,
+          0.010526
+        ],
+        "ridgeSign": 0.490006,
+        "adjustedSign": 0.492861
+      }
+    },
+    "byCountertrend": {
+      "rally": {
+        "n": 2903,
+        "dates": 639,
+        "applied": 605,
+        "ridge": 3.333568,
+        "adjusted": 3.332065,
+        "blind": 3.33416,
+        "zero": 3.287772,
+        "ungated": 3.336313,
+        "delta": -0.001503,
+        "ci95": [
+          -0.00573,
+          0.002725
+        ],
+        "ridgeSign": 0.490172,
+        "adjustedSign": 0.500824
+      },
+      "other": {
+        "n": 28120,
+        "dates": 1750,
+        "applied": 6164,
+        "ridge": 2.995069,
+        "adjusted": 2.998639,
+        "blind": 2.997922,
+        "zero": 2.949534,
+        "ungated": 3.005097,
+        "delta": 0.00357,
+        "ci95": [
+          0.001948,
+          0.005191
+        ],
+        "ridgeSign": 0.498422,
+        "adjustedSign": 0.49737
+      },
+      "pullback": {
+        "n": 2242,
+        "dates": 617,
+        "applied": 471,
+        "ridge": 3.249951,
+        "adjusted": 3.255793,
+        "blind": 3.253047,
+        "zero": 3.250678,
+        "ungated": 3.268972,
+        "delta": 0.005842,
+        "ci95": [
+          -0.00025,
+          0.011934
+        ],
+        "ridgeSign": 0.51907,
+        "adjustedSign": 0.515238
+      }
+    },
+    "recent": {
+      "n": 1180,
+      "dates": 59,
+      "applied": 289,
+      "ridge": 2.88065,
+      "adjusted": 2.883058,
+      "blind": 2.881073,
+      "zero": 2.812226,
+      "ungated": 2.885967,
+      "delta": 0.002408,
+      "ci95": [
+        -0.001645,
+        0.006461
+      ],
+      "ridgeSign": 0.511864,
+      "adjustedSign": 0.507627
+    }
+  },
+  "7": {
+    "full": {
+      "n": 4210,
+      "dates": 419,
+      "applied": 564,
+      "ridge": 9.472232,
+      "adjusted": 9.476921,
+      "blind": 9.482731,
+      "zero": 9.183841,
+      "ungated": 9.523237,
+      "delta": 0.00469,
+      "ci95": [
+        -0.015754,
+        0.025133
+      ],
+      "ridgeSign": 0.493238,
+      "adjustedSign": 0.49642
+    },
+    "size": {
+      "full": {
+        "n": 3590,
+        "fixed": {
+          "mae": 5.859488,
+          "pinball80": 2.696272,
+          "coverage": 0.790048
+        },
+        "volatility": {
+          "mae": 6.005229,
+          "pinball80": 2.849353,
+          "coverage": 0.790559
+        },
+        "conditional": {
+          "mae": 6.017394,
+          "pinball80": 2.846835,
+          "coverage": 0.801466
+        }
+      },
+      "recent": {
+        "n": 142,
+        "fixed": {
+          "mae": 4.574314,
+          "pinball80": 1.988987,
+          "coverage": 0.835749
+        },
+        "volatility": {
+          "mae": 4.536461,
+          "pinball80": 1.994278,
+          "coverage": 0.888889
+        },
+        "conditional": {
+          "mae": 4.510925,
+          "pinball80": 1.867113,
+          "coverage": 0.888889
+        }
+      },
+      "byBTC": {
+        "bull": {
+          "n": 1302,
+          "fixed": {
+            "mae": 7.633671,
+            "pinball80": 3.763469,
+            "coverage": 0.71379
+          },
+          "volatility": {
+            "mae": 7.691189,
+            "pinball80": 3.691216,
+            "coverage": 0.72123
+          },
+          "conditional": {
+            "mae": 7.686063,
+            "pinball80": 3.693221,
+            "coverage": 0.752976
+          }
+        },
+        "transition": {
+          "n": 449,
+          "fixed": {
+            "mae": 4.879121,
+            "pinball80": 2.105804,
+            "coverage": 0.838753
+          },
+          "volatility": {
+            "mae": 5.019694,
+            "pinball80": 2.308209,
+            "coverage": 0.822493
+          },
+          "conditional": {
+            "mae": 5.1207,
+            "pinball80": 2.383907,
+            "coverage": 0.825203
+          }
+        },
+        "neutral": {
+          "n": 1028,
+          "fixed": {
+            "mae": 4.994024,
+            "pinball80": 2.152271,
+            "coverage": 0.816607
+          },
+          "volatility": {
+            "mae": 5.300197,
+            "pinball80": 2.442295,
+            "coverage": 0.791517
+          },
+          "conditional": {
+            "mae": 5.32335,
+            "pinball80": 2.426277,
+            "coverage": 0.798088
+          }
+        },
+        "bear": {
+          "n": 811,
+          "fixed": {
+            "mae": 4.884171,
+            "pinball80": 2.137213,
+            "coverage": 0.840972
+          },
+          "volatility": {
+            "mae": 4.969571,
+            "pinball80": 2.421284,
+            "coverage": 0.870139
+          },
+          "conditional": {
+            "mae": 4.94764,
+            "pinball80": 2.388046,
+            "coverage": 0.861111
+          }
+        }
+      }
+    },
+    "placebo": {
+      "asGoodOrBetter": 30,
+      "q05": -0.005993,
+      "median": 0.007384,
+      "q95": 0.02147
+    },
+    "byYear": {
+      "2022": {
+        "n": 306,
+        "dates": 17,
+        "applied": 0,
+        "ridge": 7.489541,
+        "adjusted": 7.489541,
+        "blind": 7.489541,
+        "zero": 7.339159,
+        "ungated": 7.489541,
+        "delta": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "ridgeSign": 0.526144,
+        "adjustedSign": 0.526144
+      },
+      "2023": {
+        "n": 955,
+        "dates": 54,
+        "applied": 71,
+        "ridge": 8.042637,
+        "adjusted": 8.059201,
+        "blind": 8.051186,
+        "zero": 7.589661,
+        "ungated": 8.100932,
+        "delta": 0.016564,
+        "ci95": [
+          -0.003056,
+          0.036184
+        ],
+        "ridgeSign": 0.438272,
+        "adjustedSign": 0.437243
+      },
+      "2024": {
+        "n": 989,
+        "dates": 105,
+        "applied": 131,
+        "ridge": 10.083228,
+        "adjusted": 10.106567,
+        "blind": 10.119038,
+        "zero": 9.836939,
+        "ungated": 10.198609,
+        "delta": 0.023339,
+        "ci95": [
+          0.000798,
+          0.045881
+        ],
+        "ridgeSign": 0.520635,
+        "adjustedSign": 0.521164
+      },
+      "2025": {
+        "n": 988,
+        "dates": 104,
+        "applied": 99,
+        "ridge": 9.655458,
+        "adjusted": 9.648543,
+        "blind": 9.659091,
+        "zero": 9.312084,
+        "ungated": 9.636267,
+        "delta": -0.006915,
+        "ci95": [
+          -0.036438,
+          0.022608
+        ],
+        "ridgeSign": 0.481303,
+        "adjustedSign": 0.480235
+      },
+      "2026": {
+        "n": 972,
+        "dates": 139,
+        "applied": 263,
+        "ridge": 9.671468,
+        "adjusted": 9.666713,
+        "blind": 9.670027,
+        "zero": 9.439472,
+        "ungated": 9.729771,
+        "delta": -0.004755,
+        "ci95": [
+          -0.058925,
+          0.049415
+        ],
+        "ridgeSign": 0.498801,
+        "adjustedSign": 0.509193
+      }
+    },
+    "byBTC": {
+      "neutral": {
+        "n": 1194,
+        "dates": 123,
+        "applied": 151,
+        "ridge": 8.616875,
+        "adjusted": 8.589056,
+        "blind": 8.606056,
+        "zero": 8.691555,
+        "ungated": 8.497017,
+        "delta": -0.02782,
+        "ci95": [
+          -0.090948,
+          0.035308
+        ],
+        "ridgeSign": 0.560524,
+        "adjustedSign": 0.551491
+      },
+      "bear": {
+        "n": 1000,
+        "dates": 99,
+        "applied": 147,
+        "ridge": 7.773088,
+        "adjusted": 7.776413,
+        "blind": 7.796465,
+        "zero": 7.666333,
+        "ungated": 7.870661,
+        "delta": 0.003325,
+        "ci95": [
+          -0.021855,
+          0.028504
+        ],
+        "ridgeSign": 0.516835,
+        "adjustedSign": 0.518519
+      },
+      "transition": {
+        "n": 528,
+        "dates": 52,
+        "applied": 56,
+        "ridge": 8.765783,
+        "adjusted": 8.783809,
+        "blind": 8.789318,
+        "zero": 8.108512,
+        "ungated": 8.772399,
+        "delta": 0.018026,
+        "ci95": [
+          -0.014809,
+          0.050861
+        ],
+        "ridgeSign": 0.384615,
+        "adjustedSign": 0.403846
+      },
+      "bull": {
+        "n": 1488,
+        "dates": 145,
+        "applied": 210,
+        "ridge": 11.611262,
+        "adjusted": 11.639678,
+        "blind": 11.626379,
+        "zero": 11.023161,
+        "ungated": 11.791333,
+        "delta": 0.028416,
+        "ci95": [
+          0.0096,
+          0.047232
+        ],
+        "ridgeSign": 0.459004,
+        "adjustedSign": 0.467816
+      }
+    },
+    "byGate": {
+      "sparse": {
+        "n": 860,
+        "dates": 150,
+        "applied": 0,
+        "ridge": 9.465358,
+        "adjusted": 9.465358,
+        "blind": 9.497954,
+        "zero": 9.110391,
+        "ungated": 9.465358,
+        "delta": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "ridgeSign": 0.49252,
+        "adjustedSign": 0.49252
+      },
+      "learning": {
+        "n": 256,
+        "dates": 56,
+        "applied": 0,
+        "ridge": 7.047967,
+        "adjusted": 7.047967,
+        "blind": 7.062345,
+        "zero": 6.838043,
+        "ungated": 7.119201,
+        "delta": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "ridgeSign": 0.499216,
+        "adjustedSign": 0.499216
+      },
+      "underperforming": {
+        "n": 2530,
+        "dates": 252,
+        "applied": 0,
+        "ridge": 9.621557,
+        "adjusted": 9.621557,
+        "blind": 9.627656,
+        "zero": 9.345636,
+        "ungated": 9.699913,
+        "delta": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "ridgeSign": 0.491992,
+        "adjustedSign": 0.491992
+      },
+      "applied": {
+        "n": 564,
+        "dates": 200,
+        "applied": 564,
+        "ridge": 7.348762,
+        "adjusted": 7.449113,
+        "blind": 7.367918,
+        "zero": 7.105417,
+        "ungated": 7.449113,
+        "delta": 0.100351,
+        "ci95": [
+          0.020071,
+          0.18063
+        ],
+        "ridgeSign": 0.499557,
+        "adjustedSign": 0.502297
+      }
+    },
+    "byAsset": {
+      "BTC": {
+        "n": 223,
+        "dates": 223,
+        "applied": 45,
+        "ridge": 4.890385,
+        "adjusted": 4.889133,
+        "blind": 4.895001,
+        "zero": 4.71367,
+        "ungated": 4.89777,
+        "delta": -0.001252,
+        "ci95": [
+          -0.028322,
+          0.025818
+        ],
+        "ridgeSign": 0.457399,
+        "adjustedSign": 0.466368
+      },
+      "ETH": {
+        "n": 223,
+        "dates": 223,
+        "applied": 47,
+        "ridge": 6.648804,
+        "adjusted": 6.637746,
+        "blind": 6.667183,
+        "zero": 6.411228,
+        "ungated": 6.653503,
+        "delta": -0.011059,
+        "ci95": [
+          -0.048328,
+          0.02621
+        ],
+        "ridgeSign": 0.461883,
+        "adjustedSign": 0.466368
+      },
+      "SOL": {
+        "n": 223,
+        "dates": 223,
+        "applied": 38,
+        "ridge": 9.822434,
+        "adjusted": 9.857556,
+        "blind": 9.822434,
+        "zero": 9.409933,
+        "ungated": 9.843298,
+        "delta": 0.035122,
+        "ci95": [
+          -0.020622,
+          0.090865
+        ],
+        "ridgeSign": 0.466368,
+        "adjustedSign": 0.475336
+      },
+      "XRP": {
+        "n": 223,
+        "dates": 223,
+        "applied": 31,
+        "ridge": 7.842968,
+        "adjusted": 7.846998,
+        "blind": 7.829434,
+        "zero": 7.496255,
+        "ungated": 7.914928,
+        "delta": 0.004031,
+        "ci95": [
+          -0.00981,
+          0.017871
+        ],
+        "ridgeSign": 0.502242,
+        "adjustedSign": 0.511211
+      },
+      "XLM": {
+        "n": 223,
+        "dates": 223,
+        "applied": 58,
+        "ridge": 8.940679,
+        "adjusted": 8.963259,
+        "blind": 8.914986,
+        "zero": 8.495571,
+        "ungated": 8.960253,
+        "delta": 0.022579,
+        "ci95": [
+          -0.01796,
+          0.063118
+        ],
+        "ridgeSign": 0.511211,
+        "adjustedSign": 0.511211
+      },
+      "HYPE": {
+        "n": 41,
+        "dates": 41,
+        "applied": 0,
+        "ridge": 10.615968,
+        "adjusted": 10.615968,
+        "blind": 10.615968,
+        "zero": 9.923525,
+        "ungated": 10.667391,
+        "delta": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "ridgeSign": 0.439024,
+        "adjustedSign": 0.439024
+      },
+      "HBAR": {
+        "n": 223,
+        "dates": 223,
+        "applied": 14,
+        "ridge": 9.402827,
+        "adjusted": 9.443553,
+        "blind": 9.406887,
+        "zero": 8.963069,
+        "ungated": 9.482516,
+        "delta": 0.040726,
+        "ci95": [
+          0.003758,
+          0.077694
+        ],
+        "ridgeSign": 0.479821,
+        "adjustedSign": 0.470852
+      },
+      "ARB": {
+        "n": 155,
+        "dates": 155,
+        "applied": 42,
+        "ridge": 10.803441,
+        "adjusted": 10.792292,
+        "blind": 10.820044,
+        "zero": 10.61338,
+        "ungated": 10.846015,
+        "delta": -0.011149,
+        "ci95": [
+          -0.063782,
+          0.041484
+        ],
+        "ridgeSign": 0.516129,
+        "adjustedSign": 0.522581
+      },
+      "DOT": {
+        "n": 223,
+        "dates": 223,
+        "applied": 26,
+        "ridge": 8.210631,
+        "adjusted": 8.232474,
+        "blind": 8.213172,
+        "zero": 8.081212,
+        "ungated": 8.22861,
+        "delta": 0.021843,
+        "ci95": [
+          -0.003134,
+          0.04682
+        ],
+        "ridgeSign": 0.529148,
+        "adjustedSign": 0.524664
+      },
+      "ADA": {
+        "n": 223,
+        "dates": 223,
+        "applied": 13,
+        "ridge": 8.902707,
+        "adjusted": 8.915905,
+        "blind": 8.901132,
+        "zero": 8.575751,
+        "ungated": 9.013734,
+        "delta": 0.013197,
+        "ci95": [
+          -0.007468,
+          0.033863
+        ],
+        "ridgeSign": 0.493274,
+        "adjustedSign": 0.497758
+      },
+      "LINK": {
+        "n": 223,
+        "dates": 223,
+        "applied": 1,
+        "ridge": 8.901028,
+        "adjusted": 8.901726,
+        "blind": 8.927913,
+        "zero": 8.700417,
+        "ungated": 8.987576,
+        "delta": 0.000698,
+        "ci95": [
+          -0.000657,
+          0.002052
+        ],
+        "ridgeSign": 0.461883,
+        "adjustedSign": 0.461883
+      },
+      "LTC": {
+        "n": 223,
+        "dates": 223,
+        "applied": 8,
+        "ridge": 7.06381,
+        "adjusted": 7.06708,
+        "blind": 7.073647,
+        "zero": 6.845162,
+        "ungated": 7.154042,
+        "delta": 0.00327,
+        "ci95": [
+          -0.00338,
+          0.009919
+        ],
+        "ridgeSign": 0.493274,
+        "adjustedSign": 0.493274
+      },
+      "FIL": {
+        "n": 223,
+        "dates": 223,
+        "applied": 39,
+        "ridge": 9.933796,
+        "adjusted": 9.972738,
+        "blind": 9.971538,
+        "zero": 9.712111,
+        "ungated": 9.955305,
+        "delta": 0.038942,
+        "ci95": [
+          -0.007115,
+          0.084998
+        ],
+        "ridgeSign": 0.520179,
+        "adjustedSign": 0.506726
+      },
+      "ETC": {
+        "n": 223,
+        "dates": 223,
+        "applied": 42,
+        "ridge": 7.314218,
+        "adjusted": 7.332043,
+        "blind": 7.319871,
+        "zero": 7.145394,
+        "ungated": 7.349069,
+        "delta": 0.017825,
+        "ci95": [
+          -0.014282,
+          0.049932
+        ],
+        "ridgeSign": 0.44843,
+        "adjustedSign": 0.461883
+      },
+      "AVAX": {
+        "n": 223,
+        "dates": 223,
+        "applied": 6,
+        "ridge": 9.898172,
+        "adjusted": 9.909462,
+        "blind": 9.90014,
+        "zero": 9.459184,
+        "ungated": 9.990115,
+        "delta": 0.011289,
+        "ci95": [
+          -0.007984,
+          0.030563
+        ],
+        "ridgeSign": 0.511211,
+        "adjustedSign": 0.506726
+      },
+      "BNB": {
+        "n": 223,
+        "dates": 223,
+        "applied": 22,
+        "ridge": 5.433058,
+        "adjusted": 5.446519,
+        "blind": 5.459203,
+        "zero": 5.267401,
+        "ungated": 5.481016,
+        "delta": 0.013461,
+        "ci95": [
+          -0.001685,
+          0.028607
+        ],
+        "ridgeSign": 0.479821,
+        "adjustedSign": 0.475336
+      },
+      "TRX": {
+        "n": 223,
+        "dates": 223,
+        "applied": 72,
+        "ridge": 4.086167,
+        "adjusted": 4.084853,
+        "blind": 4.080713,
+        "zero": 3.855543,
+        "ungated": 4.136812,
+        "delta": -0.001314,
+        "ci95": [
+          -0.038497,
+          0.035869
+        ],
+        "ridgeSign": 0.533632,
+        "adjustedSign": 0.538117
+      },
+      "ZEC": {
+        "n": 223,
+        "dates": 223,
+        "applied": 20,
+        "ridge": 11.916152,
+        "adjusted": 11.970253,
+        "blind": 11.975886,
+        "zero": 11.663861,
+        "ungated": 12.059428,
+        "delta": 0.0541,
+        "ci95": [
+          -0.012741,
+          0.120941
+        ],
+        "ridgeSign": 0.493274,
+        "adjustedSign": 0.502242
+      },
+      "DOGE": {
+        "n": 223,
+        "dates": 223,
+        "applied": 36,
+        "ridge": 9.291892,
+        "adjusted": 9.30054,
+        "blind": 9.263624,
+        "zero": 8.994723,
+        "ungated": 9.319941,
+        "delta": 0.008648,
+        "ci95": [
+          -0.029768,
+          0.047064
+        ],
+        "ridgeSign": 0.434978,
+        "adjustedSign": 0.434978
+      },
+      "NEAR": {
+        "n": 223,
+        "dates": 223,
+        "applied": 4,
+        "ridge": 11.560302,
+        "adjusted": 11.586294,
+        "blind": 11.584647,
+        "zero": 11.185466,
+        "ungated": 11.654318,
+        "delta": 0.025992,
+        "ci95": [
+          -0.017576,
+          0.06956
+        ],
+        "ridgeSign": 0.493274,
+        "adjustedSign": 0.493274
+      }
+    },
+    "byCountertrend": {
+      "other": {
+        "n": 3583,
+        "dates": 386,
+        "applied": 486,
+        "ridge": 9.412485,
+        "adjusted": 9.423528,
+        "blind": 9.419559,
+        "zero": 9.08501,
+        "ungated": 9.460132,
+        "delta": 0.011043,
+        "ci95": [
+          -0.007316,
+          0.029401
+        ],
+        "ridgeSign": 0.481797,
+        "adjustedSign": 0.486401
+      },
+      "pullback": {
+        "n": 240,
+        "dates": 81,
+        "applied": 41,
+        "ridge": 9.714743,
+        "adjusted": 9.78757,
+        "blind": 9.812009,
+        "zero": 9.781295,
+        "ungated": 9.890948,
+        "delta": 0.072827,
+        "ci95": [
+          -0.002806,
+          0.148459
+        ],
+        "ridgeSign": 0.607746,
+        "adjustedSign": 0.604566
+      },
+      "rally": {
+        "n": 387,
+        "dates": 89,
+        "applied": 37,
+        "ridge": 7.859362,
+        "adjusted": 7.846289,
+        "blind": 7.88691,
+        "zero": 7.447928,
+        "ungated": 7.890345,
+        "delta": -0.013073,
+        "ci95": [
+          -0.080119,
+          0.053973
+        ],
+        "ridgeSign": 0.470627,
+        "adjustedSign": 0.468518
+      }
+    },
+    "recent": {
+      "n": 142,
+      "dates": 23,
+      "applied": 19,
+      "ridge": 7.52656,
+      "adjusted": 7.52626,
+      "blind": 7.504408,
+      "zero": 7.306554,
+      "ungated": 7.447505,
+      "delta": -0.0003,
+      "ci95": [
+        -0.00773,
+        0.007129
+      ],
+      "ridgeSign": 0.512077,
+      "adjustedSign": 0.512077
+    }
+  },
+  "asOf": "2026-12-19",
+  "changes": [
+    {
+      "symbol": "BTC",
+      "confirmedChanges": 20,
+      "mature": 20,
+      "reversed14": 0,
+      "latest": "2026-11-13",
+      "mode": "bear"
+    },
+    {
+      "symbol": "ETH",
+      "confirmedChanges": 22,
+      "mature": 22,
+      "reversed14": 0,
+      "latest": "2026-10-30",
+      "mode": "bear"
+    },
+    {
+      "symbol": "SOL",
+      "confirmedChanges": 18,
+      "mature": 18,
+      "reversed14": 0,
+      "latest": "2026-11-06",
+      "mode": "bear"
+    },
+    {
+      "symbol": "XRP",
+      "confirmedChanges": 19,
+      "mature": 19,
+      "reversed14": 1,
+      "latest": "2026-10-28",
+      "mode": "bear"
+    },
+    {
+      "symbol": "XLM",
+      "confirmedChanges": 22,
+      "mature": 22,
+      "reversed14": 0,
+      "latest": "2026-10-31",
+      "mode": "bear"
+    },
+    {
+      "symbol": "HYPE",
+      "confirmedChanges": 5,
+      "mature": 5,
+      "reversed14": 0,
+      "latest": "2026-11-10",
+      "mode": "bear"
+    },
+    {
+      "symbol": "HBAR",
+      "confirmedChanges": 18,
+      "mature": 18,
+      "reversed14": 1,
+      "latest": "2026-11-10",
+      "mode": "bear"
+    },
+    {
+      "symbol": "ARB",
+      "confirmedChanges": 14,
+      "mature": 14,
+      "reversed14": 0,
+      "latest": "2026-11-14",
+      "mode": "bear"
+    },
+    {
+      "symbol": "DOT",
+      "confirmedChanges": 16,
+      "mature": 16,
+      "reversed14": 0,
+      "latest": "2026-11-11",
+      "mode": "bear"
+    },
+    {
+      "symbol": "ADA",
+      "confirmedChanges": 16,
+      "mature": 16,
+      "reversed14": 0,
+      "latest": "2026-11-09",
+      "mode": "bear"
+    },
+    {
+      "symbol": "LINK",
+      "confirmedChanges": 20,
+      "mature": 20,
+      "reversed14": 0,
+      "latest": "2026-11-10",
+      "mode": "bear"
+    },
+    {
+      "symbol": "LTC",
+      "confirmedChanges": 22,
+      "mature": 22,
+      "reversed14": 1,
+      "latest": "2026-11-15",
+      "mode": "bear"
+    },
+    {
+      "symbol": "FIL",
+      "confirmedChanges": 12,
+      "mature": 12,
+      "reversed14": 0,
+      "latest": "2026-11-15",
+      "mode": "bear"
+    },
+    {
+      "symbol": "ETC",
+      "confirmedChanges": 20,
+      "mature": 20,
+      "reversed14": 0,
+      "latest": "2026-11-09",
+      "mode": "bear"
+    },
+    {
+      "symbol": "AVAX",
+      "confirmedChanges": 16,
+      "mature": 16,
+      "reversed14": 0,
+      "latest": "2026-11-17",
+      "mode": "bear"
+    },
+    {
+      "symbol": "BNB",
+      "confirmedChanges": 18,
+      "mature": 18,
+      "reversed14": 0,
+      "latest": "2026-11-11",
+      "mode": "bear"
+    },
+    {
+      "symbol": "TRX",
+      "confirmedChanges": 16,
+      "mature": 16,
+      "reversed14": 0,
+      "latest": "2026-10-20",
+      "mode": "bear"
+    },
+    {
+      "symbol": "ZEC",
+      "confirmedChanges": 22,
+      "mature": 22,
+      "reversed14": 0,
+      "latest": "2026-11-14",
+      "mode": "bear"
+    },
+    {
+      "symbol": "DOGE",
+      "confirmedChanges": 24,
+      "mature": 24,
+      "reversed14": 0,
+      "latest": "2026-10-27",
+      "mode": "bear"
+    },
+    {
+      "symbol": "NEAR",
+      "confirmedChanges": 18,
+      "mature": 18,
+      "reversed14": 0,
+      "latest": "2026-11-21",
+      "mode": "bear"
+    }
+  ],
+  "lag": {
+    "bull": {
+      "n": 178,
+      "lost14": 39,
+      "medianDaysFrom60dExtreme": 37,
+      "medianMoveFrom60dExtreme": 32.567081
+    },
+    "bear": {
+      "n": 180,
+      "lost14": 30,
+      "medianDaysFrom60dExtreme": 43.5,
+      "medianMoveFrom60dExtreme": 27.592335
+    }
+  }
+}

@@ -6,6 +6,8 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { d1, d1Batch, chunk } from './d1-client.mjs';
 import { buildQuarantineIndex, cleanBars } from './bar-quarantine.mjs';
+import { scoreIssuedCrypto } from './crypto-forward.mjs';
+import { cryptoStates, regimeStudy, REGIME_VERSION } from './crypto-regime.mjs';
 import { ADAPTIVE_VERSION, walkForwardAsset } from './adaptive-model.mjs';
 
 const exec = promisify(execFile);
@@ -63,10 +65,12 @@ export async function loadAdaptivePanel(query, env, asOf) {
 export function buildAdaptiveReport(panel, { asOf, costBps = 20, now = new Date().toISOString() } = {}) {
   const assets = [], periodGroups = new Map();
   const btc = panel.find(a => a.symbol === 'BTC' && a.assetClass === 'crypto')?.bars || [];
+  const btcStates = cryptoStates(btc, asOf);
   const spy = panel.find(a => a.symbol === 'SPY')?.bars || [];
   for (const asset of panel) {
     const modelClass = ['stock', 'benchmark'].includes(asset.assetClass) ? 'stock' : 'crypto';
     const benchmark = modelClass === 'stock' ? spy : btc;
+    const states = asset.assetClass === 'crypto' ? cryptoStates(asset.bars, asOf) : null;
     for (const horizon of modelClass === 'stock' ? [1, 5] : [1, 7]) {
       const result = walkForwardAsset(asset.bars, { symbol: asset.symbol, assetClass: modelClass,
         horizon, asOf, costBps, benchmark });
@@ -77,6 +81,14 @@ export function buildAdaptiveReport(panel, { asOf, costBps = 20, now = new Date(
         periodGroups.set(key, group);
       }
       const { outcomes, ...summary } = result;
+      if (states) {
+        try {
+          summary.regimeStudy = regimeStudy(result, states, btcStates, asOf);
+        } catch (error) {
+          console.error('Regime replay unavailable', asset.symbol, horizon, error.message);
+          summary.regimeStudy = { status: 'error', actionable: false };
+        }
+      }
       assets.push({ ...summary, archiveClass: asset.assetClass, scope: TARGET_SCOPES[asset.symbol] || 'individual asset',
         quarantined: asset.quarantined || 0,
         limitations: asset.assetClass === 'market' ? ['proxy-or-capitalization-target-not-tradable'] : [] });
@@ -87,11 +99,19 @@ export function buildAdaptiveReport(panel, { asOf, costBps = 20, now = new Date(
     const [cls, h] = key.split('|');
     (grouped[`${cls}|${h}`] ||= []).push(mean(values));
   }
+  const yesterday = new Date(Date.parse(asOf) - 86400000).toISOString().slice(0, 10);
+  const freshForecasts = assets.filter(a => a.forecast?.status === 'shadow'
+    && (a.assetClass !== 'crypto' || a.forecast.asOf === yesterday)).length;
+  const studies = assets.map(a => a.regimeStudy).filter(Boolean);
   const summary = {
+    regimeStudy: { version: REGIME_VERSION, actionable: false,
+      benchmark: 'BTC', market: btcStates.get(yesterday) ?? null,
+      cryptoHorizons: studies.length, available: studies.filter(s => s.forecast).length,
+      applied: studies.filter(s => s.forecast?.reason === 'applied').length,
+      errors: studies.filter(s => s.status === 'error').length },
     modelVersion: ADAPTIVE_VERSION, asOf, generatedAt: now, status: 'shadow', actionable: false,
     assets: panel.length, assetHorizons: assets.length,
-    freshForecasts: assets.filter(a => a.forecast).length,
-    staleOrUnavailable: assets.filter(a => !a.forecast).length,
+    freshForecasts, staleOrUnavailable: assets.length - freshForecasts,
     costs: { roundTripBps: costBps, fundingBorrowAndImpactIncluded: false },
     groups: Object.fromEntries(Object.entries(grouped).map(([key, values]) => [key,
       { decisionDates: values.length, equalWeightMeanNetPct: mean(values), inference: 'descriptive; no pooled asset significance' }])),
@@ -103,7 +123,7 @@ export function buildAdaptiveReport(panel, { asOf, costBps = 20, now = new Date(
     ]
   };
   const inputHash = hash(panel);
-  return { runId: hash({ version: ADAPTIVE_VERSION, asOf, costBps, inputHash }), inputHash, summary, assets };
+  return { runId: hash({ version: ADAPTIVE_VERSION, regimeVersion: REGIME_VERSION, asOf, costBps, inputHash }), inputHash, summary, assets };
 }
 
 export async function persistAdaptiveReport(env, report, { batch = d1Batch, query = d1 } = {}) {
@@ -126,7 +146,11 @@ export async function loadAdaptiveHealth(env, nowMs = Date.now(), query = d1) {
   if (!rows.length) return { status: 'awaiting-first-run', actionable: false };
   const summary = JSON.parse(rows[0].summary_json);
   const ageHours = (nowMs - Date.parse(rows[0].created_at)) / 3600000;
-  return { ...summary, ageHours, status: !Number.isFinite(ageHours) || ageHours < 0 || ageHours > 36 ? 'stale' : 'shadow', actionable: false };
+  const stale = !Number.isFinite(ageHours) || ageHours < 0 || ageHours > 36;
+  if (summary.regimeStudy && (stale || summary.asOf !== new Date(nowMs).toISOString().slice(0, 10))) {
+    summary.regimeStudy = { ...summary.regimeStudy, status: 'stale', market: null, available: 0, applied: 0 };
+  }
+  return { ...summary, ageHours, status: stale ? 'stale' : 'shadow', actionable: false };
 }
 
 export function reportMarkdown(report) {
@@ -140,6 +164,14 @@ export function reportMarkdown(report) {
   ];
   const num = x => x == null ? '—' : x.toFixed(3);
   for (const a of report.assets) lines.push(`| ${a.symbol} (${a.archiveClass}) | ${a.horizon} ${a.assetClass === 'stock' ? 'sessions' : 'days'} | ${a.metrics.observations} | ${num(a.metrics.meanAbsoluteErrorPct)} | ${num(a.metrics.zeroForecastErrorPct)} | ${a.metrics.intervalCoverage == null ? '—' : num(a.metrics.intervalCoverage * 100) + '%'} | ${num(a.metrics.meanNetReturnPct)} | ${num(a.recentMetrics.meanNetReturnPct)} |`);
+  lines.push('', '## Crypto regime comparison', '',
+    'Closed daily bars. BTC provides market context. Forecasts are research only. Changes are in percentage points.', '',
+    '| Asset | Days | BTC mode | Asset mode | Three-day move | Ridge % | Adjusted % | Gate |',
+    '|---|---:|---|---|---|---:|---:|---|');
+  for (const a of report.assets.filter(a => a.regimeStudy)) {
+    const { asset, btc, forecast: f } = a.regimeStudy;
+    lines.push(`| ${a.symbol} | ${a.horizon} | ${btc?.mode ?? '—'} | ${asset?.mode ?? '—'} | ${asset?.countertrend ?? asset?.fast ?? '—'} | ${num(f?.base)} | ${num(f?.predicted)} | ${f?.reason ?? a.regimeStudy.status} |`);
+  }
   lines.push('', ...report.summary.limitations.map(s => `- ${s}`), '');
   return lines.join('\n');
 }
@@ -163,7 +195,16 @@ async function main() {
   await mkdir(output, { recursive: true });
   await writeFile(resolve(output, 'report.json'), JSON.stringify(report, null, 2));
   await writeFile(resolve(output, 'report.md'), reportMarkdown(report));
-  if (!dryRun) await persistAdaptiveReport(process.env, report);
+  if (!dryRun) {
+    await persistAdaptiveReport(process.env, report);
+    if (!input) {
+      // The workflow retains this independent check next to the daily report.
+      const forward = await scoreIssuedCrypto(process.env, panel, asOf, d1);
+      await writeFile(resolve(output, 'issued-crypto.json'), JSON.stringify(forward, null, 2));
+      console.log('Previously issued crypto forecasts scored:', forward.rows.length, forward.skipped);
+    }
+    if (report.summary.regimeStudy.errors) throw new Error('See report for failed crypto regime studies');
+  }
   console.log(JSON.stringify(report.summary, null, 2));
   console.log(`Report: ${resolve(output, 'report.md')}${dryRun ? ' (no D1 writes)' : ''}`);
 }

@@ -31,7 +31,7 @@ jobs:
           node-version: '24'
       - name: Test the causal learning and archive contracts
         working-directory: signals-worker
-        run: node --test test-adaptive-model.mjs
+        run: node --test test-adaptive-model.mjs test-crypto-regime.mjs
       - name: Apply additive schema
         working-directory: signals-worker
         run: bash scripts/d1-migrate.sh
