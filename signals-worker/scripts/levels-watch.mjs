@@ -16,9 +16,13 @@
 //
 // Runs every 10 minutes (:08). First run after 00:00 UTC sends the card and settles the previous cards' ladders, so the
 // card carries its own running record. No D1 writes, no orders.
+//
+// Second page (Kwame 2026-12-19, lab E063 / L48 a): the setups building on daily closes, sent once a day right after the card
+// as a quiet message (ntfy low priority: no sound). See setups.mjs. A problem there never holds back the card.
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync, renameSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
+import { setupSection } from './setups.mjs';
 
 const DAY = 86_400_000, HOUR = 3_600_000;
 const FAPI = 'https://fapi.binance.com';
@@ -238,7 +242,7 @@ export function settleLadder(ladder, lo, hi) {
 
 const kl = (x) => ({ t: +x[0], o: +x[1], h: +x[2], l: +x[3], c: +x[4], qv: +x[7], T: +x[6] });
 
-export async function runLevels({ fetchJson, post, dataDir, evidence, now = Date.now(), log = console.log, touchPush = CFG.touchPush, cardLimit = 3900 }) {
+export async function runLevels({ fetchJson, post, dataDir, evidence, now = Date.now(), log = console.log, touchPush = CFG.touchPush, cardLimit = 3900, setups = null }) {
   mkdirSync(dataDir, { recursive: true });
   const statePath = join(dataDir, 'state.json');
   const state = existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : { cardDay: null, cards: {}, touched: {}, record: null, history: [] };
@@ -311,7 +315,17 @@ export async function runLevels({ fetchJson, post, dataDir, evidence, now = Date
       for (const c of cards) state.cards[c.coin] = { ref: c.ref, ladder: c.ladder['24h'], watched: c.watched };
       const msg = formatCard(cards, rec, evidence, today, COINS.filter((coin) => !state.cards[coin]));
       if (supplement) msg.title += ' (update)';
-      state.pending = { cards, parts: splitMessage(msg, cardLimit), sent: 0 };
+      const parts = splitMessage(msg, cardLimit);
+      if (setups && state.setupsDay !== today) {
+        try {
+          const x = await setups({ fetchJson, now, log, fmt: fmtP });
+          parts.push(...splitMessage({ title: `Setups building ${today}`, message: x.lines.join('\n') }, cardLimit).map((m) => ({ ...m, priority: 'low' })));
+          state.setupsDay = today;
+          // the readings as issued, with the distance score that is kept for research and not shown
+          if (post) appendFileSync(join(dataDir, `setups-${today.slice(0, 7)}.ndjson`), JSON.stringify({ day: today, at: new Date(now).toISOString(), missing: x.missing, record: x.record, reads: x.reads }) + '\n');
+        } catch (e) { log(`setups section failed: ${e.message || e}`); }
+      }
+      state.pending = { cards, parts, sent: 0 };
       save();
     }
   }
@@ -397,12 +411,12 @@ async function fetchJsonLive(url, tries = 3) {
   throw new Error('fetch failed');
 }
 function ntfyPoster(topic) {
-  return async ({ title, message }) => {
+  return async ({ title, message, priority }) => {
     const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), 10_000);
     try {
       const res = await fetch(`https://ntfy.sh/${encodeURIComponent(topic)}`, {
         method: 'POST', body: message, signal: ctrl.signal,
-        headers: { 'Content-Type': 'text/plain; charset=utf-8', Title: title.replace(/[^\x20-\x7E]/g, ''), Tags: 'triangular_ruler' }
+        headers: { 'Content-Type': 'text/plain; charset=utf-8', Title: title.replace(/[^\x20-\x7E]/g, ''), Tags: 'triangular_ruler', ...(priority ? { Priority: priority } : {}) }
       });
       if (!res.ok) throw new Error(`ntfy HTTP ${res.status}`);
     } finally { clearTimeout(t); }
@@ -414,7 +428,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   const evidence = JSON.parse(readFileSync(join(here, 'levels-evidence.json'), 'utf8'));
   const topic = process.env.NTFY_TOPIC;
   runLevels({ fetchJson: fetchJsonLive, post: process.env.LEVELS_PUSH !== 'off' && topic ? ntfyPoster(topic) : null,
-    dataDir: process.env.LEVELS_DATA_DIR || '/var/lib/fcs-levels-watch', evidence, touchPush: process.env.LEVELS_TOUCH_PUSH !== 'off' })
+    dataDir: process.env.LEVELS_DATA_DIR || '/var/lib/fcs-levels-watch', evidence, touchPush: process.env.LEVELS_TOUCH_PUSH !== 'off',
+    setups: process.env.LEVELS_SETUPS !== 'off' ? setupSection : null })
     .then(({ sent, errors }) => { console.log(`sent ${sent.length}, errors ${errors.length}${errors.length ? ': ' + errors.join('; ') : ''}`); process.exit(errors.length > 4 ? 1 : 0); })
     .catch((e) => { console.error(`levels-watch failed: ${e?.stack || e}`); process.exit(1); });
 }

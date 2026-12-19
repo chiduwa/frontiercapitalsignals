@@ -246,6 +246,28 @@ test('job: a card split in parts resends only the part that failed', async () =>
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('job: the setups page follows the card once a day, quietly, and can never hold the card back', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lvl-set-'));
+  try {
+    const mk = market(), p = poster(); let asked = 0;
+    const setups = async () => { asked++; return { lines: ['SETUPS test', 'BTC double bottom'], reads: [{ coin: 'BTC' }], missing: [], record: {} }; };
+    const run = (t, extra = {}) => { mk.setNow(t); return runLevels({ fetchJson: mk.fetchJson, post: p.post, dataDir: dir, evidence: EV, now: t, log: () => {}, setups, ...extra }); };
+    await run(at('2026-12-17'), { post: null });
+    assert.deepEqual(readdirSync(dir), []);                                             // a dry run writes nothing
+    asked = 0; p.failOn(2);                                                             // the card goes, the second page fails
+    let r = await run(at('2026-12-17'));
+    assert.deepEqual(p.sent.map((m) => [m.title, m.priority]), [['Price levels 2026-12-17', undefined]]);
+    assert.notEqual(r.state.cardDay, '2026-12-17');
+    r = await run(at('2026-12-17', '00:18'));                                           // only the missing page is resent
+    assert.deepEqual(p.sent.slice(1), [{ title: 'Setups building 2026-12-17', message: 'SETUPS test\nBTC double bottom', priority: 'low' }]);
+    await run(at('2026-12-17', '00:28')); assert.equal(p.sent.length, 2); assert.equal(asked, 1);
+    assert.equal(readFileSync(join(dir, 'setups-2026-12.ndjson'), 'utf8').trim().split('\n').length, 1);
+    // day 2: the setups step throws, the card is complete without it
+    r = await run(at('2026-12-18'), { setups: async () => { throw new Error('boom'); } });
+    assert.equal(r.state.cardDay, '2026-12-18'); assert.deepEqual(r.errors, []); assert.equal(p.sent.at(-1).title, 'Price levels 2026-12-18');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('job: a coin whose bars stop before the close is left out, not carded on stale data', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'lvl3-'));
   try {

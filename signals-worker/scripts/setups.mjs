@@ -1,0 +1,244 @@
+// Setups building: which bullish chart setups are in progress on daily closes, and the prices that move them to the next stage.
+// One section of the daily price-levels card (levels-watch.mjs). Display only: no push of its own, no D1, no orders.
+//
+// Kwame, 2026-12-19: "can we look at what i/we call setup. like a bullish setup is building (have the ability to identify
+// such patterns early) and the resistance level to expect".
+//
+// Evidence (forecasting lab E063, reviewed by Codex the same day): 0 of 11 setups beat similar coins over 14 days, and 0 of
+// 8 setup targets turned price more often than nearby prices. A setup here is a map (what confirms it, completes it, ends
+// it), never a forecast. The chance by distance alone is kept in the research ledger and is not shown.
+//
+// Rules are E063's, on UTC daily closes only:
+//  - swings: a low is confirmed by the first close 10% above it, a high by the first close 10% below it;
+//  - double bottom: two lows within 3%, 10+ days apart. higher low: the second low at least 1% above the first;
+//  - stages: shape (the second low is still running), early (a close 5% above it), low confirmed (10%), complete (a close
+//    above the high between the two lows, within 60 days and before another swing high is confirmed);
+//  - tight base: the 30-day close range is in the bottom 20% of the coin's own history; it completes on a close above the
+//    range with turnover at least 1.5x the 30-day median.
+// Everything is recomputed from the bars each day, so a missed run loses nothing and the record cannot drift from the rules.
+const DAY = 86_400_000;
+const finite = Number.isFinite;
+
+export const SETUPS = Object.freeze({
+  id: 'setups-v1', theta: 0.10, early: 0.05, dblTol: 0.03, dblDays: 10, hlMin: 1.01, window: 60,
+  baseDays: 30, baseQ: 0.2, baseMinHist: 90, baseVol: 1.5, showDays: 7, highDays: 365, minBars: 120,
+  since: '2026-12-19'                         // first daily close scored in the live record
+});
+// The 8 tracked coins, NEAR and the rest of the top 10 (E063's list). HYPE is not on Binance spot.
+export const SETUP_COINS = Object.freeze(['BTC', 'ETH', 'SOL', 'XRP', 'XLM', 'HBAR', 'ARB', 'HYPE', 'NEAR', 'BNB', 'TRX', 'ZEC', 'DOGE', 'LINK']);
+export const sourceOf = (coin) => (coin === 'HYPE' ? 'binance-perp' : 'binance-spot');
+
+const isoDay = (t) => new Date(t).toISOString().slice(0, 10);
+
+// E062 common.py zigzag, close for close. Pivots: { i, kind, ci (confirmed at), p }.
+export function swingPivots(c, theta = SETUPS.theta) {
+  const piv = []; let state = 0, hi = 0, lo = 0;
+  const add = (i, kind, ci) => piv.push({ i, kind, ci, p: c[i] });
+  for (let t = 1; t < c.length; t++) {
+    if (state === 0) {
+      if (c[t] > c[hi]) hi = t;
+      if (c[t] < c[lo]) lo = t;
+      if (c[t] >= c[lo] * (1 + theta) && lo < t) { add(lo, 'L', t); state = 1; hi = t; }
+      else if (c[t] <= c[hi] * (1 - theta) && hi < t) { add(hi, 'H', t); state = -1; lo = t; }
+    } else if (state === 1) {
+      if (c[t] > c[hi]) hi = t;
+      if (c[t] <= c[hi] * (1 - theta)) { add(hi, 'H', t); state = -1; lo = t; }
+    } else {
+      if (c[t] < c[lo]) lo = t;
+      if (c[t] >= c[lo] * (1 + theta)) { add(lo, 'L', t); state = 1; hi = t; }
+    }
+  }
+  return { piv, state };
+}
+
+function kindOf(L1, i1, L2, i2) {
+  if (Math.abs(L2 / L1 - 1) <= SETUPS.dblTol && i2 - i1 >= SETUPS.dblDays) return 'double bottom';
+  return L2 >= SETUPS.hlMin * L1 ? 'higher low' : null;
+}
+
+// First close above the neckline inside the window that starts at the second low's confirmation.
+function completion(c, ci, neck, nextConf = Infinity) {
+  for (let t = ci; t < c.length && t <= ci + SETUPS.window && t < nextConf; t++) if (c[t] > neck) return t;
+  return null;
+}
+
+function describe(c, kind, a, h, i2, confirmed, complete) {
+  const low = c[i2], fail = kind === 'double bottom' ? Math.min(a.p, low) : low;
+  let early = null;
+  for (let t = i2 + 1; t < c.length; t++) if (c[t] >= low * (1 + SETUPS.early)) { early = t; break; }
+  const stage = complete != null ? 'complete' : confirmed != null ? 'low confirmed' : early != null ? 'early' : 'shape';
+  return { kind, stage, first: { i: a.i, p: a.p }, second: { i: i2, p: low }, neck: h.p, neckI: h.i, fail,
+    earlyAt: low * (1 + SETUPS.early), confirmAt: low * (1 + SETUPS.theta), measured: h.p + (h.p - fail), early, confirmed, complete };
+}
+
+// The swing structure in progress at the last close, or null. Uses only closes up to the end of the array.
+export function structureAt(c) {
+  const { piv, state } = swingPivots(c), n = c.length;
+  if (state === -1 && piv.length >= 2 && piv.at(-2).kind === 'L') {
+    const a = piv.at(-2), h = piv.at(-1);
+    let j = h.i; for (let t = h.i; t < n; t++) if (c[t] < c[j]) j = t;
+    const kind = kindOf(a.p, a.i, c[j], j); if (!kind) return null;
+    const s = describe(c, kind, a, h, j, null, null);
+    return kind === 'higher low' && s.stage === 'shape' ? null : s;       // any dip above the last low is a "shape": wait for the 5%
+  }
+  if (state === 1 && piv.length >= 3) {
+    const [a, h, b] = piv.slice(-3), kind = kindOf(a.p, a.i, b.p, b.i); if (!kind) return null;
+    const done = completion(c, b.ci, h.p);
+    if (done != null ? n - 1 - done > SETUPS.showDays : n - 1 - b.ci > SETUPS.window) return null;
+    return describe(c, kind, a, h, b.i, b.ci, done);
+  }
+  return null;
+}
+
+// How yesterday's unfinished structure ended, if today's close ended it.
+export function endedToday(c) {
+  const y = structureAt(c.slice(0, -1)); if (!y || y.stage === 'complete') return null;
+  const now = structureAt(c), last = c.at(-1);
+  if (last < y.fail) return { ...y, why: 'failed' };
+  if (now && now.first.i === y.first.i && now.neckI === y.neckI) return null;
+  return { ...y, why: y.confirmed != null && c.length - 1 - y.confirmed > SETUPS.window ? 'expired' : 'replaced' };
+}
+
+function quantile(xs, q) {                                              // pandas linear interpolation
+  const s = [...xs].sort((a, b) => a - b), k = (s.length - 1) * q, i = Math.floor(k);
+  return i + 1 < s.length ? s[i] + (s[i + 1] - s[i]) * (k - i) : s[i];
+}
+const median = (xs) => quantile(xs, 0.5);
+
+// Tight base: the 30 closes ending at index e (inclusive), judged against every earlier 30-day range.
+function baseAt(c, qv, e, ranges) {
+  const N = SETUPS.baseDays; if (e - N + 1 < 0) return null;
+  const hist = ranges.slice(0, e).filter(finite);
+  if (hist.length < SETUPS.baseMinHist || !(ranges[e] <= quantile(hist, SETUPS.baseQ))) return null;
+  const w = c.slice(e - N + 1, e + 1), hi = Math.max(...w);
+  return { hi, lo: Math.min(...w), range: ranges[e], turnover: SETUPS.baseVol * median(qv.slice(e - N + 1, e + 1)), measured: hi * (1 + ranges[e]) };
+}
+export function tightBase(c, qv) {
+  const N = SETUPS.baseDays, n = c.length, ranges = new Array(n).fill(NaN);
+  // E063 lets a 30-day window miss 10% of its days, which at the start of a coin's history means 27 closes are enough
+  for (let t = Math.ceil(0.9 * N) - 1; t < n; t++) { const w = c.slice(Math.max(0, t - N + 1), t + 1); ranges[t] = Math.max(...w) / Math.min(...w) - 1; }
+  for (let t = n - 1; t >= Math.max(N, n - SETUPS.showDays); t--) {      // a breakout in the last week is shown before a new base
+    const b = baseAt(c, qv, t - 1, ranges);
+    if (b && c[t] > b.hi && qv[t] >= b.turnover) return { ...b, broke: t };
+  }
+  const b = baseAt(c, qv, n - 1, ranges);
+  return b ? { ...b, broke: null } : null;
+}
+
+// Confirmed swing highs of the past year above a price, nearest first.
+export function highsAbove(c, price) {
+  const n = c.length;
+  return swingPivots(c).piv.filter((x) => x.kind === 'H' && n - 1 - x.i <= SETUPS.highDays && x.p > price).sort((a, b) => a.p - b.p);
+}
+
+// bars: [{ t, c, qv }] closed UTC days, oldest first, no gaps.
+export function readCoin(coin, bars) {
+  const c = bars.map((b) => b.c), qv = bars.map((b) => b.qv), day = (i) => (i == null ? null : isoDay(bars[i].t));
+  const s = structureAt(c), e = endedToday(c), b = tightBase(c, qv), close = c.at(-1);
+  const dated = (x) => x && { ...x, first: { ...x.first, day: day(x.first.i) }, second: { ...x.second, day: day(x.second.i) }, neckDay: day(x.neckI),
+    early: day(x.early), confirmed: day(x.confirmed), complete: day(x.complete) };
+  const next = (from) => { const h = highsAbove(c, Math.max(close, from))[0]; return h ? { p: h.p, day: day(h.i) } : null; };
+  return { coin, source: sourceOf(coin), lastClose: isoDay(bars.at(-1).t), close, swingHigh: next(0),
+    structure: s && { ...dated(s), next: next(s.neck), distance: s.stage === 'complete' ? 1 : Math.log(close / s.fail) / Math.log(s.neck / s.fail) },
+    ended: dated(e), base: b && { ...b, broke: day(b.broke), next: next(b.hi) } };
+}
+
+// Live record: every double bottom whose second low was confirmed on or after SETUPS.since.
+export function setupRecord(barsBy) {
+  const r = { since: SETUPS.since, confirmed: 0, complete: 0, ended: 0, open: 0, scored7: 0, up7: 0 };
+  for (const bars of Object.values(barsBy)) {
+    const c = bars.map((b) => b.c), { piv } = swingPivots(c), n = c.length;
+    for (let k = 2; k < piv.length; k++) {
+      const [a, h, b] = [piv[k - 2], piv[k - 1], piv[k]];
+      if (b.kind !== 'L' || kindOf(a.p, a.i, b.p, b.i) !== 'double bottom' || isoDay(bars[b.ci].t) < SETUPS.since) continue;
+      r.confirmed++;
+      const nextConf = piv[k + 1] ? piv[k + 1].ci : Infinity, done = completion(c, b.ci, h.p, nextConf);
+      if (done == null) { if (n - 1 > b.ci + SETUPS.window || nextConf < n) r.ended++; else r.open++; continue; }
+      r.complete++;
+      if (done + 7 < n) { r.scored7++; if (c[done + 7] > c[done]) r.up7++; }
+    }
+  }
+  return r;
+}
+
+// ---- wording ----------------------------------------------------------------------------------------
+
+const md = (d) => d.slice(5);
+const usd = (x) => (x >= 1e9 ? `$${(x / 1e9).toFixed(1)}B` : x >= 1e6 ? `$${(x / 1e6).toFixed(1)}M` : `$${Math.round(x / 1e3)}K`);
+
+export function setupLines(reads, record, fmt, missing = []) {
+  const lines = [], rank = { complete: 0, 'low confirmed': 1, early: 2, shape: 3 };
+  const after = (x, floor) => {
+    const t = [`${fmt(x.measured)} (measured)`]; if (x.next && x.next.p > floor) t.push(`${fmt(x.next.p)} (${md(x.next.day)} high)`);
+    return t.join(', ');
+  };
+  for (const r of [...reads].filter((x) => x.structure).sort((a, b) => rank[a.structure.stage] - rank[b.structure.stage])) {
+    const s = r.structure, name = `${r.coin} ${s.kind}`;
+    const lows = `lows ${fmt(s.first.p)} (${md(s.first.day)}), ${fmt(s.second.p)} (${md(s.second.day)})`;
+    if (s.stage === 'complete') { lines.push(`${name}: COMPLETE ${md(s.complete)} above ${fmt(s.neck)}. Checkpoints ${after(s, s.neck)}.`); continue; }
+    const steps = [];
+    if (s.stage === 'shape') steps.push(`early ${fmt(s.earlyAt)}`);
+    if (s.stage !== 'low confirmed') steps.push(`low confirmed ${fmt(s.confirmAt)}`);
+    steps.push(`complete above ${fmt(s.neck)}`, `ends below ${fmt(s.fail)}`);
+    lines.push(`${name}: ${s.stage.toUpperCase()}${s.stage === 'shape' ? ' ONLY' : ''}, ${lows}. Next: ${steps.join(', ')}. Then ${after(s, s.neck)}.`);
+  }
+  for (const r of reads.filter((x) => x.base)) {
+    const b = r.base;
+    lines.push(b.broke ? `${r.coin} tight base: BROKE OUT ${md(b.broke)} above ${fmt(b.hi)}. Checkpoints ${after(b, b.hi)}.`
+      : `${r.coin} tight base: completes above ${fmt(b.hi)} on ${usd(b.turnover)}+ turnover. Then ${after(b, b.hi)}.`);
+  }
+  for (const r of reads.filter((x) => x.ended)) {
+    const e = r.ended;
+    lines.push(`${r.coin} ${e.kind} ended: ${e.why === 'failed' ? `closed below ${fmt(e.fail)}` : e.why === 'expired' ? 'not completed in 60 days' : 'a new swing formed first'}.`);
+  }
+  const asOf = reads[0]?.lastClose;
+  const out = [`SETUPS (daily closes to ${asOf || 'n/a'}, Binance spot${reads.some((r) => r.coin === 'HYPE' && (r.structure || r.base || r.ended)) ? ', HYPE perpetual' : ''})`];
+  out.push(...(lines.length ? lines : [reads.length ? 'None building.' : 'No reading today.']));
+  if (missing.length && reads.length) out.push(`No reading for ${missing.join(', ')}.`);
+  if (record && record.confirmed) {
+    out.push(`Double bottoms since ${record.since}: ${record.confirmed} confirmed lows, ${record.complete} completed, ${record.ended} ended, ${record.open} open.` +
+      (record.scored7 ? ` Price 7 days after completing: higher in ${record.up7} of ${record.scored7}.` : ''));
+  }
+  out.push('A setup is a map, not a forecast: 0 of 11 tested setups beat similar coins, and targets did not stop price (E063).');
+  return out;
+}
+
+// ---- data -------------------------------------------------------------------------------------------
+
+const kl = (x) => ({ t: +x[0], c: +x[4], qv: +x[7], T: +x[6] });
+
+// Every closed daily bar since listing: the tight-base rule compares against the coin's whole history.
+export async function loadBars(coin, fetchJson, now) {
+  const base = sourceOf(coin) === 'binance-perp' ? 'https://fapi.binance.com/fapi/v1/klines' : 'https://data-api.binance.vision/api/v3/klines';
+  let all = [], end = '';
+  for (let page = 0; page < 8; page++) {
+    const k = (await fetchJson(`${base}?symbol=${coin}USDT&interval=1d&limit=1000${end}`)).map(kl);
+    all = [...k, ...all];
+    if (k.length < 1000) break;
+    end = `&endTime=${k[0].t - 1}`;
+  }
+  const bars = all.filter((x) => x.T < now), today = isoDay(now);
+  if (!bars.length || isoDay(bars.at(-1).t + DAY) !== today) throw new Error('daily bars not up to the close');
+  if (bars.length < SETUPS.minBars || bars.some((x, i) => !(x.c > 0) || !(x.qv >= 0) || (i && x.t !== bars[i - 1].t + DAY))) throw new Error('incomplete daily history');
+  return bars;
+}
+
+// The whole section. Never throws and never takes longer than `budgetMs`: the levels card goes out with or without it.
+export async function setupSection({ fetchJson, fmt, now, log = () => {}, coins = SETUP_COINS, budgetMs = 60_000 }) {
+  const barsBy = {}, failed = {};
+  let timer;
+  const work = Promise.all(coins.map(async (coin) => {
+    try { barsBy[coin] = await loadBars(coin, fetchJson, now); } catch (e) { failed[coin] = e.message || String(e); }
+  }));
+  await Promise.race([work, new Promise((r) => { timer = setTimeout(r, budgetMs); })]);
+  clearTimeout(timer);
+  const got = { ...barsBy }, reads = [], missing = [];                  // a fetch that lands after the budget is ignored
+  for (const coin of coins) {
+    try {
+      if (!got[coin]) throw new Error(failed[coin] || 'timed out');
+      reads.push(readCoin(coin, got[coin]));
+    } catch (e) { missing.push(coin); log(`setups ${coin} failed: ${e.message || e}`); }
+  }
+  const record = setupRecord(got);
+  return { reads, missing, record, lines: setupLines(reads, record, fmt, missing) };
+}
