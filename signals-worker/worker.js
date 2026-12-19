@@ -7407,18 +7407,40 @@ const DAY_ZONE_CLOSE_TO_LOW_BY_COIN = {
   NEAR: { near: [[4, 29], [4, 6]], at: [[14, 81], [14, 23]], lower: [[3, 18], [4, 10]] }
 };
 const DAY_ZONE_PUSH_ORDER = { lower: 0, at: 1, near: 2, top: 3 };
+// Same replay, same windows: the median of (alert price / final UTC low - 1), %.
+// It sets the "second buy" line: half the time the day's low ended above it.
+const DAY_ZONE_MEDIAN_GAP = { near: [3.1, 1.15], at: [2.61, 0.95], lower: [2.07, 1.37] };
+const DAY_ZONE_MEDIAN_GAP_BY_COIN = { NEAR: { near: [3.58, 0.58], at: [2.95, 0.77], lower: [3.4, 3.06] } };
 
-export function dayZoneNotification(due) {
+// The low-side wording (Kwame 2026-12-19: "basically alert to buy near lows.
+// say low for the day or something like that"). Every low push is near the
+// lowest price traded so far today, so the title says that; whether it stays
+// the day's low is what the replay odds and the live record answer.
+export function dayZoneNotification(due, record = null) {
   if (!due?.length) return null;
   const kind = d => d.side === 'top' ? 'top' : d.stage;
   due = due.slice().sort((a, b) => DAY_ZONE_PUSH_ORDER[kind(a)] - DAY_ZONE_PUSH_ORDER[kind(b)] || a.symbol.localeCompare(b.symbol));
   const labels = { near: 'Near forecast low', at: 'At/below forecast low', lower: 'Lower entry watch', top: 'Forecast top' };
-  const names = Object.keys(DAY_ZONE_PUSH_ORDER).map(k => {
-    const symbols = due.filter(d => kind(d) === k).map(d => d.symbol);
-    return symbols.length ? `${labels[k]}: ${symbols.join(', ')}` : null;
-  }).filter(Boolean);
-  const title = due.length === 1 && kind(due[0]) === 'top' ? `${due[0].symbol} at today's forecast top` : names.join(' | ');
+  const late = due[0].minutesLeft <= 360, w = late ? 1 : 0;
+  const lowRows = due.filter(d => d.side === 'bottom'), tops = due.filter(d => d.side === 'top');
+  const firstLows = lowRows.filter(d => d.stage !== 'lower'), lowerLows = lowRows.filter(d => d.stage === 'lower');
+  const syms = rows => rows.map(d => d.symbol).join(', ');
+  let title;
+  if (!lowRows.length) {
+    title = tops.length === 1 ? `${tops[0].symbol} at today's forecast top` : `Forecast top: ${syms(tops)}`;
+  } else {
+    const parts = [];
+    if (lowRows.length === 1) {
+      const d = lowRows[0];
+      parts.push(`${d.symbol} ${zonePrice(d.price)} ${d.stage === 'lower' ? 'new low for the day (lower entry)' : 'near the low for the day'}`);
+    } else {
+      if (firstLows.length) parts.push(`${syms(firstLows)} near the low for the day`);
+      if (lowerLows.length) parts.push(`${syms(lowerLows)} new low for the day (lower entry)`);
+    }
+    title = `Buy watch: ${parts.join(' | ')}${tops.length ? ` | Forecast top: ${syms(tops)}` : ''}`;
+  }
   const pct = x => `${x >= 0 ? '+' : ''}${x.toFixed(2)}%`;
+  const gapTable = d => DAY_ZONE_MEDIAN_GAP_BY_COIN[d.symbol] || (d.source === 'binance-spot' && DAY_ZONE_REPLAY_COINS.has(d.symbol) ? DAY_ZONE_MEDIAN_GAP : null);
   const lines = due.map(d => {
     if (d.side === 'top') {
       const ev = DAY_ZONE_EVIDENCE.top[d.volumeGroup] || DAY_ZONE_EVIDENCE.top.all;
@@ -7433,14 +7455,16 @@ export function dayZoneNotification(due) {
     const earlier = d.previousPrice ? ` Previous alert ${zonePrice(d.previousPrice)}.` : '';
     const activity = [d.dayRatio >= BUSY_DAY_VOLUME && `volume today ${d.dayRatio.toFixed(1)}x normal for the time of day`, d.hourRatio >= BUSY_HOUR_VOLUME && `hour volume ${d.hourRatio.toFixed(1)}x normal`].filter(Boolean).join(', ');
     const venue = d.source === 'hyperliquid-perp' ? 'Hyperliquid perp' : 'Binance spot';
-    return `${d.symbol} ${zonePrice(d.price)}, ${location} today's forecast low ${zonePrice(d.level)} (${pct(d.movePct)} from the 00:00 UTC open). UTC low so far ${zonePrice(d.dayLow)}, price ${gap}% above it.${earlier} Busy: ${activity}. ${venue}.`;
+    const table = gapTable(d);
+    const g = table && table[d.stage] ? table[d.stage][w] : null;
+    const second = g ? ` Second buy ${zonePrice(d.price / (1 + g / 100))}: past alerts like this saw the day's low a median ${(100 - 100 / (1 + g / 100)).toFixed(1)}% lower (half went further).` : '';
+    return `${d.symbol} ${zonePrice(d.price)}, ${location} today's forecast low ${zonePrice(d.level)} (${pct(d.movePct)} from the 00:00 UTC open). UTC low so far ${zonePrice(d.dayLow)}, price ${gap}% above it.${earlier} Busy: ${activity}. ${venue}.${second}`;
   });
-  const lows = due.some(d => d.side === 'bottom');
+  const lows = lowRows.length > 0;
   if (lows) {
-    const late = due[0].minutesLeft <= 360;
-    const spotLows = due.filter(d => d.side === 'bottom' && d.source === 'binance-spot');
+    const spotLows = lowRows.filter(d => d.source === 'binance-spot');
     const history = (table, rows) => ['near', 'at', 'lower'].filter(k => rows.some(d => kind(d) === k)).map(k => {
-      const [hits, n] = table[k][late ? 1 : 0];
+      const [hits, n] = table[k][w];
       return `${labels[k]} ${Math.round(100 * hits / n)}% (${hits}/${n})`;
     });
     const when = `${late ? 'from' : 'before'} 18:00 UTC`;
@@ -7450,10 +7474,11 @@ export function dayZoneNotification(due) {
       const own = history(table, spotLows.filter(d => d.symbol === coin));
       if (own.length) lines.push(`${coin} alone in the same 2025 replay (${when}): ${own.join(', ')} within 1% of the final UTC low.`);
     }
-    const observed = due.find(d => d.side === 'bottom').checkedAt;
-    lines.push(`Checked ${observed.slice(0, 10)} ${observed.slice(11, 16)} UTC. The day can still go lower: a price level, not a bottom call. Not financial advice.`);
+    if (record) lines.push(dayLowRecordLine(record));
+    const observed = lowRows[0].checkedAt;
+    lines.push(`Checked ${observed.slice(0, 10)} ${observed.slice(11, 16)} UTC. Buy in stages: the day can still go lower. A price level, not a bottom call. Not financial advice.`);
   }
-  if (due.some(d => d.side === 'top')) {
+  if (tops.length) {
     const t = DAY_ZONE_EVIDENCE.top;
     const odds = ['light', 'normal', 'heavy'].map(g => `${Math.round(t[g].near * 100)}% on ${g}`).join(', ');
     lines.push(`Not a top signal. Late in the UTC day, reaching the forecast top was near the day's high ${odds} volume (8 coins, 2023-26); `
@@ -7463,7 +7488,79 @@ export function dayZoneNotification(due) {
   const left = due[0].minutesLeft;
   lines.push(`${Math.floor(left / 60)}h ${String(left % 60).padStart(2, '0')}m left in the UTC day.`);
   if (!lows) lines.push("Levels: each coin's 60-day median move from the 00:00 UTC open, adjusted for last week's moves, how far its average move sits above the median, the last 24 hours' volatility and volume, yesterday's move and the weekday. Not financial advice.");
-  return { title, message: lines.join('\n'), priority: 'default', tags: lows ? ['dart', 'shopping_cart'] : ['dart'] };
+  return { title: title.slice(0, 200), message: lines.join('\n'), priority: 'default', tags: lows ? ['dart', 'shopping_cart'] : ['dart'] };
+}
+
+// ---- The buy pushes' own forward record (lab L46 (a), 2026-12-19) ----------
+// Each accepted low push is stored in D1 (day_low_alerts). After its UTC day
+// ends, the next low push first fills in that day's final low and close from
+// the same venue's daily candle, then quotes the running record. Nothing here
+// can block or delay a push: every step fails open to "no record line".
+export const DAY_LOW_RECORD_SINCE = '2026-12-19';
+const DAY_LOW_SCORE_BATCH = 20;
+
+export function dayLowRecordLine(record) {
+  if (!record?.n) return `Live record of these buy pushes: logging since ${DAY_LOW_RECORD_SINCE}; each is scored after its UTC day ends.`;
+  const part = (r, label) => r.n ? `${label} ${r.hits} of ${r.n}` : null;
+  const split = [part(record.early, 'before 18:00 UTC'), part(record.late, 'from 18:00')].filter(Boolean).join(', ');
+  return `Live record of these buy pushes since ${DAY_LOW_RECORD_SINCE}: ${record.hits} of ${record.n} within 1% of the day's final low (${split}); the low ended a median ${record.medianLowerPct.toFixed(1)}% below the alert.`;
+}
+
+export function summarizeDayLowRecord(rows) {
+  const scored = (rows || []).filter(r => r.price > 0 && r.final_low > 0);
+  const tally = list => ({ n: list.length, hits: list.filter(r => r.price / r.final_low - 1 <= 0.01).length });
+  const lower = scored.map(r => 100 * (1 - r.final_low / r.price)).sort((a, b) => a - b);
+  const m = lower.length ? (lower[Math.floor((lower.length - 1) / 2)] + lower[Math.floor(lower.length / 2)]) / 2 : null;
+  const lateRow = r => Number(String(r.sent_at).slice(11, 13)) >= DAY_ZONE_ALERT_FROM_UTC_HOUR;
+  return { ...tally(scored), medianLowerPct: m, early: tally(scored.filter(r => !lateRow(r))), late: tally(scored.filter(lateRow)) };
+}
+
+// The completed UTC day's [low, close] on the venue that supplied the alert.
+export async function dayLowFinalBar(row, getJson = fetchJson) {
+  const start = Date.parse(`${row.alert_date}T00:00:00Z`);
+  if (!Number.isFinite(start)) return null;
+  if (row.source === 'hyperliquid-perp') {
+    const rows = await getJson('https://api.hyperliquid.xyz/info', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'candleSnapshot', req: { coin: row.symbol, interval: '1d', startTime: start, endTime: start + ZONE_DAY_MS - 1 } }) });
+    const bar = (rows || []).find(r => r.t === start && r.s === row.symbol);
+    return bar && Number(bar.l) > 0 ? { low: Number(bar.l), close: Number(bar.c) } : null;
+  }
+  const rows = await getJson(`${BINANCE_GLOBAL_BASE}/klines?symbol=${row.symbol}USDT&interval=1d&startTime=${start}&endTime=${start + ZONE_DAY_MS - 1}&limit=1`);
+  const bar = (rows || []).find(r => r[0] === start);
+  return bar && Number(bar[3]) > 0 ? { low: Number(bar[3]), close: Number(bar[4]) } : null;
+}
+
+export async function scoreDayLowAlerts(db, nowIso, getJson = fetchJson) {
+  const today = nowIso.slice(0, 10);
+  const { results = [] } = await db.prepare('SELECT alert_date, symbol, stage, source FROM day_low_alerts WHERE final_low IS NULL AND alert_date < ? ORDER BY alert_date LIMIT ?')
+    .bind(today, DAY_LOW_SCORE_BATCH).all();
+  const bars = new Map(), updates = [];
+  for (const row of results) {
+    const key = `${row.alert_date}|${row.symbol}|${row.source}`;
+    if (!bars.has(key)) {
+      try { bars.set(key, await dayLowFinalBar(row, getJson)); } catch (error) { console.error('Day-low scoring failed:', row.symbol, error.message); bars.set(key, null); }
+    }
+    const bar = bars.get(key);
+    if (bar) updates.push(db.prepare('UPDATE day_low_alerts SET final_low = ?, day_close = ?, scored_at = ? WHERE alert_date = ? AND symbol = ? AND stage = ?')
+      .bind(bar.low, Number.isFinite(bar.close) ? bar.close : null, nowIso, row.alert_date, row.symbol, row.stage));
+  }
+  if (updates.length) await db.batch(updates);
+  return updates.length;
+}
+
+export async function loadDayLowRecord(db) {
+  const { results = [] } = await db.prepare('SELECT sent_at, price, final_low FROM day_low_alerts WHERE final_low IS NOT NULL AND alert_date >= ? ORDER BY alert_date DESC LIMIT 1000')
+    .bind(DAY_LOW_RECORD_SINCE).all();
+  return summarizeDayLowRecord(results);
+}
+
+export async function logDayLowAlerts(db, due, nowIso) {
+  const rows = due.filter(d => d.side === 'bottom');
+  if (!rows.length) return 0;
+  await db.batch(rows.map(d => db.prepare('INSERT OR IGNORE INTO day_low_alerts (alert_date, symbol, stage, sent_at, price, day_low_so_far, forecast_low, day_open, source, day_ratio, hour_ratio, minutes_left) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(nowIso.slice(0, 10), d.symbol, d.stage, nowIso, d.price, d.dayLow ?? null, d.level ?? null, d.price / (1 + d.movePct / 100), d.source ?? null,
+      Number.isFinite(d.dayRatio) ? d.dayRatio : null, Number.isFinite(d.hourRatio) ? d.hourRatio : null, d.minutesLeft)));
+  return rows.length;
 }
 
 export async function dispatchDayZoneAlerts(env, cached, live, nowIso, loadQuotes = fetchDayZoneLowQuotes) {
@@ -7483,7 +7580,14 @@ export async function dispatchDayZoneAlerts(env, cached, live, nowIso, loadQuote
   }
   const due = evaluate(fired);
   if (!due.length) return 0;
-  const n = dayZoneNotification(due);
+  let record = null;
+  if (env.FCS_DB && due.some(d => d.side === 'bottom')) {
+    try {
+      await scoreDayLowAlerts(env.FCS_DB, nowIso);
+      record = await loadDayLowRecord(env.FCS_DB);
+    } catch (error) { console.error('Day-low record unavailable:', error.message); }
+  }
+  const n = dayZoneNotification(due, record);
   try {
     const res = await fetchWithTimeout(`https://ntfy.sh/${env.NTFY_TOPIC}`, { method: 'POST',
       headers: { Title: n.title, Priority: n.priority, Tags: n.tags.join(','), Click: 'https://frontiercapitalsignals.com/signals/' }, body: n.message });
@@ -7501,6 +7605,9 @@ export async function dispatchDayZoneAlerts(env, cached, live, nowIso, loadQuote
   try {
     await env.FCS_CACHE.put(DAY_ZONE_ALERT_STATE_KEY, JSON.stringify({ fired }), { expirationTtl: DAY_ZONE_ALERT_TTL_SECONDS });
   } catch (error) { console.error('Unable to persist accepted day-zone push:', error.message); }
+  if (env.FCS_DB) {
+    try { await logDayLowAlerts(env.FCS_DB, due, nowIso); } catch (error) { console.error('Unable to log day-low push:', error.message); }
+  }
   return due.length;
 }
 

@@ -109,3 +109,28 @@ test('swingCheck fetches only coins not yet checked for yesterday', async () => 
   assert.equal(bad.events.length, 0);
   assert.match(bad.errors[0], /SOLUSDT boom/);
 });
+
+test('typical phase (L46 b): the coin\'s own median completed phase, as a checkpoint with n', () => {
+  // five 30% rises and five 20% falls, then a fresh 20% rise from the last low
+  const closes = [];
+  let p = 100;
+  const walk = (to, steps) => { const r = Math.pow(to / p, 1 / steps); for (let i = 0; i < steps; i++) { p *= r; closes.push(p); } };
+  closes.push(p);
+  for (let k = 0; k < 5; k++) { walk(p * 1.3, 8); walk(p * 0.8, 8); }   // the first rise starts the series: cut off, not counted
+  walk(p * 0.99, 10);              // drift sideways so the series is long enough
+  walk(p * 1.2, 6);                // the new rise: +20% from the low, confirmed on its last close
+  const s = { key: 'HBARUSDT', label: 'HBAR', dates: days(closes.length), closes };
+  const r = evaluateSwing(s, undefined);
+  assert.equal(r.turn.phase, 'rising');
+  assert.ok(r.turn.typical, 'typical present');
+  assert.ok(Math.abs(r.turn.typical.medianPct - 30) < 0.5, String(r.turn.typical.medianPct));
+  assert.ok(r.turn.typical.n >= 4);
+  const n = formatSwings([r.turn]);
+  assert.match(n.message, /Typical rising phase on HBAR: \+30% from low to high \(median of 4 since \d{4}-\d{2}\), about [\d.]+ from this low\. This one is \+\d+\.\d% so far; 0 of 4 past rises ended no higher than that\./);
+  assert.match(n.message, /a distance checkpoint, not resistance or support: about half of moves stop before it \(lab E062\)/);
+  assert.ok(!/—/.test(n.message));
+  // fewer than four completed phases: no line
+  const short = evaluateSwing(slide(101.9), undefined);
+  assert.equal(short.turn.typical, null);
+  assert.ok(!/Typical/.test(formatSwings([short.turn]).message));
+});

@@ -3657,3 +3657,24 @@ CREATE TABLE IF NOT EXISTS lowcap_watch_runs (
   summary_json TEXT NOT NULL CHECK (json_valid(summary_json))
 );
 CREATE INDEX IF NOT EXISTS idx_lowcap_watch_runs_latest ON lowcap_watch_runs(model_version, created_at DESC);
+
+-- Buy-side "near the low for the day" pushes (migrations/0065_day_low_alerts.sql, lab L46 (a)).
+CREATE TABLE IF NOT EXISTS day_low_alerts (
+  alert_date TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  stage TEXT NOT NULL,
+  sent_at TEXT NOT NULL,
+  price REAL NOT NULL,
+  day_low_so_far REAL,
+  forecast_low REAL,
+  day_open REAL,
+  source TEXT,
+  day_ratio REAL,
+  hour_ratio REAL,
+  minutes_left INTEGER,
+  final_low REAL,
+  day_close REAL,
+  scored_at TEXT,
+  PRIMARY KEY (alert_date, symbol, stage)
+);
+CREATE INDEX IF NOT EXISTS idx_day_low_alerts_unscored ON day_low_alerts(final_low, alert_date);

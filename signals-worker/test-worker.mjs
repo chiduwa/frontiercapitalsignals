@@ -2799,7 +2799,7 @@ console.log('\n== day zones: today\'s forecast top/bottom for the always-tracked
   check('an older (v2) payload without vsMedian still alerts and claims no adjustment',
     !/than its 60-day median move/.test(mod.dayZoneNotification(mod.dueDayZoneAlerts(v2, { BTC: { price: 86000 } }, '2026-10-02T18:05:00Z')).message));
   const many = mod.dayZoneNotification(due);
-  check('several coins on one tick share one push, the low side named first', many.title === 'At/below forecast low: XLM | Forecast top: BTC, ETH', many.title);
+  check('several coins on one tick share one push, the buy side named first as the low for the day', many.title === 'Buy watch: XLM $0.2150 near the low for the day | Forecast top: BTC, ETH', many.title);
   check('the push gives the actual traded low and distance', /UTC low so far.*0.23% above it/.test(many.message));
   check('a low push names the forecast low, says why it is busy, and never calls a bottom',
     /XLM \$0\.2150, 0\.28% below today's forecast low \$0\.2156 \(-2\.27% from the 00:00 UTC open\)\./.test(many.message)
@@ -2817,7 +2817,10 @@ console.log('\n== day zones: today\'s forecast top/bottom for the always-tracked
   const confirmed = Object.fromEntries(Object.entries(mixed8).map(([s, q]) => [s, { ...q, dayLow: q.price, dayRatio: 2.5, hourRatio: 3.4, source: 'binance-spot' }]));
   const worstLow = mod.dayZoneNotification(mod.dueDayZoneAlerts({ date: '2026-10-02', bySymbol: all8 }, mixed8, '2026-10-02T18:05:00Z', {}, confirmed));
   check('eight coins across all three kinds still fit one ntfy message', new TextEncoder().encode(worstLow.message).length < 4096, String(worstLow.message.length));
-  check('...with all three named in the title', worstLow.title === 'At/below forecast low: BTC, ETH, SOL | Near forecast low: HYPE, XLM, XRP | Forecast top: ARB, HBAR', worstLow.title);
+  check('...with every coin named in the title', worstLow.title === 'Buy watch: BTC, ETH, SOL, HYPE, XLM, XRP near the low for the day | Forecast top: ARB, HBAR', worstLow.title);
+  check('replay coins get a second-buy level from the median further drop; HYPE (not replayed) does not',
+    /BTC \$98\.900[^\n]*Second buy \$97\.969: past alerts like this saw the day's low a median 0\.9% lower \(half went further\)\./.test(worstLow.message)
+    && !/HYPE[^\n]*Second buy/.test(worstLow.message), worstLow.message);
 
   console.log('  -- NEAR (Kwame 2026-12-07: "add NEAR to the alerts too")');
   check('NEAR gets day zones and pushes without joining the favorites board list',
@@ -2929,6 +2932,58 @@ console.log('\n== day zones: a long watch at the forecast and traded lows ==');
   check('normal dispatch reads the forecast venues and sends one grouped alert without dashboard quotes',
     await mod.dispatchDayZoneAlerts(integrated, { dayZones: sources }, { crypto: {} }, iso) === 2
     && notices.length === 1 && notices[0].body.includes('Binance spot') && notices[0].body.includes('Hyperliquid perp') && notices[0].body.includes('Checked 2026-10-02 01:05 UTC'));
+
+  console.log('  -- buy watch: the low for the day, logged and scored (L46 (a), Kwame 2026-12-19)');
+  check('a single buy push names the coin, price and the low for the day; a follow-up says new low (lower entry)',
+    mod.dayZoneNotification(due(q(98.4))).title === 'Buy watch: BTC $98.400 near the low for the day'
+    && mod.dayZoneNotification([{ ...due(q(98))[0], stage: 'lower', previousPrice: 100 }]).title === 'Buy watch: BTC $98.000 new low for the day (lower entry)');
+  check('before 18:00 UTC the second buy uses the early median (at: 2.61% above the final low)',
+    /Second buy \$95\.507: past alerts like this saw the day's low a median 2\.5% lower/.test(mod.dayZoneNotification(due(q(98))).message));
+  check('the closing line says to buy in stages and still never calls a bottom',
+    /Buy in stages: the day can still go lower\. A price level, not a bottom call\. Not financial advice\./.test(mod.dayZoneNotification(due(q(98))).message));
+  const { DatabaseSync } = await import('node:sqlite');
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec(readFileSync(new URL('./migrations/0065_day_low_alerts.sql', import.meta.url), 'utf8'));
+  const d1 = { prepare: sql => ({ bind: (...p) => ({ sql, p,
+      all: async () => ({ results: sqlite.prepare(sql).all(...p) }), run: async () => sqlite.prepare(sql).run(...p) }) }),
+    batch: async stmts => { for (const st of stmts) sqlite.prepare(st.sql).run(...st.p); return []; } };
+  const logged = { NTFY_TOPIC: 'topic', FCS_CACHE: new MockKV(), FCS_DB: d1 };
+  const bodies = [], klineCalls = [];
+  global.fetch = async (url, opts) => {
+    if (String(url).startsWith('https://ntfy.sh/')) { bodies.push(opts.body); return new Response('ok'); }
+    klineCalls.push(String(url));
+    // the 2026-10-02 daily candle: low 97, close 99
+    return Response.json([[Date.parse('2026-10-02T00:00:00Z'), '100', '101', '97', '99', '0', 0, '0', 1]]);
+  };
+  check('the first logged push has no record yet and says logging has started',
+    await mod.dispatchDayZoneAlerts(logged, { dayZones: zones }, {}, iso, async () => ({ BTC: q(98) })) === 1
+    && /Live record of these buy pushes: logging since 2026-12-19/.test(bodies[0]) && !klineCalls.length, bodies[0]);
+  const row = sqlite.prepare('SELECT * FROM day_low_alerts').all();
+  check('the accepted push is stored once with the price, the low so far, the forecast low and the open',
+    row.length === 2 - 1 && row[0].stage === 'at' && row[0].price === 98 && row[0].day_low_so_far === 98 && row[0].forecast_low === 98
+    && Math.abs(row[0].day_open - 100) < 1e-9 && row[0].final_low === null, JSON.stringify(row));
+  // Next UTC day: the same coin falls into its band again (record rows only, so the dates do not matter for the rule).
+  const nextIso = '2026-10-03T01:05:00Z', nextZones = { date: '2026-10-03', bySymbol: { BTC: z } };
+  sqlite.prepare("UPDATE day_low_alerts SET alert_date = '2026-12-20', sent_at = '2026-12-20T01:05:00Z'").run();
+  check('a stored row dated before the record start is never quoted', (await mod.loadDayLowRecord(d1)).n === 0);
+  sqlite.prepare("UPDATE day_low_alerts SET alert_date = '2026-10-02', sent_at = '2026-10-02T01:05:00Z'").run();
+  sqlite.prepare("INSERT INTO day_low_alerts (alert_date, symbol, stage, sent_at, price, source) VALUES ('2026-12-20', 'ETH', 'near', '2026-12-20T19:00:00Z', 100, 'binance-spot')").run();
+  sqlite.prepare("UPDATE day_low_alerts SET final_low = 99.5 WHERE symbol = 'ETH'").run();
+  await mod.dispatchDayZoneAlerts(logged, { dayZones: nextZones }, {}, nextIso, async () => ({ BTC: q(98) }));
+  const scored = sqlite.prepare("SELECT final_low, day_close, scored_at FROM day_low_alerts WHERE symbol = 'BTC' AND alert_date = '2026-10-02'").get();
+  check('the next push scores the finished day from the venue daily candle', scored.final_low === 97 && scored.day_close === 99 && scored.scored_at === nextIso
+    && klineCalls.length === 1 && /interval=1d/.test(klineCalls[0]) && /symbol=BTCUSDT/.test(klineCalls[0]), JSON.stringify(scored));
+  check('and quotes the live record since the start date with the early/late split',
+    /Live record of these buy pushes since 2026-12-19: 1 of 1 within 1% of the day's final low \(from 18:00 1 of 1\); the low ended a median 0\.5% below the alert\./.test(bodies.at(-1)), bodies.at(-1));
+  const summary = mod.summarizeDayLowRecord([{ sent_at: '2026-12-20T09:00:00Z', price: 100, final_low: 99.5 }, { sent_at: '2026-12-20T10:00:00Z', price: 100, final_low: 95 },
+    { sent_at: '2026-12-20T20:00:00Z', price: 100, final_low: 100 }]);
+  check('the record counts within 1% of the final low and splits at 18:00 UTC',
+    summary.n === 3 && summary.hits === 2 && summary.early.n === 2 && summary.early.hits === 1 && summary.late.hits === 1 && Math.abs(summary.medianLowerPct - 0.5) < 1e-9);
+  const broken = { NTFY_TOPIC: 'topic', FCS_CACHE: new MockKV(), FCS_DB: { prepare: () => { throw new Error('D1 down'); }, batch: async () => { throw new Error('D1 down'); } } };
+  bodies.length = 0;
+  check('a D1 outage never blocks the buy push; it just drops the record line',
+    await mod.dispatchDayZoneAlerts(broken, { dayZones: zones }, {}, iso, async () => ({ BTC: q(98) })) === 1
+    && bodies.length === 1 && !/Live record/.test(bodies[0]));
 
 }
 

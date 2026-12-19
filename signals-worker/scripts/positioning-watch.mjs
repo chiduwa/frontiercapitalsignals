@@ -19,6 +19,9 @@
 // Long cycle (Kwame, 2026-12-06: "make sure we never miss obvious patterns like that again"): same daily step,
 // BTC, ETH, XLM and the total market against their own past cycles (scripts/cycle-watch.mjs): a push when a depth,
 // timing, 200-week or halving-clock marker is crossed, and a card every Monday. History with n; no direction.
+// Accounts record (lab L46 (d), Kwame 2026-12-19 "deploy what you can/agree on"): each accounts push carries the running
+// record of the earlier ones (price 24 h later against the leaning crowd, with n). Lab P-19 says a crowded reading has
+// leaned the wrong way, but it is a CANDIDATE with a frozen forward read, so the push still makes no direction call.
 // No D1 reads or writes, no orders. Pushes: tracked coins only (POSITIONING_PUSH=tracked, default),
 // all coins (all) or none (off, shadow only). Every run appends to monthly NDJSON files.
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync, renameSync, existsSync } from 'node:fs';
@@ -279,7 +282,50 @@ export function formatUnwind(u) {
   return { title, message: lines.join('\n') };
 }
 
-export function formatAccounts(a, cfg) {
+// ---- The accounts push's own record (L46 (d)) --------------------------------------------------------------------
+export const ACCOUNTS_LOG_START = '2026-12';
+const ACCOUNTS_LOG_MAX = 100;
+
+/** Pushed accounts extremes from the monthly event ledgers (the first run after deploy only). */
+export function seedAccountsLog(dir, now) {
+  const out = [];
+  for (let m = ACCOUNTS_LOG_START; m <= iso(now).slice(0, 7); m = iso(Date.parse(`${m}-01T00:00:00Z`) + 32 * 86_400_000).slice(0, 7)) {
+    const f = join(dir, `events-${m}.ndjson`);
+    if (!existsSync(f)) continue;
+    for (const line of readFileSync(f, 'utf8').split('\n')) {
+      let e; try { e = line ? JSON.parse(line) : null; } catch { e = null; }
+      if (e?.kind === 'accounts' && e.pushed && finite(e.t) && finite(e.price)) out.push({ sym: e.sym, zone: e.zone, t: e.t, price: e.price, p24: null });
+    }
+  }
+  return out.slice(-ACCOUNTS_LOG_MAX);
+}
+
+/** Price 24 h after each push: the open of the hourly candle that starts then. Unscored rows wait for the next run. */
+export async function scoreAccountsLog(entries, fetchJson, now) {
+  for (const e of entries) {
+    if (finite(e.p24) || now < e.t + 25 * HOUR) continue;
+    try {
+      const k = await fetchJson(`${FAPI}/fapi/v1/klines?symbol=${e.sym}&interval=1h&startTime=${e.t + 24 * HOUR}&limit=1`);
+      const row = Array.isArray(k) ? k.find((r) => Number(r[0]) === e.t + 24 * HOUR) : null;
+      if (row && num(row[1]) > 0) e.p24 = num(row[1]);
+    } catch { /* next run */ }
+  }
+  return entries;
+}
+
+export function accountsRecord(entries) {
+  const scored = (entries || []).filter((e) => finite(e.p24) && e.price > 0);
+  const against = (e) => (e.zone === 'HIGH' ? e.p24 < e.price : e.p24 > e.price);
+  return { n: scored.length, against: scored.filter(against).length, since: scored.length ? iso(scored[0].t).slice(0, 10) : null,
+    recent: scored.slice(-3).map((e) => `${short(e.sym)} ${iso(e.t).slice(5, 10)} ${e.zone === 'HIGH' ? 'long' : 'short'} ${pctRaw(e.p24 / e.price - 1)}`) };
+}
+
+export function accountsRecordLine(r) {
+  if (!r.n) return 'Record of these pushes: none scored yet (price 24 h later).';
+  return `Record of these pushes since ${r.since}: price went against the leaning crowd over the next 24 h in ${r.against} of ${r.n} (${r.recent.join(', ')})${r.n < 10 ? '; too few to judge' : ''}.`;
+}
+
+export function formatAccounts(a, cfg, record = null) {
   const c = cfg.coins[a.sym] || {};
   const lean = a.zone === 'HIGH' ? 'long' : 'short';
   const high = a.zone === 'HIGH', recV = high ? c.ls_max : c.ls_min, recT = (high ? c.ls_max_t : c.ls_min_t) || '';
@@ -290,6 +336,7 @@ export function formatAccounts(a, cfg) {
   const lines = [
     `Binance accounts on ${short(a.sym)} perpetuals: ${a.ratio.toFixed(2)} long for every short, ${rankText(a.q)} of hours since ${since(c)} (typical ${finite(med) ? med.toFixed(2) : 'n/a'}${rec}).`,
     `By position size, the top 20% of accounts by margin: ${finite(a.top_pos_ls) ? `${a.top_pos_ls.toFixed(2)} long per short` : 'n/a'}. Price ${pct(a.r24)} over 24h (now ${fmtPrice(a.price)}).`,
+    ...(record ? [accountsRecordLine(record)] : []),
     `This counts accounts, not money: many small accounts lean ${lean}. Not a direction call.`
   ];
   return { title: `${short(a.sym)}: accounts unusually ${lean} (${a.ratio.toFixed(2)} long per short)`, message: lines.join('\n') };
@@ -371,6 +418,10 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
   });
   const mem = loadMem(dataDir);
   const { events, unwinds, accounts, mem: next, breadth } = detect(states, mem, cfg);
+  // the accounts pushes' own record: seeded once from the event ledgers, scored 24 h after each push
+  next.accountsLog = Array.isArray(mem.accountsLog) ? mem.accountsLog : seedAccountsLog(dataDir, now);
+  await scoreAccountsLog(next.accountsLog, fetchJson, now);   // fetches only for pushes now 25 h old and unscored
+  const accRecord = accountsRecord(next.accountsLog);
   // 50/200-day crosses for the tracked coins and the total market, once per new UTC daily close (Kwame, 2026-12-03).
   let crosses = [];
   next.ma = mem.ma || {};
@@ -425,7 +476,7 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
   const toPush = [
     ...events.filter((e) => e.window === 24 && pushable(e.sym)).map((e) => ({ e, n: formatBuild(e, cfg) })),
     ...unwinds.filter((u, i, all) => pushable(u.sym) && all.findIndex((v) => v.sym === u.sym && v.side === u.side && v.t === u.t) === i).map((u) => ({ e: u, n: formatUnwind(u) })),
-    ...accounts.filter((a) => pushable(a.sym)).map((a) => ({ e: a, n: formatAccounts(a, cfg) }))
+    ...accounts.filter((a) => pushable(a.sym)).map((a) => ({ e: a, n: formatAccounts(a, cfg, accRecord) }))
   ];   // overlapping builds can unwind in the same hour: one push
   const pushed = [];
   // Notes whose delivery failed are retried on later runs for PENDING_MAX_MS, then dropped (still in the events ledger).
@@ -486,6 +537,8 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
   for (const x of [...events, ...unwinds, ...accounts, ...crosses, ...swings, ...cycles]) {
     appendFileSync(monthFile(dataDir, 'events', now), JSON.stringify({ run_at: runAt, protocol: PROTOCOL.id, ...x, t_iso: iso(x.t), tracked: TRACKED.includes(x.sym), pushed: pushedSet.has(x) }) + '\n');
   }
+  for (const a of accounts) if (pushedSet.has(a)) next.accountsLog.push({ sym: a.sym, zone: a.zone, t: a.t, price: a.price, p24: null });
+  next.accountsLog = next.accountsLog.slice(-ACCOUNTS_LOG_MAX);
   next.pending = failed.slice(-PENDING_MAX);
   const compact = states.map((s) => (s.error ? { sym: s.sym, error: s.error }
     : { sym: s.sym, T: s.T, oi: s.oi, price: s.price, sd: s.sd, b24: s.b24, b72: s.b72, r24: s.r24, r72: s.r72, q24: s.q24, q72: s.q72, s24: s.side24, s72: s.side72, funding: s.funding, premium: s.premium, ls: s.glob_ls, lsq: s.ls_q, top_ls: s.top_pos_ls, ...(s.missing ? { missing: s.missing } : {}), ...(s.stale ? { stale: true } : {}) }));

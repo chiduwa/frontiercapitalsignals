@@ -78,4 +78,5 @@ INSERT OR IGNORE INTO d1_migrations (name) VALUES
   ('0061_pump_fade_shadow.sql'),
   ('0062_lowcap_watch.sql'),
   ('0063_exhaustion_followup.sql'),
-  ('0064_exhaustion_strength.sql');
+  ('0064_exhaustion_strength.sql'),
+  ('0065_day_low_alerts.sql');

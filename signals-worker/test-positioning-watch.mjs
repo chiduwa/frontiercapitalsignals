@@ -1,10 +1,10 @@
 // Positioning watch: E028 rules (build, dedupe, unwind), message wording, and the fetch-to-ledger-to-push path, without network access.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { percentile, sideOf, coinState, detect, formatBuild, formatUnwind, formatDigest, formatAccounts, accountRank, rankText, breadthOf, runWatch, TRACKED, retireOpposite } from './scripts/positioning-watch.mjs';
+import { percentile, sideOf, coinState, detect, formatBuild, formatUnwind, formatDigest, formatAccounts, accountRank, rankText, breadthOf, runWatch, TRACKED, retireOpposite, seedAccountsLog, scoreAccountsLog, accountsRecord, accountsRecordLine } from './scripts/positioning-watch.mjs';
 
 const HOUR = 3_600_000;
 const T = Date.parse('2026-12-03T06:00:00Z');
@@ -331,4 +331,35 @@ test('breadth counts only coins at the newest hour; a coin a bar behind is marke
   const b = breadthOf(st);
   assert.deepEqual(b[24].SHORT, ['AUSDT', 'BUSDT']);
   assert.equal(st[2].stale, true);
+});
+
+test('accounts record (L46 d): seeded from the ledger, scored 24 h later, quoted with n, still no direction call', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'fcs-positioning-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const t1 = Date.parse('2026-12-03T06:00:00Z'), t2 = Date.parse('2026-12-16T18:00:00Z');
+  writeFileSync(join(dir, 'events-2026-12.ndjson'), [
+    { kind: 'accounts', sym: 'BTCUSDT', zone: 'HIGH', t: t1, price: 56796, pushed: true },
+    { kind: 'build', sym: 'XLMUSDT', t: t1, price: 0.2, pushed: true },
+    { kind: 'accounts', sym: 'ETHUSDT', zone: 'HIGH', t: t1, price: 2000, pushed: false },
+    { kind: 'accounts', sym: 'BTCUSDT', zone: 'HIGH', t: t2, price: 42681, pushed: true }
+  ].map((e) => JSON.stringify(e)).join('\n') + '\n');
+  const log = seedAccountsLog(dir, Date.parse('2026-12-19T12:00:00Z'));
+  assert.deepEqual(log.map((e) => [e.sym, e.t]), [['BTCUSDT', t1], ['BTCUSDT', t2]]);
+  const urls = [];
+  const fetchJson = async (u) => { urls.push(u); const st = Number(/startTime=(\d+)/.exec(u)[1]); return [[st, st === t1 + 24 * HOUR ? '51288' : '45455', '0', '0', '0']]; };
+  await scoreAccountsLog(log, fetchJson, t2 + 24 * HOUR);   // the second is not 25 h old yet
+  assert.equal(urls.length, 1);
+  await scoreAccountsLog(log, fetchJson, t2 + 26 * HOUR);
+  assert.equal(urls.length, 2);
+  await scoreAccountsLog(log, fetchJson, t2 + 27 * HOUR);   // scored rows are never fetched again
+  assert.equal(urls.length, 2);
+  const r = accountsRecord(log);
+  assert.deepEqual([r.n, r.against, r.since], [2, 1, '2026-12-03']);
+  const line = accountsRecordLine(r);
+  assert.equal(line, 'Record of these pushes since 2026-12-03: price went against the leaning crowd over the next 24 h in 1 of 2 (BTC 12-03 long -9.7%, BTC 12-16 long +6.5%); too few to judge.');
+  const m = formatAccounts({ sym: 'BTCUSDT', zone: 'HIGH', t: T, ratio: 3.995, q: 0.9977, top_pos_ls: 2.0638, price: 92010, r24: 0 }, cfg, r);
+  assert.ok(m.message.includes(line));
+  assert.match(m.message, /Not a direction call\.$/);
+  assert.doesNotMatch(m.title + m.message, /bearish|bullish|squeeze|expect|will |—/i);
+  assert.equal(accountsRecordLine(accountsRecord([])), 'Record of these pushes: none scored yet (price 24 h later).');
 });

@@ -13,6 +13,10 @@
 // the low a median 9 days later, and the next 7, 30 and 90 days were not reliably worse than normal (0 of 9 tests).
 // Swing states and turns have not forecast the following weeks in any lab test (E019, E020, E034, E038). It describes
 // the trend; it does not call direction.
+// Typical phase (lab L46 (b), Kwame 2026-12-19 "deploy what you can/agree on"): each push also gives the coin's own
+// median completed phase of the same kind on the same rule and candles, and how far this one already is. E062 found the
+// plain all-history median the best-calibrated size (R2: bull/bear splits were worse, 0 of 8) and no turning level at it
+// (R1, 0 of 8): about half of moves stop before it. So it is quoted as a distance checkpoint, never as resistance.
 import { binanceDaily } from './ma-cross.mjs';
 
 const DAY = 86_400_000;
@@ -49,6 +53,30 @@ export function zigzag(closes, { down = SWING.down, base = SWING.base } = {}) {
   return { state, turns, ext };
 }
 
+export const TYPICAL_MIN_LEGS = 4;
+
+/**
+ * Completed phases of one kind (1 rising, 0 falling) from zigzag turns: pivot to the next pivot, as % moves.
+ * A phase whose start is the first close of the series is cut off by the data and left out.
+ */
+export function completedLegs(turns, state) {
+  const out = [];
+  for (let i = 0; i + 1 < turns.length; i++) {
+    if (turns[i].state !== state || turns[i].pivotAt <= 0) continue;
+    out.push({ fromAt: turns[i].pivotAt, pct: (turns[i + 1].pivot / turns[i].pivot - 1) * 100 });
+  }
+  return out;
+}
+
+/** Median completed phase of the same kind, and how many past ones ended no further than |movePct|. Null under 4. */
+export function typicalPhase(turns, state, movePct, dates) {
+  const legs = completedLegs(turns, state);   // the last turn's phase is still running, so it has no next pivot
+  if (legs.length < TYPICAL_MIN_LEGS) return null;
+  const sizes = legs.map((l) => Math.abs(l.pct)).sort((x, y) => x - y), n = sizes.length;
+  const median = (sizes[Math.floor((n - 1) / 2)] + sizes[Math.floor(n / 2)]) / 2;
+  return { n, medianPct: state === 1 ? median : -median, endedWithin: sizes.filter((v) => v <= Math.abs(movePct)).length, from: dates[legs[0].fromAt] };
+}
+
 /**
  * The swing state at a series' last close, and the turn to push if the state changed since the last check (prev)
  * or, with no earlier check, at the last close. s: { key, label, dates (YYYY-MM-DD), closes }. Null if too short.
@@ -81,7 +109,8 @@ export function evaluateSwing(s, prev) {
     movePct: (close / last.pivot - 1) * 100, lastClose: c[n - 1], lastDate: d[n - 1],
     // the phase that just ended, pivot to pivot
     prior: before && before.pivotAt > 0 ? { from: d[before.pivotAt], to: d[last.pivotAt], days: last.pivotAt - before.pivotAt, movePct: (last.pivot / before.pivot - 1) * 100 } : null,
-    dataFrom: d[0]
+    dataFrom: d[0],
+    typical: typicalPhase(turns, last.state, (close / last.pivot - 1) * 100, d)
   };
   return { mem, turn };
 }
@@ -121,12 +150,19 @@ export function formatSwings(events, swing = {}) {
       ? `${e.label}: falling phase confirmed. Close ${fmtPrice(e.close)} on ${md(e.date)} is ${pct}% below the ${md(e.pivotDate)} high of ${fmtPrice(e.pivot)}.`
       : `${e.label}: rising phase confirmed. Close ${fmtPrice(e.close)} on ${md(e.date)} is ${pct}% above the ${md(e.pivotDate)} low of ${fmtPrice(e.pivot)}, now the cycle low.`);
     if (e.prior) lines.push(`The ${e.phase === 'falling' ? 'rising' : 'falling'} phase before it ran ${e.prior.days} days (${md(e.prior.from)} to ${md(e.prior.to)}), ${e.prior.movePct >= 0 ? '+' : ''}${e.prior.movePct.toFixed(0)}%.`);
+    if (e.typical) {
+      const t = e.typical, up = e.phase === 'rising', level = fmtPrice(e.pivot * (1 + t.medianPct / 100));
+      lines.push(up
+        ? `Typical rising phase on ${e.label}: +${t.medianPct.toFixed(0)}% from low to high (median of ${t.n} since ${t.from.slice(0, 7)}), about ${level} from this low. This one is +${pct}% so far; ${t.endedWithin} of ${t.n} past rises ended no higher than that.`
+        : `Typical falling phase on ${e.label}: ${t.medianPct.toFixed(0)}% from high to low (median of ${t.n} since ${t.from.slice(0, 7)}), about ${level} from this high. This one is -${pct}% so far; ${t.endedWithin} of ${t.n} past falls ended no lower than that.`);
+    }
     if (e.lastDate !== e.date) lines.push(`Last close ${fmtPrice(e.lastClose)} on ${md(e.lastDate)}.`);
   }
   lines.push('');
   if (events.some((e) => e.phase === 'falling')) {
     lines.push('Past falling phases were confirmed with a median 59% of the fall already done; the low came a median 9 days later.');
   }
+  if (events.some((e) => e.typical)) lines.push('The typical phase is a distance checkpoint, not resistance or support: about half of moves stop before it (lab E062).');
   lines.push('This describes the trend so far. In the lab\'s tests a confirmed turn did not predict the next 7, 30 or 90 days (E038, 0 of 9); it is not a call on direction.');
   const by = (st) => Object.entries(swing).filter(([, v]) => v && v.state === st).map(([k]) => short(k)).sort();
   const falling = by(0), rising = by(1);
