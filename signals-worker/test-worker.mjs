@@ -269,9 +269,10 @@ function stubbedFetch(url) {
   // silently omitted, not an error" the same way a thin/renamed coin would.
   if (u.includes('/simple/price')) {
     return ok({
-      bitcoin: { usd: 63500.5, usd_24h_change: 1.25 },
-      ethereum: { usd: 1850.2, usd_24h_change: -0.6 },
-      chainlink: { usd: 14.35, usd_24h_change: 2.4 }
+      // a live quote sits near the price the same feed gave the build
+      bitcoin: { usd: coins.find(c => c.id === 'bitcoin').current_price * 1.002, usd_24h_change: 1.25 },
+      ethereum: { usd: coins.find(c => c.id === 'ethereum').current_price * 0.998, usd_24h_change: -0.6 },
+      chainlink: { usd: coins.find(c => c.id === 'chainlink').current_price * 1.001, usd_24h_change: 2.4 }
     });
   }
   if (u.includes('/market_chart')) {
@@ -3518,18 +3519,29 @@ console.log('\n== api: live prices say where they came from and how old they are
   const orca = { ...base, crypto: { breakout: [row('ORCA', 'orca', 0.99), row('BTC', 'bitcoin', 64000)], breakdown: [] } };
   const odd = await run(orca, { 'data-api.binance.vision': [tick('ORCA', 0, 1), tick('BTC', 6410, 6400)], '/simple/price': { orca: { usd: 1.01 }, bitcoin: { usd: 64050 } } });
   check('a zero price and a price ten times off are both refused, and CoinGecko answers by id', odd.crypto.ORCA.price === 1.01 && odd.crypto.BTC.price === 64050, JSON.stringify(odd.crypto));
-  const twice = { ...base, crypto: { breakout: [row('BTC', 'bitcoin', 64000), row('BTC', 'bitcoin-two', 64000)], breakdown: [] } };
-  let asked = '';
-  globalThis.fetch = (u) => { if (String(u).includes('binance')) asked = decodeURIComponent(String(u)); return Promise.reject(new Error('down')); };
-  try { await mod.buildLivePrices({}, twice); } finally { globalThis.fetch = real; }
-  const clash = { ...base, binanceSpotSymbols: ['BTC', 'AERO'], crypto: { breakout: [row('BTC', 'bitcoin', 64000), row('AERO', 'aero', 0.4)], breakdown: [row('AERO', 'other-aero', 0.9)] } };
+  const jump = { ...base, crypto: { breakout: [row('BTC', 'bitcoin', 64000), row('LINK', 'chainlink', 14)], breakdown: [] } };
+  const alone = await run(jump, { 'data-api.binance.vision': [tick('BTC', 640, 640)], '/simple/price': { bitcoin: { usd: 130000 }, chainlink: { usd: 30 } } });
+  check('CoinGecko cannot double a price on its own word either', alone.crypto.BTC.copied_from === BUILT && alone.crypto.LINK.copied_from === BUILT, JSON.stringify(alone.crypto));
+  const both = await run(jump, { 'data-api.binance.vision': [tick('BTC', 131000, 64000)], '/simple/price': { bitcoin: { usd: 130000 }, chainlink: { usd: 14 } } });
+  check('a real jump is shown once both sources agree on it', both.crypto.BTC.price === 130000 && both.crypto.BTC.copied_from === undefined, JSON.stringify(both.crypto));
+  const hourAgo = Date.now() - 3_600_000;
+  const stale = await run(jump, { 'data-api.binance.vision': [{ ...tick('BTC', 64100, 62000), closeTime: hourAgo }], '/simple/price': { bitcoin: { usd: 64200, last_updated_at: Math.floor(hourAgo / 1000) }, chainlink: { usd: 14.1, last_updated_at: Math.floor(Date.now() / 1000) } } });
+  check('a quote that is old by its own clock is not a live price', stale.crypto.BTC.copied_from === BUILT && stale.crypto.LINK.price === 14.1, JSON.stringify(stale.crypto));
+  const CARRIED = '2026-12-20T11:00:00.000Z';
+  const carried = await run({ ...base, crypto: { ...base.crypto, carriedForward: { from: CARRIED } } }, {});
+  check('a board carried over from an earlier build is as old as that build', carried.generated_at === CARRIED && carried.crypto.BTC.copied_from === CARRIED && carried.stocks.AAPL.copied_from === BUILT, JSON.stringify(carried));
+  const clash = { ...base, binanceSpotSymbols: ['BTC', 'AERO'], crypto: { breakout: [row('BTC', 'bitcoin', 64000), row('AERO', 'aero', 0.41)], breakdown: [row('AERO', 'other-aero', 0.415), row('BTC', 'bitcoin', 64000)] } };
   let clashAsked = '', clashed;
   globalThis.fetch = (u) => { clashAsked += decodeURIComponent(String(u)); return Promise.reject(new Error('down')); };
   try { clashed = await mod.buildLivePrices({}, clash); } finally { globalThis.fetch = real; }
-  check('two coins with one ticker and different prices get no live price at all', !('AERO' in clashed.crypto) && !/AERO|aero/.test(clashAsked), JSON.stringify(clashed.crypto));
+  check('two coins with one ticker get no live price at all, however close they trade', !('AERO' in clashed.crypto) && !/AERO|aero/.test(clashAsked), JSON.stringify(clashed.crypto));
+  check('a coin on two boards is one coin, and is asked for once', clashAsked.split('BTCUSDT').length === 2 && 'BTC' in clashed.crypto, clashAsked);
   const kept = mod.mergeLivePrices(clash, clashed);
-  check('and each keeps its own hourly price', kept.crypto.breakout[1].price === 0.4 && kept.crypto.breakdown[0].price === 0.9, JSON.stringify([kept.crypto.breakout[1], kept.crypto.breakdown[0]]));
-  check('a coin listed twice is asked for once (Binance refuses the whole list otherwise)', asked.split('BTCUSDT').length === 2, asked);
+  check('and each keeps its own hourly price', kept.crypto.breakout[1].price === 0.41 && kept.crypto.breakdown[0].price === 0.415, JSON.stringify([kept.crypto.breakout[1], kept.crypto.breakdown[0]]));
+  const ranged = { ...base, crypto: { ...base.crypto, favorites: [row('BTC', 'bitcoin', 64000)] }, dailyRange: built.dailyRange };
+  const session = { date: BUILT.slice(0, 10), bySymbol: { 'crypto|BTC': { open: 60000, high: 64500, low: 59000 } } };
+  const reads = (live) => Object.keys(mod.attachDayRange(ranged, live, session).dayRange || {});
+  check('a copied or missing price gives no reading of where the day stands', !reads(down).length && !reads({ crypto: {}, stocks: {} }).length, JSON.stringify(reads(down)));
   const zone = { date: '2026-12-20', bySymbol: { BTC: { open: 60000, top: 63000, bottom: 50000, upLog: 0.05, downLog: 0.05 } } };
   check('an old copied price cannot fire a near-high push', mod.dueDayZoneAlerts(zone, { BTC: { price: 64000 } }, '2026-12-20T19:00:00Z').length === 1 && mod.dueDayZoneAlerts(zone, { BTC: { price: 64000, copied_from: BUILT } }, '2026-12-20T19:00:00Z').length === 0);
 }

@@ -50,6 +50,8 @@ export const LIVE_PRICE_CACHE_KEY = 'signals:live-prices';
 const LIVE_PRICE_CACHE_SECONDS = 60;
 // 1.5x, the same identity band the daily-history match uses.
 const LIVE_PRICE_MAX_LOG_GAP = Math.log(1.5);
+// Both sources normally quote within a minute (measured 2026-12-20).
+const LIVE_QUOTE_MAX_AGE_MS = 15 * 60_000;
 // How long the live-price value SURVIVES in KV, as distinct from how long it is
 // considered fresh enough to serve without refetching (LIVE_PRICE_CACHE_SECONDS
 // above). These were the same number, which quietly broke the thing this whole
@@ -5293,12 +5295,12 @@ export async function getCryptoDailyHistory(id, days = CRYPTO_HISTORY_DAYS, nowM
 export async function coingeckoSimplePrice(ids) {
   if (!ids.length) return {};
   const url = 'https://api.coingecko.com/api/v3/simple/price'
-    + `?ids=${ids.map(encodeURIComponent).join(',')}&vs_currencies=usd&include_24hr_change=true`;
+    + `?ids=${ids.map(encodeURIComponent).join(',')}&vs_currencies=usd&include_24hr_change=true&include_last_updated_at=true`;
   const j = await fetchJson(url, { headers: coingeckoHeaders() });
   const out = {};
   for (const id of ids) {
     const v = j && j[id];
-    if (v && v.usd != null) out[id] = { price: v.usd, chg24h: v.usd_24h_change != null ? v.usd_24h_change : null };
+    if (v && v.usd != null) out[id] = { price: v.usd, chg24h: v.usd_24h_change != null ? v.usd_24h_change : null, ...(v.last_updated_at > 0 ? { at: v.last_updated_at * 1000 } : {}) };
   }
   return out;
 }
@@ -5356,7 +5358,7 @@ export async function binanceGlobalTicker24hr(baseSymbols) {
   for (const t of Array.isArray(j) ? j : []) {
     if (!t.symbol || !t.symbol.endsWith('USDT')) continue;
     const price = parseFloat(t.lastPrice), open = parseFloat(t.openPrice);
-    if (price > 0) out[t.symbol.slice(0, -4)] = { price, chg24h: open > 0 ? (price / open - 1) * 100 : null };
+    if (price > 0) out[t.symbol.slice(0, -4)] = { price, chg24h: open > 0 ? (price / open - 1) * 100 : null, ...(t.closeTime > 0 ? { at: t.closeTime } : {}) };
   }
   return out;
 }
@@ -6911,8 +6913,10 @@ export function attachDayRange(payload, live, session) {
   for (const key of universe) {
     const [assetClass, symbol] = key.split('|');
     const liveTable = assetClass === 'crypto' ? (live && live.crypto) : (live && live.stocks);
-    const tick = (liveTable && liveTable[symbol]) || (rows[key] ? { price: rows[key].price } : null);
-    const price = tick && tick.price;
+    // A copy from the build, or no tick at all, says nothing about where in
+    // today's range the price is now.
+    const tick = liveTable && liveTable[symbol];
+    const price = tick && tick.copied_from === undefined ? tick.price : NaN;
     if (!Number.isFinite(price)) continue;
     const sig = dayRangeSignal(symbol, price, session.bySymbol[key], payload.dailyRange, rows[key]);
     if (sig) out[key] = { ...sig, symbol, asset_class: assetClass };
@@ -11175,38 +11179,46 @@ export async function buildLivePrices(env, cached) {
   // Until 2026-12-20 the first source was Binance.US, whose thin books showed
   // last trades up to 11% off (EIGEN) and one price of zero (ORCA).
   const buildPrice = new Map(cryptoRows.map(r => [r.symbol, r.price]));
-  // Prices travel by ticker. Two coins that share one and trade at different
-  // prices cannot both be served, so each keeps its own hourly price.
-  const shared = new Set(cryptoRows.filter(r => r.price > 0 && Math.abs(r.price / buildPrice.get(r.symbol) - 1) > 0.05).map(r => r.symbol));
+  // Prices travel by ticker. Two coins that share one (two AERO listings,
+  // 2026-12-20) cannot both be served, so each keeps its own hourly price.
+  const idsOf = new Map();
+  for (const r of cryptoRows) if (r.id) idsOf.set(r.symbol, (idsOf.get(r.symbol) || new Set()).add(r.id));
+  const shared = new Set([...idsOf].filter(([, ids]) => ids.size > 1).map(([s]) => s));
   for (const [id, s] of [...cryptoIdToSymbol]) if (shared.has(s)) cryptoIdToSymbol.delete(id);
+
+  // A quote is used if it is a price, is recent by its source's own clock, and
+  // is within 1.5x of what the build saw under an hour ago.
+  const recent = (t) => !!t && t.price > 0 && !(Date.now() - t.at > LIVE_QUOTE_MAX_AGE_MS);
+  const apart = (x, y) => (x > 0 && y > 0 ? Math.abs(Math.log(x / y)) : 0);
+  const accepted = (t, symbol) => recent(t) && apart(t.price, buildPrice.get(symbol)) <= LIVE_PRICE_MAX_LOG_GAP;
   const spotSet = new Set(cached.binanceSpotSymbols || []);
   const spot = await binanceGlobalTicker24hr([...cryptoIdToSymbol.values()].filter(s => spotSet.has(s)))
     .catch((error) => { console.error('Binance live prices failed, asking CoinGecko:', error.message); return {}; });
-  // Matched by ticker, so a print far from this coin's own last price is not trusted.
-  for (const [symbol, tick] of Object.entries(spot)) {
-    const ref = buildPrice.get(symbol);
-    if (ref > 0 && Math.abs(Math.log(tick.price / ref)) > LIVE_PRICE_MAX_LOG_GAP) delete spot[symbol];
-  }
-  const geckoIds = [...cryptoIdToSymbol.entries()].filter(([, s]) => !spot[s]).map(([id]) => id);
+  const geckoIds = [...cryptoIdToSymbol.entries()].filter(([, s]) => !accepted(spot[s], s)).map(([id]) => id);
   const [gecko, stockResults] = await Promise.all([
     coingeckoSimplePrice(geckoIds).catch(() => ({})),
     pool(stockSymbols, 10, (s) => yahooQuote(s))
   ]);
 
   const crypto = {};
+  let fromBinance = 0;
   for (const [id, symbol] of cryptoIdToSymbol) {
-    if (spot[symbol]) crypto[symbol] = spot[symbol];
-    else if (gecko[id] && gecko[id].price > 0) crypto[symbol] = gecko[id];
+    const b = spot[symbol], g = gecko[id];
+    if (accepted(b, symbol)) { crypto[symbol] = { price: b.price, chg24h: b.chg24h }; fromBinance++; }
+    // Past 1.5x it may be a real jump: both sources must then say the same.
+    else if (accepted(g, symbol) || (recent(g) && recent(b) && apart(g.price, b.price) < 0.05)) crypto[symbol] = { price: g.price, chg24h: g.chg24h };
   }
   const stocks = {};
   for (const r of stockResults) {
     if (r && !r._error && r.price > 0) stocks[r.symbol] = { price: r.price, chg24h: r.chg24h };
   }
-  const live = Object.keys(crypto).length, builtAt = cached.generated_at || null;
+  // A board carried over from an earlier build is as old as that build.
+  const builtOf = (section) => (section && section.carriedForward && section.carriedForward.from) || cached.generated_at || null;
+  const live = Object.keys(crypto).length, builtAt = builtOf(cached.crypto), stocksBuiltAt = builtOf(cached.stocks);
   // Anything no source answered keeps the hourly build's price, marked as a
   // copy with the time it was true, so nothing downstream takes it for a tick.
   for (const r of cryptoRows) if (!crypto[r.symbol] && r.price != null && !shared.has(r.symbol)) crypto[r.symbol] = { price: r.price, chg24h: r.chg24h, copied_from: builtAt };
-  for (const r of stockRows) if (!stocks[r.symbol] && r.price != null) stocks[r.symbol] = { price: r.price, chg24h: r.chg24h, copied_from: builtAt };
+  for (const r of stockRows) if (!stocks[r.symbol] && r.price != null) stocks[r.symbol] = { price: r.price, chg24h: r.chg24h, copied_from: stocksBuiltAt };
 
   const now = new Date().toISOString(), total = Object.keys(crypto).length;
   const copied = Object.keys(crypto).filter((s) => crypto[s].copied_from !== undefined);
@@ -11215,7 +11227,7 @@ export async function buildLivePrices(env, cached) {
   // is the build's time: before this, a full outage of both sources still said
   // "just now" (measured 2026-12-20 17:52 UTC, all 37 prices an hour old).
   return { crypto, stocks, generated_at: total && live < total / 2 && builtAt ? builtAt : now, fetched_at: now,
-    feed: { live, total, binance: Object.keys(spot).length, copied } };
+    feed: { live, total, binance: fromBinance, copied } };
 }
 
 // ----------------------------- SCALPING VIEW --------------------------------
@@ -11258,6 +11270,7 @@ export function buildScalpView(payload, live, session, nowIso) {
     assets.push({
       symbol, asset_class: assetClass,
       price: row && row.price != null ? row.price : null,
+      price_at: (row && row.price_at) || payload.generated_at || null,
       range: dr ? {
         state: dr.state, movePct: dr.movePct, moveInMedians: dr.moveInMedians,
         usedPct: dr.usedPct, posInDayRange: dr.posInDayRange,

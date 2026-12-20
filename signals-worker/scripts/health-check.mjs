@@ -140,9 +140,14 @@ export const THRESHOLDS = Object.freeze({
   priceFeedLiveShare: 0.8,
   // The watch runs every 10 minutes and the row is read once per build.
   dataWatchMinutes: 45,
+  // Switched on 2026-12-20; until this hour a missing row is a first run to come.
+  dataWatchFrom: '2026-12-21T06:00:00Z',
   // asOf is yesterday's close, stamped at its start, and the run can land late.
   tournamentInputDays: 3.5,
   hourlyInputHours: 2.5,
+  // Of 9 always-tracked coins and 14 coins.
+  dayZoneCoins: 7,
+  expectedMoveCoins: 12,
   // Measured live 2026-09-15: crypto 211, stocks 290. The pre-widening crypto
   // universe was 146, so dropping under 100 means the archive read is failing,
   // which is exactly how the D1 ceiling would show up here.
@@ -231,28 +236,31 @@ export function checkPayload(payload, now = Date.now()) {
   // The trading host's data watch (scripts/data-watch.mjs) reports its own
   // findings to the phone. This catches the one thing it cannot report: that it
   // has stopped. Measured against the build, which is when its row was read.
-  const dh = payload.dataHealth;
-  if (dh && dh.status !== 'awaiting-first-run') {
-    const age = minutes(built - Date.parse(dh.checkedAt));
+  // From dataWatchFrom on, a row that never arrived is a failure too: an installed
+  // timer that nobody enabled looks exactly like a first run still to come.
+  const dh = payload.dataHealth, expected = Number.isFinite(built) && built >= Date.parse(THRESHOLDS.dataWatchFrom);
+  if (dh?.checkedAt || expected) {
+    const age = minutes(built - Date.parse(dh?.checkedAt));
     push('data-watch-alive', 'fail', Number.isFinite(age) && age <= THRESHOLDS.dataWatchMinutes,
-      dh.status === 'unavailable' ? 'the data watch row could not be read from D1 by the last build'
+      !dh?.checkedAt ? `the last build found no data watch row (${dh?.status || 'missing'}); fcs-data-watch.timer may never have been enabled on the trading host, or D1 refused the read`
         : `the data watch last looked ${Number.isFinite(age) ? `${age.toFixed(0)} minutes` : 'an unknown time'} before the last build; the trading host or fcs-data-watch.timer may be down, and with it every phone alert it sends`);
   }
 
-  // --- are the models reading current data? A job can succeed on old inputs ---
+  // --- are the models reading current data? A job can succeed on old inputs,
+  // and a block that failed to build is left out, so absence is checked too ---
   if (Number.isFinite(built)) {
     const days = (d) => hours(built - Date.parse(`${d}T00:00:00Z`)) / 24;
     const t = payload.modelTournament;
-    if (t?.asOf) push('tournament-inputs', 'warn', days(t.asOf) < THRESHOLDS.tournamentInputDays,
-      `the model tournament last forecast from prices of ${t.asOf}; daily history or signals-model-tournament.yml is behind`);
-    if (payload.dayZones?.date) push('day-zones-today', 'warn', payload.dayZones.date === new Date(built).toISOString().slice(0, 10),
-      `the day zones are for ${payload.dayZones.date}, not the day of this build`);
-    const em = payload.expectedMove;
-    if (em?.bySymbol) {
-      const late = (em.coins || []).filter((s) => !(hours(built - Date.parse(em.bySymbol[s]?.asOf)) < THRESHOLDS.hourlyInputHours));
-      const bad = [...late, ...(em.missing || [])];
-      push('expected-move-inputs', 'warn', bad.length <= 2, `hourly price levels rest on old or missing candles for ${bad.join(', ')}`);
-    }
+    push('tournament-inputs', 'warn', !!t?.asOf && days(t.asOf) < THRESHOLDS.tournamentInputDays,
+      t?.asOf ? `the model tournament last forecast from prices of ${t.asOf}; daily history or signals-model-tournament.yml is behind`
+        : `the last build has no model tournament forecast (${t?.status || 'missing'})`);
+    const dz = payload.dayZones, zones = Object.keys(dz?.bySymbol || {}).length;
+    push('day-zones-today', 'warn', dz?.date === new Date(built).toISOString().slice(0, 10) && zones >= THRESHOLDS.dayZoneCoins,
+      dz?.date ? `the day zones cover ${zones} coins for ${dz.date}, against at least ${THRESHOLDS.dayZoneCoins} for the day of this build` : 'the last build has no day zones; near-low and near-high pushes have no levels');
+    const em = payload.expectedMove, coins = Object.keys(em?.bySymbol || {});
+    const late = coins.filter((s) => !(hours(built - Date.parse(em.bySymbol[s]?.asOf)) < THRESHOLDS.hourlyInputHours));
+    push('expected-move-inputs', 'warn', coins.length - late.length >= THRESHOLDS.expectedMoveCoins,
+      coins.length ? `hourly price levels are current for ${coins.length - late.length} coins of at least ${THRESHOLDS.expectedMoveCoins}; old or missing: ${[...late, ...(em.missing || [])].join(', ')}` : 'the last build has no hourly price levels');
   }
 
   // --- coverage: the shape a silently-failing archive read takes ---

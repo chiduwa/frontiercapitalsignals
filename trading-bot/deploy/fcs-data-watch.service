@@ -13,7 +13,7 @@ EnvironmentFile=/etc/fcs-trading-bot.env
 StateDirectory=fcs-data-watch
 Environment=DATA_WATCH_DIR=/var/lib/fcs-data-watch
 ExecStart=/usr/bin/node scripts/data-watch.mjs
-TimeoutStartSec=300
+TimeoutStartSec=480
 
 NoNewPrivileges=yes
 PrivateTmp=yes

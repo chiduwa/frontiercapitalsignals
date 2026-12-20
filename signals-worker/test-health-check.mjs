@@ -25,6 +25,9 @@ function healthy(overrides = {}) {
     crypto: { universe: 211, breakout: [{ symbol: 'BTC', dir: 0 }, { symbol: 'SOL', dir: 0 }], breakdown: [{ symbol: 'DOGE', dir: 0 }], favorites: [], longTermPotential: [] },
     stocks: { universe: 290, breakout: [{ symbol: 'NVDA', dir: 0 }], breakdown: [{ symbol: 'INTC', dir: 0 }], favorites: [], longTermPotential: [] },
     quantResearch: { rows: [{ hypothesis: 'x', updatedAt: ago(6 * H) }] },
+    modelTournament: { asOf: '2026-09-13' },
+    dayZones: { date: '2026-09-15', bySymbol: Object.fromEntries('ABCDEFGHI'.split('').map((s) => [s, {}])) },
+    expectedMove: { missing: [], bySymbol: Object.fromEntries('ABCDEFGHIJKLMN'.split('').map((s) => [s, { asOf: ago(H) }])) },
     ...overrides
   };
 }
@@ -474,16 +477,21 @@ const watch = (over) => healthy({ dataHealth: { status: 'ok', checkedAt: ago(25 
 assert.deepEqual(notOk(watch()), [], 'a look five minutes before the build is alive');
 assert.deepEqual(notOk(watch({ status: 'problems' })), [], 'its findings go to the phone from the host, not twice from here');
 assert.deepEqual(failing(watch({ checkedAt: ago(3 * H) })), ['data-watch-alive'], 'a silent host must page');
-assert.deepEqual(failing(healthy({ dataHealth: { status: 'unavailable' } })), ['data-watch-alive']);
 assert.deepEqual(notOk(healthy({ dataHealth: { status: 'awaiting-first-run' } })), [], 'not before it is switched on');
+// ...but the wait has an end: a timer nobody enabled must not stay silent for ever.
+const LATER = Date.parse('2026-12-22T12:00:00Z'), shift = (p) => ({ ...p, generated_at: new Date(LATER - 20 * 60_000).toISOString() });
+const watchLater = (dataHealth) => checkPayload(shift(healthy(dataHealth ? { dataHealth } : {})), LATER).find((c) => c.id === 'data-watch-alive');
+for (const dh of [{ status: 'awaiting-first-run' }, { status: 'unavailable' }, null]) assert.equal(watchLater(dh).ok, false);
+assert.equal(watchLater({ status: 'awaiting-first-run' }).level, 'fail');
+assert.equal(watchLater({ status: 'ok', checkedAt: new Date(LATER - 25 * 60_000).toISOString() }).ok, true);
 
-// A job can finish on time and still have read old data.
-const fresh = { modelTournament: { asOf: '2026-09-13' }, dayZones: { date: '2026-09-15' },
-  expectedMove: { coins: ['BTC', 'XLM', 'NEAR'], missing: [], bySymbol: { BTC: { asOf: ago(H) }, XLM: { asOf: ago(H) }, NEAR: { asOf: ago(H) } } } };
-assert.deepEqual(notOk(healthy(fresh)), []);
-assert.deepEqual(notOk(healthy({ ...fresh, modelTournament: { asOf: '2026-09-10' } })), ['tournament-inputs']);
-assert.deepEqual(notOk(healthy({ ...fresh, dayZones: { date: '2026-09-14' } })), ['day-zones-today']);
-const oldMoves = { coins: ['BTC', 'XLM', 'NEAR'], missing: ['HYPE'], bySymbol: { BTC: { asOf: ago(9 * H) }, XLM: { asOf: ago(9 * H) }, NEAR: { asOf: ago(H) } } };
-assert.deepEqual(notOk(healthy({ ...fresh, expectedMove: oldMoves })), ['expected-move-inputs']);
-assert.ok(checkPayload(healthy({ ...fresh, expectedMove: oldMoves }), NOW).find((c) => c.id === 'expected-move-inputs').detail.includes('BTC, XLM, HYPE'));
+// A job can finish on time and still have read old data, or have left nothing.
+assert.deepEqual(notOk(healthy({ modelTournament: { asOf: '2026-09-10' } })), ['tournament-inputs']);
+assert.deepEqual(notOk(healthy({ modelTournament: { status: 'unavailable' } })), ['tournament-inputs']);
+assert.deepEqual(notOk(healthy({ dayZones: { ...healthy().dayZones, date: '2026-09-14' } })), ['day-zones-today']);
+assert.deepEqual(notOk(healthy({ dayZones: { date: '2026-09-15', bySymbol: {} } })), ['day-zones-today'], "today's date on an empty table is not a table");
+assert.deepEqual(notOk(healthy({ dayZones: undefined, expectedMove: undefined })), ['day-zones-today', 'expected-move-inputs'], 'a block that failed to build is named');
+const old = healthy().expectedMove; for (const c of 'ABC') old.bySymbol[c] = { asOf: ago(9 * H) };
+assert.deepEqual(notOk(healthy({ expectedMove: old })), ['expected-move-inputs']);
+assert.match(checkPayload(healthy({ expectedMove: old }), NOW).find((c) => c.id === 'expected-move-inputs').detail, /current for 11 coins.*A, B, C/);
 console.log('DATA ACCURACY AND TIMING OK');

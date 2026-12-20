@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { COINS, DW, JOBS, UNWATCHED, advance, checkBars, compareSources, formatPush, historyProblems, jobProblems, loadDataHealth, marketRef, parseUnits, runDataWatch, siteProblems, systemdTime } from './scripts/data-watch.mjs';
+import { COINS, DW, JOBS, UNWATCHED, advance, checkBars, compareSources, formatPush, historyProblems, jobProblems, lastRecorderLine, loadDataHealth, marketRef, parseUnits, recorderProblem, runDataWatch, siteProblems, systemdTime } from './scripts/data-watch.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR, NOW = Date.parse('2026-12-20T17:49:45Z');
 const stamp = (t) => `Sun ${new Date(t).toISOString().slice(0, 19).replace('T', ' ')} UTC`;
@@ -37,11 +37,36 @@ test('a job that fails now and then is fine; one that keeps failing is not (the 
   assert.equal(jobProblems({}, s2, NOW + 30 * MIN).find((x) => x.key === 'jobs:fcs-trading-bot').important, true);
 });
 
-test('the open-interest recorder, which is nearly always running, counts as alive by its latest start', () => {
-  const run = (start) => jobProblems({ ...good(), 'fcs-oi-sampler': unit({ ActiveState: 'activating', ExecMainExitTimestamp: 'n/a', ExecMainStartTimestamp: stamp(start) }) }, { 'fcs-oi-sampler': { since: NOW - DAY } }, NOW);
-  assert.deepEqual(run(NOW - 3 * MIN), []);
-  assert.equal(run(NOW - 2 * HOUR)[0].key, 'jobs:fcs-oi-sampler', 'a hung run is caught');
-  assert.equal(jobProblems({ ...good(), 'fcs-trading-bot': unit({ ActiveState: 'activating', ExecMainExitTimestamp: 'n/a', ExecMainStartTimestamp: stamp(NOW) }) }, { 'fcs-trading-bot': { since: NOW - DAY, ok: NOW - HOUR } }, NOW).length, 1, 'other jobs need a good finish');
+test('a job that is always caught in the middle of a run is alive, unless it hangs or was just seen failing', () => {
+  const run = (start) => unit({ ActiveState: 'activating', ExecMainExitTimestamp: 'n/a', ExecMainStartTimestamp: stamp(start) });
+  const look = (seen, at, u, job = 'fcs-account-journal') => jobProblems({ ...good(), [job]: u }, seen, at).filter((p) => p.key === `jobs:${job}`).length;
+  // The journal runs 5 minutes of every 15 and can be running at every look.
+  const seen = {}; let late = 0;
+  for (let i = 0; i < 60; i++) late += look(seen, NOW + i * 10 * MIN, run(NOW + i * 10 * MIN - 2 * MIN));
+  assert.equal(late, 0);
+  assert.equal(look(seen, NOW + 12 * HOUR, run(NOW + 10 * HOUR)), 1, 'a hung run is caught');
+  // Trade protection runs every 15 s, often seen mid-run, sometimes failing while it waits for the bot's lock.
+  const p = {}; late = 0;
+  for (let i = 0; i < 60; i++) { const at = NOW + i * 10 * MIN; late += look(p, at, i % 3 ? run(at - 2000) : unit({ ExecMainExitTimestamp: stamp(at - 5000) }), 'fcs-trading-protection'); }
+  assert.equal(late, 0);
+  const f = {}; const fail = (at) => unit({ Result: 'exit-code', ExecMainStatus: '1', ExecMainExitTimestamp: stamp(at - 5000) });
+  look(f, NOW, unit({ ExecMainExitTimestamp: stamp(NOW - 5000) }), 'fcs-trading-protection');
+  assert.equal(look(f, NOW + 10 * MIN, fail(NOW + 10 * MIN), 'fcs-trading-protection'), 0, 'one failed pass is not news');
+  assert.equal(look(f, NOW + 20 * MIN, run(NOW + 20 * MIN - 2000), 'fcs-trading-protection'), 1, 'a new attempt after a failure is not yet a success');
+});
+
+test('the liquidation recorder: running is not enough, it must be connected and saving', () => {
+  const line = (over = {}) => ({ r: NOW - MIN, state: 'open', storageGap: null, lastWrittenMs: NOW - 2 * MIN, ...over });
+  assert.equal(recorderProblem(line(), NOW), null);
+  assert.match(recorderProblem(line({ storageGap: { reason: 'low_disk' } }), NOW).text, /running but not saving \(low disk\)/);
+  assert.match(recorderProblem(line({ state: 'connecting' }), NOW).text, /not connected/);
+  assert.match(recorderProblem(line({ lastWrittenMs: NOW - 50 * MIN }), NOW).text, /saved no liquidation for 50 minutes/);
+  assert.match(recorderProblem(line({ r: NOW - 40 * MIN }), NOW).text, /written nothing for 40 minutes/);
+  assert.match(recorderProblem(null, NOW).text, /at least a day/);
+  const dir = mkdtempSync(join(tmpdir(), 'rec-')), midnight = Date.parse('2026-12-21T00:01:00Z');
+  writeFileSync(join(dir, 'forceorder-health-2026-12-20.ndjson'), `${JSON.stringify({ r: 1 })}\n${JSON.stringify({ r: 2 })}\n{"r":3,"sta`);
+  assert.equal(lastRecorderLine(dir, midnight).r, 2, "yesterday's file answers until today's exists, and half a line is skipped");
+  assert.equal(lastRecorderLine(dir, NOW + 3 * DAY), null);
 });
 
 const bars = (n, end = Math.floor(NOW / HOUR) * HOUR) => Array.from({ length: n }, (_, i) => ({ t: end - (n - i) * HOUR, o: 100, h: 102, l: 99, c: 101 }));
@@ -79,11 +104,13 @@ test('stored history: a missing day and a wrong close are told apart, and a day 
   const truth = { BTC: { '2026-12-19': 100, '2026-12-18': 101 }, HYPE: { '2026-12-19': 60 } };
   const r = historyProblems([{ symbol: 'BTC', date: '2026-12-19', close: 103 }, { symbol: 'HYPE', date: '2026-12-19', close: 60.3 }], truth, ['2026-12-19', '2026-12-18']);
   assert.deepEqual(r.missing, ['BTC 12-18']); assert.deepEqual(r.wrong, ['BTC 12-19 +3.0%']);
+  const early = historyProblems([], { BTC: truth.BTC }, ['2026-12-19', '2026-12-18'], '2026-12-19');
+  assert.deepEqual([early.missing, early.waiting], [['BTC 12-18'], ['BTC 12-19']], 'in the morning only the newest day may still be on its way');
 });
 
 test('a blip says nothing; a problem is told once, again after a day, and once more when fixed', () => {
   const open = {}, p = [{ key: 'site:wrong', text: 'x' }], ran = new Set(['site']);
-  const go = (problems, at, r = ran) => { const t = advance(open, problems, r, at); for (const x of [...t.news, ...t.again]) Object.assign(open[x.key], { pushedAt: open[x.key].pushedAt || at, lastPush: at }); return [t.news.length, t.again.length, t.fixed.length]; };
+  const go = (problems, at, r = problems.length ? new Set() : ran) => { const t = advance(open, problems, r, at); for (const x of [...t.news, ...t.again]) Object.assign(open[x.key], { pushedAt: open[x.key].pushedAt || at, lastPush: at }); return [t.news.length, t.again.length, t.fixed.length]; };
   assert.deepEqual(go(p, NOW), [0, 0, 0]); assert.deepEqual(go([], NOW + 1), [0, 0, 0]); assert.deepEqual(Object.keys(open), []);
   go(p, NOW); assert.deepEqual(go(p, NOW + 10 * MIN), [1, 0, 0]); assert.deepEqual(go(p, NOW + 20 * MIN), [0, 0, 0]);
   assert.deepEqual(go([], NOW + 30 * MIN, new Set(['jobs'])), [0, 0, 0], 'a group that did not run cannot clear its problem');
@@ -93,11 +120,12 @@ test('a blip says nothing; a problem is told once, again after a day, and once m
 });
 
 // A whole world: exchanges, site, database and host, all healthy unless told otherwise.
-function world({ now, sitePx = 1, siteAge = MIN, perpPx = 1, storedClose = 100, down = () => false, skew = 0 } = {}) {
+function world({ now, sitePx = 1, siteAge = MIN, perpPx = 1, storedClose = 100, down = () => false, hang = () => false, skew = 0 } = {}) {
   const px = (m = 1) => COINS.map((c) => [c, 100 * m]);
   const k = (step, n, at) => Array.from({ length: n }, (_, i) => { const t = Math.floor(at / step) * step - (n - 1 - i) * step; return [t, 100, 101, 99, 100, 5]; });
   return async (url) => {
     const at = now(); if (down(url)) throw new Error('HTTP 503');
+    if (hang(url)) return new Promise(() => {});
     if (url.includes('/fapi/v1/time')) return { serverTime: at + skew };
     if (url.includes('fapi/v2/ticker')) return px(perpPx).map(([c, p]) => ({ symbol: `${c}USDT`, price: String(p) }));
     if (url.includes('binance.vision') && url.includes('ticker/price')) return px().map(([c, p]) => ({ symbol: `${c}USDT`, price: String(p) }));
@@ -115,18 +143,21 @@ function database(close = 100) {
   const db = new DatabaseSync(':memory:');
   db.exec(readFileSync(new URL('./migrations/0066_data_health.sql', import.meta.url), 'utf8'));
   db.exec('CREATE TABLE asset_daily_bars (symbol TEXT, date TEXT, close REAL, PRIMARY KEY (symbol, date))');
+  db.exec('CREATE TABLE oi_tick (symbol TEXT, ts INTEGER)');
   for (const c of COINS) for (let i = 1; i <= 14; i++) db.prepare('INSERT INTO asset_daily_bars VALUES (?,?,?)').run(c, new Date(NOW + DAY - i * DAY).toISOString().slice(0, 10), close);
   return { db, query: async (sql, params = []) => db.prepare(sql).all(...params) };
 }
 async function series(opts, looks, step = 10 * MIN) {
-  let now = NOW; const dataDir = mkdtempSync(join(tmpdir(), 'dw-')), sent = [], d = database(opts.storedClose), rec = join(dataDir, 'rec'); writeFileSync(rec, 'x');
+  let now = opts.from || NOW; const dataDir = mkdtempSync(join(tmpdir(), 'dw-')), sent = [], d = database(opts.storedClose);
   const out = [];
   for (let i = 0; i < looks; i++, now += step) {
-    const o = typeof opts.at === 'function' ? { ...opts, ...opts.at(i) } : opts;
-    const wrote = (now - (o.recorderAge || MIN)) / 1000; utimesSync(rec, wrote, wrote);
+    const o = typeof opts.at === 'function' ? { ...opts, ...opts.at(i, d.db) } : opts;
+    d.db.exec('DELETE FROM oi_tick'); d.db.prepare('INSERT INTO oi_tick VALUES (?,?)').run('BTC', now - (o.oiAge || MIN));
     const units = Object.fromEntries(Object.keys(JOBS).map((j) => [j, unit({ ExecMainExitTimestamp: stamp(now - MIN), ...(o.units?.[j] || {}) })]));
-    out.push(await runDataWatch({ fetchJson: world({ ...o, now: () => now }), readUnits: async () => units, query: o.noD1 ? async () => { throw new Error('D1 down'); } : d.query,
-      post: o.noPush ? async () => { throw new Error('ntfy down'); } : async (m) => sent.push(m), dataDir, recorderFile: () => rec, now, clock: () => now, log: () => {} }));
+    const at = now;
+    out.push(await runDataWatch({ fetchJson: world({ ...o, now: () => at }), readUnits: async () => { if (o.noUnits) throw new Error('no bus'); return units; },
+      query: o.noD1 ? async () => { throw new Error('D1 down'); } : d.query, post: o.muted ? null : o.noPush ? async () => { throw new Error('ntfy down'); } : async (m) => sent.push(m),
+      dataDir, recorderLast: () => ({ r: at - MIN, state: 'open', storageGap: null, lastWrittenMs: at - (o.recorderQuiet || MIN) }), now: at, clock: () => at, groupMs: o.groupMs || 5000, log: () => {} }));
   }
   return { out, sent, d };
 }
@@ -163,17 +194,52 @@ test('an exchange outage, a drifting clock, old site prices and a bad stored clo
   assert.match(await text({ skew: -4000 }), /clock is 4\.0 seconds ahead of Binance/);
   assert.match(await text({ siteAge: 70 * MIN }), /live prices are 70 minutes old/);
   assert.match(await text({ down: (u) => u.includes('frontiercapital') }), /site is not answering/);
-  assert.match(await text({ recorderAge: 40 * MIN }), /liquidation recorder has written nothing for 4\d minutes|for 40 minutes/);
+  assert.match(await text({ recorderQuiet: 45 * MIN }), /liquidation recorder has saved no liquidation for 45 minutes/);
+  assert.match(await text({ oiAge: 70 * MIN }), /No open interest has been stored for 70 minutes/);
+  assert.match(await text({ noUnits: true }), /cannot say whether its jobs are running/);
+  assert.match(await text({ down: (u) => /fapi.*klines/.test(u) }), /Hourly candles could not be read for BTC futures/);
   assert.match(await text({ storedClose: 104 }), /Stored daily prices differ from the exchange: BTC/);
   assert.match(await text({ units: { 'fcs-trading-bot': { ExecMainExitTimestamp: stamp(NOW - 3 * HOUR) } } }), /The trading bot has not finished a run/);
-  assert.equal(await text({ down: (u) => u.includes('bybit') || u.includes('okx') }), '', 'a referee being down is noted, not pushed');
+  assert.equal(await text({ down: (u) => u.includes('bybit') }), '', 'one referee being down is noted, not pushed');
+  assert.match(await text({ down: (u) => u.includes('bybit') || u.includes('okx') }), /Binance cannot be checked against anyone/);
+});
+
+test('a check that could not be made neither clears an old problem nor passes for a good one', async () => {
+  // A wrong futures price, then the exchanges to compare with go away while it is still wrong.
+  const gone = (u) => u.includes('bybit') || u.includes('okx') || u.includes('vision/api/v3/ticker');
+  const { sent, out } = await series({ at: (i) => ({ perpPx: 1.03, down: i >= 3 ? gone : () => false }) }, 8);
+  assert.ok(!sent.some((m) => /Fixed: Binance futures disagrees/.test(m.message)), 'no false all-clear');
+  assert.ok(out.at(-1).state.open['exchanges:perp-off']);
+  const jobs = await series({ at: (i) => ({ units: { 'fcs-trading-bot': { ExecMainExitTimestamp: stamp(NOW - 3 * HOUR) } }, noUnits: i >= 3 }) }, 8);
+  assert.ok(!jobs.sent.some((m) => /Fixed: The trading bot/.test(m.message)));
+});
+
+test('missing history: an older hole stays open through midnight, and the all-clear comes the same day', async () => {
+  const hole = (i, db) => { if (i === 0) db.prepare("DELETE FROM asset_daily_bars WHERE symbol = 'XLM' AND date = '2026-12-17'").run(); return {}; };
+  const night = await series({ from: Date.parse('2026-12-20T23:29:45Z'), at: hole }, 18);
+  assert.equal(night.sent.length, 1); assert.match(night.sent[0].message, /missing from the store: XLM 12-17/);
+  assert.ok(night.out.at(-1).state.open['history:missing'], 'still open at 02:00');
+  const mended = await series({ at: (i, db) => { hole(i, db); if (i === 3) db.prepare("INSERT INTO asset_daily_bars VALUES ('XLM','2026-12-17',100)").run(); return {}; } }, 8);
+  assert.equal(mended.sent.length, 2); assert.equal(mended.sent[1].title, 'Data check: fixed');
+});
+
+test('an exchange that never answers costs its own checks, not the look', async () => {
+  const t0 = Date.now();
+  const { out, sent } = await series({ hang: (u) => u.includes('okx.com'), groupMs: 60 }, 2);
+  assert.ok(Date.now() - t0 < 5000); assert.equal(out[1].row.checks.site.compared, 14);
+  assert.ok(!out[1].problems.some((p) => p.key === 'candles:bad')); assert.ok(sent.length <= 1);
+});
+
+test('while muted nothing counts as told, so unmuting brings the open problem to the phone', async () => {
+  const { sent } = await series({ at: (i) => ({ perpPx: 1.03, muted: i < 5 }) }, 6);
+  assert.equal(sent.length, 1); assert.match(sent[0].message, /Binance futures disagrees/);
 });
 
 test('an unsent push is tried again, and a dead database does not stop the checks', async () => {
   const { sent } = await series({ at: (i) => ({ perpPx: 1.03, noPush: i < 3 }) }, 5);
   assert.equal(sent.length, 1);
   const { out, sent: s2 } = await series({ noD1: true, siteAge: 70 * MIN }, 2);
-  assert.equal(s2.length, 1); assert.match(out[0].notes.join(), /heartbeat: D1 down/);
+  assert.equal(s2.length, 1); assert.match(s2[0].message, /70 minutes old/); assert.match(out[0].notes.join(), /heartbeat: D1 down/);
 });
 
 test('messages stay plain, short and under the phone limit', () => {

@@ -12,12 +12,14 @@
 //   candles    hourly candles are closed, complete and in order, and agree between Binance and OKX (once an hour)
 //   site       the site's build and live prices are recent, and the prices match the exchanges
 //   history    yesterday's daily bars are stored and match the exchange (once a day)
-//   recorder   the liquidation recorder is still writing
+//   recorder   the liquidation and open-interest recorders are still storing
+//
+// A check that could not be made is never read as good news: it is its own problem, and it cannot clear an older one.
 //
 // It only reads. No orders, no model or alert is switched off by it. Its own heartbeat goes to D1 (data_health); the hourly
 // build publishes that row and the site's health check pages if it stops, so either side going quiet is noticed by the other.
 // DATA_WATCH_PUSH=off silences the phone.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -44,18 +46,20 @@ export const DW = Object.freeze({
   historyPct: 1,
   historyDays: 10,
   historyDueHour: 12,     // yesterday's bars must be stored by 12:00 UTC
-  recorderMinutes: 15
+  recorderMinutes: 15,
+  recorderQuietMinutes: 30, // some coin is liquidated every few minutes; the collector itself reconnects after 10
+  openInterestMinutes: 30,
+  groupMs: 75_000,        // no group of checks may hold up the rest
 });
 
-// Longest normal silence in minutes, what the job does in plain words, whether money depends on it, whether it is nearly
-// always running.
+// Longest normal silence in minutes, what the job does in plain words, whether money depends on it.
 // Every fcs-*.timer must be here or in UNWATCHED (test-data-watch.mjs).
 export const JOBS = Object.freeze({
-  'fcs-trading-protection': [10, 'trade protection', true],
+  'fcs-trading-protection': [12, 'trade protection', true],
   'fcs-trading-bot': [25, 'the trading bot', true],
   'fcs-flush-exec': [25, 'the flush trader', true],
   'fcs-account-journal': [60, 'the trade journal'],
-  'fcs-oi-sampler': [45, 'the open-interest recorder', false, true], // runs back to back, so it is judged by its latest start
+  'fcs-oi-sampler': [45, 'the open-interest recorder'],
   'fcs-burst-watch': [25, 'sudden-burst alerts'],
   'fcs-event-watch': [15, 'exchange-news alerts'],
   'fcs-levels-watch': [40, 'price-level alerts'],
@@ -98,23 +102,40 @@ export function parseUnits(text) {
     .map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]))).filter((u) => u.Id).map((u) => [u.Id.replace(/\.service$/, ''), u]));
 }
 
-// seen: { job: { ok: last good finish, since: first time this watch looked } }, updated in place. Only the latest run is
-// visible, so a good finish is remembered: a job that fails now and then is fine, one with no good run for too long is not.
+// seen: { job: { ok: last good finish, bad: last failed one, since: first time this watch looked } }, updated in place. Only
+// the latest run is visible, so a good finish is remembered: a job that fails now and then is fine, one with no good run for
+// too long is not. While a run is going systemd does not say how the last one ended, and some jobs are nearly always running
+// (the journal takes 5 minutes of every 15, the open-interest recorder all 5 of every 5). So a run in progress counts from its
+// start, unless a failed finish was seen within the job's own limit; a run that hangs outlives that limit and is caught.
 export function jobProblems(units, seen, now, jobs = JOBS) {
   const out = [];
-  for (const [job, [quiet, name, money, always]] of Object.entries(jobs)) {
+  for (const [job, [quiet, name, money]] of Object.entries(jobs)) {
     const u = units[job], s = (seen[job] ||= { since: now });
-    const end = systemdTime(u?.ExecMainExitTimestamp);
-    if (u && u.Result === 'success' && Number(u.ExecMainStatus) === 0 && finite(end)) s.ok = Math.max(s.ok || 0, end);
-    const start = systemdTime(u?.ExecMainStartTimestamp);
-    if (always && /^activ/.test(u?.ActiveState) && finite(start)) s.ok = Math.max(s.ok || 0, start);
-    const silent = (now - (s.ok || s.since)) / MIN;
+    const end = systemdTime(u?.ExecMainExitTimestamp), start = systemdTime(u?.ExecMainStartTimestamp);
+    const running = u && /^(activating|active|deactivating)$/.test(u.ActiveState) && !finite(end);
+    if (!running && finite(end)) {
+      const good = u.Result === 'success' && Number(u.ExecMainStatus) === 0;
+      s[good ? 'ok' : 'bad'] = Math.max(s[good ? 'ok' : 'bad'] || 0, end);
+    }
+    const trusted = running && finite(start) && !(s.bad > (s.ok || 0) && now - s.bad < quiet * MIN);
+    const last = Math.max(s.ok || 0, trusted ? start : 0);
+    const silent = (now - (last || s.since)) / MIN;
     if (silent > quiet) {
       out.push({ key: `jobs:${job}`, important: !!money,
-        text: `${name[0].toUpperCase()}${name.slice(1)} has not finished a run for ${s.ok ? '' : 'at least '}${span(silent)} (${job}).` });
+        text: `${name[0].toUpperCase()}${name.slice(1)} has not finished a run for ${last ? '' : 'at least '}${span(silent)} (${job}).` });
     }
   }
   return out;
+}
+
+// The recorder's own health line, written every minute: it can be running and still be losing or receiving nothing.
+export function recorderProblem(last, now) {
+  const key = 'recorder:liquidations', quiet = (now - last?.lastWrittenMs) / MIN, age = (now - last?.r) / MIN;
+  if (!(age <= DW.recorderMinutes)) return { key, text: `The liquidation recorder has written nothing for ${finite(age) ? span(age) : 'at least a day'}.` };
+  if (last.storageGap) return { key, text: `The liquidation recorder is running but not saving (${String(last.storageGap.reason || 'unknown').replaceAll('_', ' ')}).` };
+  if (last.state !== 'open') return { key, text: 'The liquidation recorder is not connected to Binance.' };
+  if (!(quiet <= DW.recorderQuietMinutes)) return { key, text: `The liquidation recorder has saved no liquidation for ${finite(quiet) ? span(quiet) : 'a whole run'}.` };
+  return null;
 }
 
 // bars: [{ t: open time, o, h, l, c }], closed ones only. Returns what is wrong, or [].
@@ -176,23 +197,24 @@ export function siteProblems({ signals, prices }, ref, now) {
   return { problems: out, stats };
 }
 
-// stored: D1 rows { symbol, date, close }; truth: { COIN: { date: close } }. Days the exchange lists and D1 lacks, or disagree on.
-export function historyProblems(stored, truth, days) {
+// stored: D1 rows { symbol, date, close }; truth: { COIN: { date: close } }. Days the exchange lists and D1 lacks, or disagree
+// on. The newest day may still be on its way until the due hour (graceDay); an older one may not.
+export function historyProblems(stored, truth, days, graceDay = null) {
   const by = {};
   for (const r of stored) (by[r.symbol] ||= {})[r.date] = r.close;
-  const missing = [], wrong = [];
+  const missing = [], wrong = [], waiting = [];
   for (const [coin, closes] of Object.entries(truth)) for (const d of days) {
     if (!(closes[d] > 0)) continue;
     const have = by[coin]?.[d];
-    if (!(have > 0)) missing.push(`${coin} ${d.slice(5)}`);
+    if (!(have > 0)) (d === graceDay ? waiting : missing).push(`${coin} ${d.slice(5)}`);
     else if (Math.abs(have / closes[d] - 1) * 100 > DW.historyPct) wrong.push(`${coin} ${d.slice(5)} ${pct((have / closes[d] - 1) * 100)}`);
   }
-  return { missing, wrong };
+  return { missing, wrong, waiting };
 }
 
-// open: { key: { text, important, n, since, pushedAt, lastPush, clear } }, updated in place. Only groups that ran this time can
-// confirm or clear a problem. recent: { key: last push }, kept after a problem clears. Returns what is worth telling a person.
-export function advance(open, problems, ran, now, { confirm = DW.confirm, remindHours = DW.remindHours, recent = {} } = {}) {
+// open: { key: { text, important, n, since, pushedAt, lastPush, clear } }, updated in place. good: the keys this look
+// verified as fine ('jobs' stands for every job). Nothing else can clear a problem: not seeing a fault is not the same as seeing none. recent: { key: last push }, kept after a problem clears. Returns what is worth telling a person.
+export function advance(open, problems, good, now, { confirm = DW.confirm, remindHours = DW.remindHours, recent = {} } = {}) {
   const news = [], again = [], fixed = [], live = new Set(problems.map((p) => p.key));
   for (const p of problems) {
     const o = (open[p.key] ||= { n: 0, since: now });
@@ -203,7 +225,7 @@ export function advance(open, problems, ran, now, { confirm = DW.confirm, remind
     else if (now - o.lastPush >= remindHours * HOUR) again.push({ key: p.key, ...o });
   }
   for (const [key, o] of Object.entries(open)) {
-    if (live.has(key) || !ran.has(key.split(':')[0])) continue;
+    if (live.has(key) || !(good.has(key) || good.has(key.split(':')[0]))) continue;
     o.clear = (o.clear || 0) + 1;
     if (!o.pushedAt) { if (o.clear >= 1) delete open[key]; } else if (o.clear >= confirm) { fixed.push({ key, ...o }); delete open[key]; }
   }
@@ -230,32 +252,42 @@ const usdt = (s) => (/^[A-Z0-9]+USDT$/.test(s || '') ? s.slice(0, -4) : null);
 const kline = (k) => ({ t: Number(k[0]), o: Number(k[1]), h: Number(k[2]), l: Number(k[3]), c: Number(k[4]) });
 const closed = (bars, stepMs, now) => bars.filter((b) => b.t + stepMs <= now);
 
-export async function runDataWatch({ fetchJson, readUnits, query, post, dataDir, recorderFile, now = Date.now(), clock = Date.now, log = console.log }) {
+// Stops waiting after ms. The work may go on, but the look does not depend on it.
+function within(ms, work) {
+  let timer;
+  return Promise.race([work, new Promise((_, no) => { timer = setTimeout(() => no(new Error(`no answer in ${Math.round(ms / 1000)}s`)), ms); })]).finally(() => clearTimeout(timer));
+}
+// fn over items, a few at a time, starting none after the deadline. What was not reached comes back undefined.
+async function eachWithin(ms, items, width, fn) {
+  const until = Date.now() + ms, out = {};
+  let i = 0;
+  await Promise.all(Array.from({ length: width }, async () => { while (i < items.length && Date.now() < until) { const it = items[i++]; out[it] = await fn(it); } }));
+  return out;
+}
+
+export async function runDataWatch({ fetchJson, readUnits, query, post, dataDir, recorderLast, now = Date.now(), clock = Date.now, groupMs = DW.groupMs, log = console.log }) {
   mkdirSync(dataDir, { recursive: true });
   const statePath = join(dataDir, 'state.json');
   const st = { jobs: {}, open: {}, recent: {}, ...readJson(statePath, {}) };
-  const problems = [], ran = new Set(), checks = {}, notes = [];
-  const add = (...p) => problems.push(...p);
-  const attempt = async (label, fn) => { try { return await fn(); } catch (e) { notes.push(`${label}: ${String(e?.message || e).slice(0, 90)}`); return null; } };
+  const problems = [], good = new Set(), checks = {}, notes = [];
+  // One line per check: it is a problem, or it was verified as fine. A check that could not be made calls neither.
+  const judge = (key, bad, text, important = false) => { if (bad) problems.push({ key, text, important }); else good.add(key); };
+  const attempt = async (label, fn) => { try { return await within(groupMs, fn()); } catch (e) { notes.push(`${label}: ${String(e?.message || e).slice(0, 90)}`); return null; } };
+  const open = (group) => Object.keys(st.open).some((k) => k.startsWith(`${group}:`));
 
   const units = await attempt('systemd', readUnits);
+  judge('jobs:unreadable', !units, 'The server cannot say whether its jobs are running.', true);
   if (units) {
-    ran.add('jobs');
     const p = jobProblems(units, st.jobs, now);
-    add(...p); checks.jobs = { watched: Object.keys(JOBS).length, late: p.length };
-  }
-  if (recorderFile) {
-    ran.add('recorder');
-    const path = recorderFile(now), at = existsSync(path) ? statSync(path).mtimeMs : 0, age = (now - at) / MIN;
-    checks.recorder = { minutes: at ? Math.round(age) : null };
-    // A new file starts each UTC day; give it a few minutes.
-    if (age > DW.recorderMinutes && now % DAY > DW.recorderMinutes * MIN) add({ key: 'recorder:liquidations', text: `The liquidation recorder has written nothing for ${at ? span(age) : 'the whole day'}.` });
+    problems.push(...p); good.add('jobs');
+    checks.jobs = { watched: Object.keys(JOBS).length, late: p.length };
   }
 
   const clockCheck = async () => {
     const a = clock(), t = (await fetchJson('https://fapi.binance.com/fapi/v1/time')).serverTime, b = clock();
     return t - (a + b) / 2;
   };
+  const oiSince = query ? attempt('open interest', async () => Number((await query("SELECT MAX(ts) AS ts FROM oi_tick WHERE symbol = 'BTC'"))[0]?.ts)) : null;
   const [perp, spot, okx, bybit, skew] = await Promise.all([
     attempt('Binance futures', async () => table(await fetchJson('https://fapi.binance.com/fapi/v2/ticker/price'), (r) => usdt(r.symbol), (r) => r.price)),
     attempt('Binance spot', async () => table(await fetchJson('https://data-api.binance.vision/api/v3/ticker/price'), (r) => usdt(r.symbol), (r) => r.price)),
@@ -263,105 +295,116 @@ export async function runDataWatch({ fetchJson, readUnits, query, post, dataDir,
     attempt('Bybit', async () => table((await fetchJson('https://api.bybit.com/v5/market/tickers?category=linear')).result?.list, (r) => usdt(r.symbol), (r) => r.lastPrice)),
     attempt('clock', clockCheck)
   ]);
-  ran.add('exchanges');
   const names = { perp: 'Binance futures', spot: 'Binance spot', okx: 'OKX', bybit: 'Bybit' };
   const tables = { perp, spot, okx, bybit };
-  for (const s of ['perp', 'spot']) {
-    const lacking = tables[s] ? COINS.filter((c) => !(tables[s][c] > 0)) : COINS;
-    if (lacking.length) add({ key: `exchanges:${s}-down`, important: true, text: `${names[s]} prices are not arriving${tables[s] ? ` for ${listed(lacking)}` : ''}. Alerts that read them are blind.` });
-  }
   const agree = compareSources(tables);
-  checks.exchanges = { compared: agree.compared, worstPct: Math.round(agree.worst * 100) / 100, referees: ['okx', 'bybit'].filter((s) => tables[s]).length, clockMs: skew == null ? null : Math.round(skew) };
-  for (const [s, coins] of Object.entries(agree.off)) {
-    if (s === 'okx' || s === 'bybit') notes.push(`${names[s]} off: ${listed(coins)}`);
-    else add({ key: `exchanges:${s}-off`, important: true, text: `${names[s]} disagrees with the other exchanges: ${listed(coins)}. Alerts may be using a wrong price.` });
+  const referees = ['okx', 'bybit'].filter((s) => tables[s] && COINS.filter((c) => tables[s][c] > 0).length >= COINS.length / 2);
+  checks.exchanges = { compared: agree.compared, worstPct: Math.round(agree.worst * 100) / 100, referees: referees.length, clockMs: skew == null ? null : Math.round(skew) };
+  for (const s of ['perp', 'spot']) {
+    const lacking = COINS.filter((c) => !(tables[s]?.[c] > 0));
+    judge(`exchanges:${s}-down`, lacking.length, `${names[s]} prices are not arriving${lacking.length < COINS.length ? ` for ${listed(lacking)}` : ''}. Alerts that read them are blind.`, true);
+    const off = agree.off[s] || [];
+    if (off.length || (tables[s] && agree.compared === COINS.length)) judge(`exchanges:${s}-off`, off.length, `${names[s]} disagrees with the other exchanges: ${listed(off)}. Alerts may be using a wrong price.`, true);
   }
-  if (skew != null && Math.abs(skew) > DW.clockMs) add({ key: 'exchanges:clock', important: true, text: `The server clock is ${(Math.abs(skew) / 1000).toFixed(1)} seconds ${skew > 0 ? 'behind' : 'ahead of'} Binance. Candles may be read too early or too late.` });
+  for (const s of ['okx', 'bybit']) if (agree.off[s]) notes.push(`${names[s]} off: ${listed(agree.off[s])}`);
+  judge('exchanges:referees', !referees.length, 'OKX and Bybit both give no prices, so Binance cannot be checked against anyone.');
+  if (skew != null) judge('exchanges:clock', Math.abs(skew) > DW.clockMs, `The server clock is ${(Math.abs(skew) / 1000).toFixed(1)} seconds ${skew > 0 ? 'behind' : 'ahead of'} Binance. Candles may be read too early or too late.`, true);
+
+  if (recorderLast) {
+    const last = await attempt('liquidation recorder', async () => recorderLast(now)), p = recorderProblem(last, now);
+    checks.recorder = { minutes: last?.r ? Math.round((now - last.r) / MIN) : null };
+    judge('recorder:liquidations', p, p?.text);
+  }
 
   const hour = Math.floor(now / HOUR);
-  const open = (group) => Object.keys(st.open).some((k) => k.startsWith(`${group}:`));
   if (now % HOUR > 2 * MIN && (st.candleHour !== hour || open('candles'))) {
-    const bad = [];
-    let read = 0;
-    for (const coin of COINS) {
-      const bars = async (label, url, map) => attempt(`${coin} ${label}`, async () => closed(map(await fetchJson(url)), HOUR, now).slice(-24));
-      const [p, s, o] = await Promise.all([
+    const got = await eachWithin(groupMs, COINS, 4, async (coin) => {
+      const bars = (label, url, map) => attempt(`${coin} ${label}`, async () => closed(map(await fetchJson(url)), HOUR, now).slice(-24));
+      const [futures, spotBars, okxBars] = await Promise.all([
         bars('futures candles', `https://fapi.binance.com/fapi/v1/klines?symbol=${coin}USDT&interval=1h&limit=26`, (k) => k.map(kline)),
         bars('spot candles', `https://data-api.binance.vision/api/v3/klines?symbol=${coin}USDT&interval=1h&limit=26`, (k) => k.map(kline)),
         bars('OKX candles', `https://www.okx.com/api/v5/market/candles?instId=${coin}-USDT-SWAP&bar=1H&limit=26`, (k) => (k.data || []).map(kline).reverse())
       ]);
-      for (const [label, b] of [['futures', p], ['spot', s]]) {
-        if (!b) continue; // a failed request is the exchange check's business
-        read++;
-        const why = checkBars(b, { stepMs: HOUR, now, minBars: 24 });
-        if (why.length) { bad.push(`${coin} ${label}: ${why.join(', ')}`); continue; }
-        const ref = new Map((o || []).map((x) => [x.t, x.c]));
-        const gaps = b.filter((x) => ref.get(x.t) > 0).map((x) => Math.abs(x.c / ref.get(x.t) - 1) * 100);
-        if (gaps.length && Math.max(...gaps) > DW.candleGapPct) bad.push(`${coin} ${label}: a close ${Math.max(...gaps).toFixed(1)}% away from OKX`);
-      }
+      return { futures, spot: spotBars, okx: okxBars };
+    });
+    const bad = [], unread = [];
+    let read = 0, compared = 0;
+    for (const coin of COINS) for (const label of ['futures', 'spot']) {
+      const b = got[coin]?.[label];
+      if (!b) { unread.push(`${coin} ${label}`); continue; }
+      read++;
+      const why = checkBars(b, { stepMs: HOUR, now, minBars: 24 });
+      if (why.length) { bad.push(`${coin} ${label}: ${why.join(', ')}`); continue; }
+      const ref = new Map((got[coin].okx || []).map((x) => [x.t, x.c]));
+      const gaps = b.filter((x) => ref.get(x.t) > 0).map((x) => Math.abs(x.c / ref.get(x.t) - 1) * 100);
+      if (gaps.length) compared++;
+      if (gaps.length && Math.max(...gaps) > DW.candleGapPct) bad.push(`${coin} ${label}: a close ${Math.max(...gaps).toFixed(1)}% away from OKX`);
     }
-    if (read) {
-      ran.add('candles'); st.candleHour = hour;
-      checks.candles = { read, bad: bad.length };
-      if (bad.length) add({ key: 'candles:bad', important: true, text: `Hourly candles have errors. ${listed(bad, 3)}. Forecasts built on them may be wrong.` });
-    }
+    if (!unread.length) st.candleHour = hour;
+    checks.candles = { read, compared, bad: bad.length };
+    judge('candles:unread', unread.length, `Hourly candles could not be read for ${listed(unread)}.`);
+    if (bad.length || (!unread.length && compared === read)) judge('candles:bad', bad.length, `Hourly candles have errors. ${listed(bad, 3)}. Forecasts built on them may be wrong.`, true);
   }
 
   const [signals, prices] = await Promise.all([
     attempt('site build', () => fetchJson('https://frontiercapitalsignals.com/signals/api/signals')),
     attempt('site prices', () => fetchJson('https://frontiercapitalsignals.com/signals/api/prices'))
   ]);
-  ran.add('site');
-  if (!signals && !prices) add({ key: 'site:down', important: true, text: 'The site is not answering.' });
-  else {
-    const r = siteProblems({ signals, prices }, marketRef(tables), now);
-    add(...r.problems); checks.site = r.stats;
+  judge('site:down', !signals && !prices, 'The site is not answering.', true);
+  if (signals || prices) {
+    const r = siteProblems({ signals, prices }, marketRef(tables), now), seen = new Set(r.problems.map((p) => p.key));
+    problems.push(...r.problems); checks.site = r.stats;
+    const sure = ['site:build', 'site:prices-old', ...(prices ? ['site:zero'] : []), ...(r.stats.compared >= COINS.length ? ['site:wrong'] : [])];
+    for (const key of sure) if (!seen.has(key)) good.add(key);
   }
 
+  if (query) {
+    const at = await oiSince, age = (now - at) / MIN;
+    if (at != null) { checks.openInterest = { minutes: finite(age) ? Math.round(age) : null }; judge('recorder:open-interest', !(age <= DW.openInterestMinutes), `No open interest has been stored for ${finite(age) ? span(age) : 'a long time'}. Flush and squeeze alerts read it.`); }
+  }
   const yesterday = isoDay(now - DAY);
-  if (query && now % DAY > HOUR && st.historyDay !== yesterday && (st.historyHour !== hour || open('history'))) {
-    const days = Array.from({ length: DW.historyDays }, (_, i) => isoDay(now - (i + 1) * DAY));
-    const stored = await attempt('stored history', () => query(`SELECT symbol, date, close FROM asset_daily_bars WHERE date >= ? AND symbol IN (${COINS.map(() => '?').join(',')})`, [days.at(-1), ...COINS]));
+  if (query && now % DAY > HOUR && (open('history') || (st.historyDay !== yesterday && st.historyHour !== hour))) {
+    const days = Array.from({ length: DW.historyDays }, (_, i) => isoDay(now - (i + 1) * DAY)), due = new Date(now).getUTCHours() >= DW.historyDueHour;
+    const [stored, truth] = await Promise.all([
+      attempt('stored history', () => query(`SELECT symbol, date, close FROM asset_daily_bars WHERE date >= ? AND symbol IN (${COINS.map(() => '?').join(',')})`, [days.at(-1), ...COINS])),
+      eachWithin(groupMs, COINS, 4, (coin) => attempt(`${coin} daily`, async () => Object.fromEntries(closed((await fetchJson(`https://data-api.binance.vision/api/v3/klines?symbol=${coin}USDT&interval=1d&limit=${DW.historyDays + 2}`)).map(kline), DAY, now).map((b) => [isoDay(b.t), b.c]))))
+    ]);
+    const unread = COINS.filter((c) => !truth[c]), whole = !!stored && !unread.length;
+    st.historyHour = hour;
+    if (whole || due) judge('history:unread', !whole, `The stored daily history could not be checked (${stored ? `no exchange bars for ${listed(unread)}` : 'the database did not answer'}).`);
     if (stored) {
-      const truth = {};
-      for (const coin of COINS) {
-        const k = await attempt(`${coin} daily`, () => fetchJson(`https://data-api.binance.vision/api/v3/klines?symbol=${coin}USDT&interval=1d&limit=${DW.historyDays + 2}`));
-        if (k) truth[coin] = Object.fromEntries(closed(k.map(kline), DAY, now).map((b) => [isoDay(b.t), b.c]));
-      }
-      const r = historyProblems(stored, truth, days), due = new Date(now).getUTCHours() >= DW.historyDueHour;
-      st.historyHour = hour;
-      checks.history = { coins: Object.keys(truth).length, missing: r.missing.length, wrong: r.wrong.length };
-      if (!r.missing.length && !r.wrong.length && Object.keys(truth).length === COINS.length) st.historyDay = yesterday;
-      ran.add('history');
-      if (r.wrong.length) add({ key: 'history:wrong', text: `Stored daily prices differ from the exchange: ${listed(r.wrong)}. The models learn from these.` });
-      if (r.missing.length && due) add({ key: 'history:missing', text: `Daily prices are missing from the store: ${listed(r.missing)}. The models learn from these.` });
+      const r = historyProblems(stored, Object.fromEntries(Object.entries(truth).filter(([, t]) => t)), days, due ? null : yesterday);
+      checks.history = { coins: COINS.length - unread.length, missing: r.missing.length, wrong: r.wrong.length, waiting: r.waiting.length };
+      if (whole && !r.missing.length && !r.wrong.length && !r.waiting.length) st.historyDay = yesterday;
+      if (r.wrong.length || whole) judge('history:wrong', r.wrong.length, `Stored daily prices differ from the exchange: ${listed(r.wrong)}. The models learn from these.`);
+      if (r.missing.length || whole) judge('history:missing', r.missing.length, `Daily prices are missing from the store: ${listed(r.missing)}. The models learn from these.`);
     }
   }
 
-  const told = advance(st.open, problems, ran, now, { recent: st.recent });
+  const told = advance(st.open, problems, good, now, { recent: st.recent });
   const msg = formatPush(told, now);
   let pushed = false;
   if (msg && post) {
-    try { await post(msg); pushed = true; } catch (e) { notes.push(`push: ${e?.message || e}`); }
+    try { await within(20_000, post(msg)); pushed = true; } catch (e) { notes.push(`push: ${e?.message || e}`); }
   }
-  // Unsent news stays unsent in the state, so the next look tries again.
-  if (pushed || !post) for (const p of [...told.news, ...told.again]) if (st.open[p.key]) {
+  // Only a delivered push counts as told. Otherwise the next look tries again.
+  if (pushed) for (const p of [...told.news, ...told.again]) {
     Object.assign(st.open[p.key], { pushedAt: st.open[p.key].pushedAt || now, lastPush: now });
     st.recent[p.key] = now;
   }
-  if (msg && post && !pushed) for (const { key, ...o } of told.fixed) st.open[key] = o;
+  if (!pushed) for (const { key, ...o } of told.fixed) st.open[key] = o;
   st.checks = { ...st.checks, ...checks };
 
   const confirmed = Object.entries(st.open).filter(([, o]) => o.n >= DW.confirm).map(([key, o]) => ({ key, text: o.text, since: new Date(o.since).toISOString(), important: o.important }));
-  const row = { checkedAt: new Date(now).toISOString(), status: confirmed.length ? 'problems' : 'ok', problems: confirmed, checks: st.checks, notes: notes.slice(0, 12) };
+  const row = { checkedAt: new Date(now).toISOString(), status: confirmed.length ? 'problems' : 'ok', problems: confirmed, checks: st.checks };
   const tmp = `${statePath}.tmp`; writeFileSync(tmp, JSON.stringify(st)); renameSync(tmp, statePath);
   if (query) {
     await attempt('heartbeat', () => query(`INSERT INTO data_health (source, checked_at, status, detail_json) VALUES ('host', ?, ?, ?)
       ON CONFLICT(source) DO UPDATE SET checked_at = excluded.checked_at, status = excluded.status, detail_json = excluded.detail_json`,
     [row.checkedAt, row.status, JSON.stringify({ problems: row.problems, checks: row.checks })]));
   }
-  appendFileSync(join(dataDir, `looks-${row.checkedAt.slice(0, 7)}.ndjson`), JSON.stringify({ at: row.checkedAt, ran: [...ran], seen: problems.map((p) => p.key), checks, notes, pushed: pushed ? msg.title : null }) + '\n');
-  log(`data-watch ${row.checkedAt}: ${row.status}, seen now ${problems.length ? problems.map((p) => p.key).join(' ') : 'nothing'}, ran ${[...ran].join(' ')}${notes.length ? `, notes: ${notes.join('; ')}` : ''}`);
+  appendFileSync(join(dataDir, `looks-${row.checkedAt.slice(0, 7)}.ndjson`), JSON.stringify({ at: row.checkedAt, seen: problems.map((p) => p.key), good: good.size, checks, notes, pushed: pushed ? msg.title : null }) + '\n');
+  log(`data-watch ${row.checkedAt}: ${row.status}, seen now ${problems.length ? problems.map((p) => p.key).join(' ') : 'nothing'}, verified ${good.size}${notes.length ? `, notes: ${notes.slice(0, 8).join('; ')}` : ''}`);
   return { row, problems, told, pushed, notes, state: st };
 }
 
@@ -374,10 +417,21 @@ export async function loadDataHealth(query) {
 
 // ---- CLI ---------------------------------------------------------------------------------------------
 
+// The last health line of today's file, or yesterday's in the first minutes of a day.
+export function lastRecorderLine(dir, now) {
+  for (const t of [now, now - DAY]) {
+    const path = join(dir, `forceorder-health-${isoDay(t)}.ndjson`);
+    if (!existsSync(path)) continue;
+    const lines = readFileSync(path, 'utf8').trimEnd().split('\n');
+    for (const line of lines.slice(-5).reverse()) { try { return JSON.parse(line); } catch { /* a line still being written */ } }
+  }
+  return null;
+}
+
 async function fetchJsonLive(url, tries = 2) {
   for (let i = 0; i < tries; i++) {
     try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(12_000), headers: { 'User-Agent': 'fcs-data-watch/1' } });
+      const res = await fetch(url, { signal: AbortSignal.timeout(10_000), headers: { 'User-Agent': 'fcs-data-watch/1' } });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return await res.json();
     } catch (e) { if (i === tries - 1) throw e; }
@@ -395,9 +449,13 @@ const poster = (topic) => async ({ title, message, priority }) => {
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   const { d1 } = await import('./d1-client.mjs');
-  const env = process.env, topic = env.DATA_WATCH_PUSH !== 'off' && env.NTFY_TOPIC;
+  const env = process.env, muted = env.DATA_WATCH_PUSH === 'off';
   const hasD1 = env.CLOUDFLARE_ACCOUNT_ID && env.CLOUDFLARE_API_TOKEN && env.FCS_D1_DATABASE_ID;
-  runDataWatch({ fetchJson: fetchJsonLive, readUnits: readUnitsLive, query: hasD1 ? (sql, params) => d1(env, sql, params) : null, post: topic ? poster(topic) : null,
-    dataDir: env.DATA_WATCH_DIR || '/var/lib/fcs-data-watch', recorderFile: (now) => join(env.LIQUIDATION_DIR || '/var/lib/fcs-liquidations', `forceorder-health-${isoDay(now)}.ndjson`) })
-    .catch((e) => { console.error(`data-watch failed: ${e?.stack || e}`); process.exitCode = 1; });
+  // Short retries: an overloaded database must not hold up a look.
+  const query = hasD1 ? (sql, params) => d1(env, sql, params, { retryDelaysMs: [2000, 5000], overloadDelaysMs: [5000, 15000] }) : null;
+  // No topic and not muted is a fault: the push fails, is logged, and is tried again on every look.
+  const post = muted ? null : env.NTFY_TOPIC ? poster(env.NTFY_TOPIC) : async () => { throw new Error('NTFY_TOPIC is not set'); };
+  const recorderDir = env.LIQ_DATA_DIR || '/var/lib/fcs-liquidations';
+  runDataWatch({ fetchJson: fetchJsonLive, readUnits: readUnitsLive, query, post, dataDir: env.DATA_WATCH_DIR || '/var/lib/fcs-data-watch', recorderLast: (now) => lastRecorderLine(recorderDir, now) })
+    .then(() => process.exit(0), (e) => { console.error(`data-watch failed: ${e?.stack || e}`); process.exit(1); });
 }

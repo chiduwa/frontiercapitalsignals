@@ -641,11 +641,26 @@ export async function loadCellObservations(env, cell) {
 // with 200 to 340 refused requests a day on the host around those minutes, the
 // open-interest recorder's among them. Windows are still collected every run. A
 // verdict built on months of windows does not change within a few hours.
+// The time is written only when a whole pass has finished, so one that fails
+// part way is repeated on the next run and not six hours later.
 export const EVALUATE_EVERY_HOURS = 6;
+const EVALUATION_SOURCE = 'microstructure-evaluation';
 export async function evaluationDue(env, nowMs = Date.now()) {
-  const rows = await d1(env, "SELECT MAX(last_checked_at) AS at FROM research_registry WHERE family LIKE 'microstructure%'");
-  const last = Date.parse(rows[0]?.at);
+  let rows;
+  try {
+    rows = await d1(env, 'SELECT checked_at FROM data_health WHERE source = ?', [EVALUATION_SOURCE]);
+  } catch (e) {
+    if (/no such table/i.test(e.message)) return true; // before migration 0066: as it always was
+    throw e;
+  }
+  const last = Date.parse(rows[0]?.checked_at);
   return !Number.isFinite(last) || nowMs - last >= EVALUATE_EVERY_HOURS * 3_600_000 - 300_000;
+}
+export async function recordEvaluation(env, atIso, cells) {
+  try {
+    await d1(env, `INSERT OR REPLACE INTO data_health (source, checked_at, status, detail_json) VALUES (?, ?, 'ok', ?)`,
+      [EVALUATION_SOURCE, atIso, JSON.stringify({ method: METHOD_VERSION, cells })]);
+  } catch (e) { console.error('[microstructure] could not record the finished evaluation; the next run repeats it:', e.message); }
 }
 
 export async function loadMicrostructureRegistry(env) {
@@ -759,9 +774,11 @@ async function main() {
     console.log(`[microstructure] accumulated cells were tested less than ${EVALUATE_EVERY_HOURS}h ago; collected only`);
     return;
   }
+  const evaluationStart = new Date().toISOString();
   const cells = await loadCells(env);
   if (!cells.length) {
     console.log('[microstructure] no cell has two independent windows yet — nothing to test');
+    await recordEvaluation(env, evaluationStart, 0);
     return;
   }
   // Family size is the full width of the search, per family: every cell that
@@ -839,6 +856,7 @@ async function main() {
       familySizes[cell.family], dbNumber(result.medianEdgeBps), costPct, edge.decision, edge.reason, nowIso]);
   }
 
+  await recordEvaluation(env, evaluationStart, cells.length);
   console.log(`[microstructure] evaluated ${cells.length} cells: ${candidates} clear their family-corrected bar, ${promoted} newly confirmed out-of-sample, ${decayed} decayed`);
   if (!candidates) {
     console.log('[microstructure] NO cross-venue or perp-vs-spot lead/lag survives correction. That is a complete result, not a failure: these venues are arbitraged to within a second of each other.');
