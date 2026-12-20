@@ -86,15 +86,32 @@ export function levelAt(ref, scale, p, side, hours) {
   return ref * Math.exp((side === 'low' ? -1 : 1) * z * scale);
 }
 
-// bars: hourly { t, o, h, l, c }, any order. The coin's entry for the last CLOSED hour, or null with the reason thrown.
+// A poll just after the boundary may still be waiting for the exchange to
+// publish the close. Don't stamp the previous hour as a current observation.
+function checkedHours(bars, nowMs) {
+  const end=Math.floor(nowMs/HOUR)*HOUR, byTime=new Map();
+  for (const x of bars || []) {
+    if(!Number.isSafeInteger(x?.t) || x.t%HOUR) throw Error('unaligned hourly candle');
+    if(x.t>=end) continue;
+    if(![x.o,x.h,x.l,x.c].every(v=>finite(v)&&v>0) ||
+       x.h<Math.max(x.o,x.c) || x.l>Math.min(x.o,x.c)) throw Error('invalid hourly prices');
+    const old=byTime.get(x.t);
+    if(old && ['o','h','l','c'].some(key=>old[key]!==x[key])) throw Error('conflicting hourly candles');
+    byTime.set(x.t,x);
+  }
+  const b=[...byTime.values()].sort((a,b)=>a.t-b.t);
+  if(!b.length || b.at(-1).t+HOUR!==end) throw Error('latest closed hour missing');
+  return b;
+}
+const validFactors = f => Array.isArray(f) && f.length===24 && f.every(x=>finite(x)&&x>0);
+
+// bars: hourly { t, o, h, l, c }, any order. Never use an in-progress bar.
 export function coinMove(bars, nowMs, factors) {
-  const b = [...new Map((bars || []).filter((x) => x.c > 0 && x.t + HOUR <= nowMs).map((x) => [x.t, x])).values()].sort((x, y) => x.t - y.t);
-  const last = b.at(-1);
-  if (!last || nowMs - (last.t + HOUR) > 2 * HOUR) throw new Error('latest closed hour missing');
+  const b=checkedHours(bars,nowMs), last=b.at(-1);
   const w = b.slice(-EXPECTED_MOVE.bars);
   if (w.length < EXPECTED_MOVE.bars || w.some((x, i) => i && x.t !== w[i - 1].t + HOUR)) throw new Error('incomplete 30-day history');
   const scale = hourlyScale(w.map((x) => x.c)); if (!(scale > 0)) throw new Error('scale unavailable');
-  const asOf = last.t + HOUR, dayStart = Math.floor(nowMs / DAY) * DAY, today = b.filter((x) => x.t >= dayStart), s4 = scaleAhead(scale, factors, asOf, 4);
+  const asOf = last.t + HOUR, dayStart = Math.floor(nowMs / DAY) * DAY, today = b.filter((x) => x.t >= dayStart), s4 = scaleAhead(scale, validFactors(factors) ? factors : null, asOf, 4);
   return { asOf: new Date(asOf).toISOString(), ref: last.c, scale24: +scale.toFixed(6), scale4: finite(s4) ? +s4.toFixed(6) : null,
     day: today.length && today[0].t === dayStart ? { open: today[0].o, high: Math.max(...today.map((x) => x.h)), low: Math.min(...today.map((x) => x.l)) } : null };
 }
@@ -117,13 +134,14 @@ export async function buildExpectedMove(nowMs = Date.now(), { previous = null, b
   // Loaded here, not at the top: day-zones.mjs pulls in the whole site worker, which the host's phone card never needs.
   if (!binance || !hyperliquid) { const z = await import('./day-zones.mjs'); binance ||= z.binanceHourly; hyperliquid ||= z.hyperliquidHourly; }
   const old = previous?.version === EXPECTED_MOVE.version ? previous.hourFactors || {} : {}, factors = {}, bySymbol = {}, missing = [];
-  const age = (at) => (at ? nowMs - Date.parse(at) : Infinity);
+  const age = (at) => Date.parse(at)<=nowMs ? nowMs-Date.parse(at) : Infinity;
   for (let i = 0; i < coins.length; i += 5) await Promise.all(coins.slice(i, i + 5).map(async (symbol) => {
     let f = old[symbol], recent = null;
+    if (!validFactors(f?.v) || !finite(age(f.at))) f = null;
     if (!(age(f?.at) < EXPECTED_MOVE.factorDays * DAY) && !(age(f?.tried) < EXPECTED_MOVE.retryHours * HOUR)) {
       try {
         const y = await within(year(symbol, nowMs, { binance, hyperliquid }), left() * 0.7); recent = y.recent;
-        const v = hourFactors(y.bars.filter((x) => x.t + HOUR <= nowMs)); if (!v) throw new Error('too little history');
+        const v = hourFactors(checkedHours(y.bars, nowMs)); if (!validFactors(v)) throw new Error('too little history');
         f = { at: new Date(nowMs).toISOString(), v };
       } catch (e) { log(`expected move ${symbol}: hour factors not refreshed: ${e.message || e}`); if (f) f = { ...f, tried: new Date(nowMs).toISOString() }; }
     }

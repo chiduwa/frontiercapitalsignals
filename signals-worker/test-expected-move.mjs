@@ -120,3 +120,29 @@ test('the builder: 14 coins, one failure listed, factors once a day, kept when a
   assert.equal(none.coins.length, 0); assert.equal(none.missing.length, EXPECTED_MOVE_COINS.length);
   assert.ok(EXPECTED_MOVE.bars === 721);
 });
+
+test('only well-formed closed hours may set a forecast or its daily extremes',()=>{
+  const b=bars(724), latest=b.at(-2);
+  for(const change of [{h:latest.c/2},{l:latest.h*2},{l:0},{h:Infinity},{c:NaN},{o:-2},{t:latest.t+1}]){
+    const sample=b.slice(); sample[sample.length-2]={...latest,...change};
+    assert.throws(()=>coinMove(sample,NOW,null));
+  }
+  assert.throws(()=>coinMove([...b,{...latest,h:latest.h*2}],NOW,null),/conflicting/);
+  assert.equal(coinMove([...b,latest],NOW,null).ref,latest.c);
+  assert.throws(()=>coinMove(b.slice(0,-2),NOW,null),/latest closed hour/);
+  assert.throws(()=>coinMove(b.map(x=>({...x,t:x.t-1})),NOW,null));
+});
+test('one corrupt series is isolated and future or invalid factors are not reused',async()=>{
+  const b=bars(8800);
+  const old={at:new Date(NOW+DAY).toISOString(),v:Array(24).fill(2)};
+  const previous={version:EXPECTED_MOVE.version,hourFactors:{BTC:old,ETH:{at:new Date(NOW).toISOString(),v:[NaN]}}};
+  const r=await buildExpectedMove(NOW,{previous,coins:['BTC','ETH','SOL'],log:()=>{},
+    binance:async(s,from)=>{
+      if(NOW-from>60*DAY) throw Error('year unavailable');
+      const recent=b.filter(x=>x.t>=from);
+      if(s==='SOL') recent[100]={...recent[100],l:-1};
+      return recent;
+    },hyperliquid:async()=>[]});
+  assert.deepEqual(r.missing,['SOL']);
+  assert.ok(['BTC','ETH'].every(k=>r.bySymbol[k].scale24>0 && r.bySymbol[k].scale4===null));
+});

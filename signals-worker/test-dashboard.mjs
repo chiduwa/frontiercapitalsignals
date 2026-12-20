@@ -24,7 +24,8 @@
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { trendFor } from './scripts/market-trend.mjs';
-import { EVIDENCE as MOVE, reachChance } from './scripts/expected-move.mjs';
+import { evidence, reachChance } from './scripts/expected-move.mjs';
+const MOVE = evidence();
 
 let passed = 0;
 let failed = 0;
