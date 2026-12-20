@@ -795,7 +795,15 @@ async function main() {
   try { prices = await readJson(`${ORIGIN}/signals/api/prices`); } catch { prices = null; }
   if (wantData) checks.push(result('prices-endpoint', 'fail', !!prices && (!!prices.crypto || !!prices.stocks), 'the live price endpoint returned nothing usable'));
 
-  if (wantData && payload) checks.push(...checkPayload(payload, now));
+  if (wantData && payload) {
+    checks.push(...checkPayload(payload, now));
+    try {
+      const { checkTiming } = await import('./timing-health.mjs');
+      checks.push(...checkTiming(payload, now));
+    } catch (e) {
+      checks.push(result('timing-probe', 'fail', false, 'Could not verify the Timing panels. ' + e.message));
+    }
+  }
   if (wantPage && html && payload) checks.push(...await checkRender(html, payload, prices || { generated_at: new Date().toISOString(), crypto: {}, stocks: {} }));
   if (wantPage) checks.push(...await checkSitePages());
   if (wantPage) {

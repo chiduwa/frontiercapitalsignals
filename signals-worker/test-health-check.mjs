@@ -1,3 +1,4 @@
+import './test-timing-health.mjs';
 // Tests the health checker itself.
 //
 // A monitor nobody has tried to fool is not a monitor. Each case below is a

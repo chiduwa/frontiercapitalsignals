@@ -25,3 +25,7 @@ Run node --test test-range-context.mjs and node test-dashboard.mjs. Compare both
 ## Hourly comparison
 
 The expected-move panel shares its coin choice with the historical one. For the 14 coins with hourly evidence, the price box estimates a one-sided touch over four or 24 hours, anchored to the same completed hourly candle and expiry times as the table. Price ticks never move this reference. The comparison table uses the completed hourly candle. The 1-, 3- and 7-day medians always start at the UTC midnight close. Coins outside the hourly study keep their own daily figures. The calculator will not infer missing curves or carry targets between coins. See EXPECTED_MOVE.md for the model.
+
+## Monitoring
+
+The live data probe checks both Timing panels on every scheduled data health run. It checks all 14 hourly references against the hour of calculation, both volatility scales and the four target probability curves. The three-hour limit matches the calculator. It checks every daily symbol, all three sample counts and exactly dated return cutoffs for the 32 comparable markets. An entry at 01 UTC needs a completed offset candle at exit, so the latest eligible entry date is the snapshot date minus the horizon and two days. The daily probe allows three hours after UTC midnight for publication. Gaps name the affected coins in the existing health report. This read-only check has no permission to change trading decisions or learning history.
