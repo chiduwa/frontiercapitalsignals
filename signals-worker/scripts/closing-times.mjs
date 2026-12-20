@@ -122,7 +122,12 @@ async function load(symbol, hour, midnight, get, signal) {
     ? (await get('https://api-pub.bitfinex.com/v2/candles/trade:1D:tLEOUSD/hist?limit=450&end='+(midnight-1),signal))
         .map(([t,o,c,h,l])=>[t,o,h,l,c,0,t+DAY-1])
     : await get(base+'?'+query,signal);
-  return dailyBars(raw,midnight,hour);
+  const rows=dailyBars(raw,midnight,hour);
+  // A new listing can stamp a few hours of trading as a midnight-to-midnight
+  // candle. Without an earlier bar we cannot verify the first day's coverage.
+  if(raw.length<450) rows.shift();
+  if(!rows.length) throw Error('no confirmed full day');
+  return rows;
 }
 async function request(url,signal) {
   const res=await fetch(url,{signal:AbortSignal.any([signal,AbortSignal.timeout(7000)])});
@@ -140,7 +145,7 @@ export async function collectCloses({asOf,previous,get=request}) {
     while(index<list.length) {
       const i=index++;
       const [symbol,records]=list[i];
-      const saved=previous?.version===1 && previous.day===day && previous.assets?.find(a=>a.symbol===symbol);
+      const saved=previous?.revision===2 && previous.version===1 && previous.day===day && previous.assets?.find(a=>a.symbol===symbol);
       if(saved?.complete){ assets[i]=saved;continue; }
       const market=source(symbol);
       const spot=market==='Binance spot';
@@ -169,5 +174,5 @@ export async function collectCloses({asOf,previous,get=request}) {
     }
   }
   await Promise.all(Array.from({length:6},collect));
-  return JSON.parse(JSON.stringify({version:1,day,assets},(k,v)=>typeof v==='number'&&k!=='close'?round(v):v));
+  return JSON.parse(JSON.stringify({version:1,revision:2,day,assets},(k,v)=>typeof v==='number'&&k!=='close'?round(v):v));
 }

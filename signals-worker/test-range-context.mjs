@@ -163,3 +163,16 @@ test('per-day cache, budget, missing feeds and frozen evidence stay separate',as
   const next=await collectCloses({asOf:iso(now+2*DAY),previous:study,get});
   assert.equal(next.assets[0].position,null);
 });
+
+test('a short listing cannot use its opening stub as a full day',async()=>{
+  const get=async url=>{
+    if(!url.includes('MARSCOINUSDT')) throw Error('fixture only');
+    const off=Number(new URL(url).searchParams.get('timeZone'));
+    const raw=dailyFixture((24-off)%24).slice(-108);
+    raw[0][4]=99; // first day opened after midnight
+    return raw;
+  };
+  const study=await collectCloses({asOf:iso(now),get});
+  const stats=study.assets.find(a=>a.symbol==='MARSCOIN').periods[0].live.stats;
+  assert.equal(stats.events,stats.baseN);
+});
