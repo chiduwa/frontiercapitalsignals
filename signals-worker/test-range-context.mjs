@@ -176,3 +176,18 @@ test('a short listing cannot use its opening stub as a full day',async()=>{
   const stats=study.assets.find(a=>a.symbol==='MARSCOIN').periods[0].live.stats;
   assert.equal(stats.events,stats.baseN);
 });
+
+test('short-history HYPE and PIEVERSE use named current spot sources and remain range only',async()=>{
+  const get=async url=>{
+    if(url.includes('HYPEUSDT') && url.includes('data-api.binance.vision')) return dailyFixture().slice(-84);
+    if(url.includes('api.kucoin.com')) return {data:dailyFixture().slice(-180).reverse().map(([t,o,h,l,c])=>[t/1000,o,c,h,l])};
+    throw Error('fixture only');
+  };
+  const study=await collectCloses({asOf:iso(now),get});
+  for(const [sym,label] of [['HYPE','Binance spot'],['PIEVERSE','KuCoin spot']]){
+    const a=study.assets.find(a=>a.symbol===sym);
+    assert.equal(a.market,label);
+    assert.equal(a.position,20);
+    assert.ok(a.complete && a.periods.every(p=>p.live.stats===null && p.live.count===60));
+  }
+});

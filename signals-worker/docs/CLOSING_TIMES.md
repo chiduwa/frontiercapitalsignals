@@ -6,9 +6,9 @@ Open /signals/#panel-closeStudy. Read-only research. The daily range and returns
 
 The fixed cohort combines the eight tracked coins, E041 size leaders and December 19 market-cap leaders (excludes pegged coins), plus December 20 12:53 UTC highAccuracy crypto names. These 35 assets overlap. They were chosen at the end of the record and include survivors. See scripts/clock-study.json for the exact list. The file is the compact E065 export. Treat its dates and tested hours as frozen. Never overwrite the choices with the highest scores from the monitoring window.
 
-scripts/closing-times.mjs reads 450 public daily bars per needed hour. Binance USDT spot uses the timeZone option with the opposite offset to align a daily open to a UTC hour. HYPE and PIEVERSE use USD-M perpetual prices. LEO uses Bitfinex USD. These three have no profit estimate. A missing feed never borrows a different market. Daily bars can include intraday data gaps that the retrospective hourly check excluded. The supplementary hour monitor uses spot only. The midnight cutoff is the end of the previous UTC day. An offset series ends on the previous calendar date so that no later observation enters the run. Offset opens are deliberately taken from completed bars only, which adds reporting lag for the return series.
+scripts/closing-times.mjs reads 450 public daily bars per needed hour. Binance USDT spot uses the timeZone option with the opposite offset to align a daily open to a UTC hour. HYPE uses Binance spot and PIEVERSE uses KuCoin spot for current daily ranges. Their historical ranges used USD-M perpetual prices. LEO uses Bitfinex USD. These three have no profit estimate. A missing feed never borrows a different market. Daily bars can include intraday data gaps that the retrospective hourly check excluded. The supplementary hour monitor uses spot only. The midnight cutoff is the end of the previous UTC day. An offset series ends on the previous calendar date so that no later observation enters the run. Offset opens are deliberately taken from completed bars only, which adds reporting lag for the return series.
 
-The first successful refresh after midnight calculates each asset once. Same-day completed entries are reused. Failed feeds retry on subsequent builds. Requests are bounded by six workers, seven seconds each and a shared one-minute budget. Failed fresh reads leave the frozen comparisons visible and the missing current values blank. Bump version when changing definitions.
+The first successful refresh after midnight calculates each asset once. Same-day completed entries are reused. Failed feeds retry on subsequent builds. Requests are bounded by six workers, seven seconds each and a shared one-minute budget. Failed fresh reads leave the frozen comparisons visible and the missing current values blank. Bump the revision when changing definitions. New listings omit the first candle from short histories because trading can begin partway through the day.
 
 ## Interpretation
 
@@ -21,3 +21,7 @@ The first successful refresh after midnight calculates each asset once. Same-day
 ## Check
 
 Run node --test test-range-context.mjs and node test-dashboard.mjs. Compare both Worker copies with diff worker.js src/worker.js. Verify closeStudy.day, assets[].complete and each latest stats.through in the public API after refresh.
+
+## Hourly comparison
+
+The expected-move panel shares its coin choice with the historical one. For the 14 coins with hourly evidence, the price box estimates a one-sided touch over four or 24 hours, anchored to a fresh quote if available. The comparison table uses the completed hourly candle. The 1-, 3- and 7-day medians always start at the UTC midnight close. Coins outside the hourly study keep their own daily figures. The calculator will not infer missing curves or carry targets between coins. See EXPECTED_MOVE.md for the model.

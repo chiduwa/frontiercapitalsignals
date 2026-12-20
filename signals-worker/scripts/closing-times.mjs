@@ -110,15 +110,20 @@ export function skillDifference(rows, alternative, days) {
 }
 
 function source(symbol) {
-  return symbol==='LEO'?'Bitfinex USD':(['HYPE','PIEVERSE'].includes(symbol)?'Binance perpetual':'Binance spot');
+  return symbol==='LEO'?'Bitfinex USD':(symbol==='PIEVERSE'?'KuCoin spot':'Binance spot');
 }
 async function load(symbol, hour, midnight, get, signal) {
   const market=source(symbol);
   const offset=hour>12 ? 24-hour : -hour;
-  const base=market==='Binance perpetual'?'https://fapi.binance.com/fapi/v1/klines':'https://data-api.binance.vision/api/v3/klines';
+  const base='https://data-api.binance.vision/api/v3/klines';
   const query=new URLSearchParams({symbol:symbol+'USDT',interval:'1d',limit:'450',endTime:String(midnight-1)});
   if(hour) query.set('timeZone',offset);
-  const raw=market==='Bitfinex USD'
+  // Current daily readings use spot. HYPE has enough Binance spot history
+  // for the rolling medians but no 2023-24 clock sample. PIEVERSE uses KuCoin.
+  const raw=market==='KuCoin spot'
+    ? (await get('https://api.kucoin.com/api/v1/market/candles?type=1day&symbol=PIEVERSE-USDT&startAt='+(midnight-450*DAY)/1000+'&endAt='+(midnight/1000-1),signal))
+        .data.map(([ts,o,c,h,l])=>[+ts*1000,o,h,l,c,0,+ts*1000+DAY-1])
+    : market==='Bitfinex USD'
     ? (await get('https://api-pub.bitfinex.com/v2/candles/trade:1D:tLEOUSD/hist?limit=450&end='+(midnight-1),signal))
         .map(([t,o,c,h,l])=>[t,o,h,l,c,0,t+DAY-1])
     : await get(base+'?'+query,signal);
@@ -145,10 +150,10 @@ export async function collectCloses({asOf,previous,get=request}) {
     while(index<list.length) {
       const i=index++;
       const [symbol,records]=list[i];
-      const saved=previous?.revision===2 && previous.version===1 && previous.day===day && previous.assets?.find(a=>a.symbol===symbol);
+      const saved=previous?.revision===3 && previous.version===1 && previous.day===day && previous.assets?.find(a=>a.symbol===symbol);
       if(saved?.complete){ assets[i]=saved;continue; }
       const market=source(symbol);
-      const spot=market==='Binance spot';
+      const spot=market==='Binance spot' && symbol!=='HYPE';
       const hours=new Set([0]);
       if(spot) {
         hours.add(1);
@@ -174,5 +179,5 @@ export async function collectCloses({asOf,previous,get=request}) {
     }
   }
   await Promise.all(Array.from({length:6},collect));
-  return JSON.parse(JSON.stringify({version:1,revision:2,day,assets},(k,v)=>typeof v==='number'&&k!=='close'?round(v):v));
+  return JSON.parse(JSON.stringify({version:1,revision:3,day,assets},(k,v)=>typeof v==='number'&&k!=='close'?round(v):v));
 }

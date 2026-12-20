@@ -24,6 +24,7 @@
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { trendFor } from './scripts/market-trend.mjs';
+import { EVIDENCE as MOVE, reachChance } from './scripts/expected-move.mjs';
 
 let passed = 0;
 let failed = 0;
@@ -991,8 +992,8 @@ console.log('\n== the range-context panel describes the week without calling a d
   const rowText = (sym) => q(`[data-rc="${sym}"]`)?.textContent || '';
   check('the range-context panel renders without disrupting the page', view.pageErrors.length === 0 && Boolean(el), JSON.stringify(view.pageErrors));
   check('a deep link scrolls to the open panel once its data arrives', el?.open && view.scrollTargets.join(',') === 'panel-rangeContext');
-  check('it sits in the timing view, first, not on a board',
-    Boolean(el?.closest('[data-dashboard-view="timing"]')) && el.closest('.zone')?.querySelector('details[data-panel]') === el);
+  check('it sits in the timing view, right after the expected move, not on a board',
+    Boolean(el?.closest('[data-dashboard-view="timing"]')) && [...(el.closest('.zone')?.querySelectorAll('details[data-panel]') || [])].indexOf(el) === 1);
   check('every always-tracked coin gets a row',
     Boolean(el) && ['BTC', 'ETH', 'SOL', 'XRP', 'XLM', 'HYPE', 'HBAR', 'ARB'].every((sym) => q(`[data-rc="${sym}"]`)));
   const summary = q('summary')?.textContent || '';
@@ -1075,6 +1076,61 @@ console.log('\n== the range-context panel describes the week without calling a d
     check(`a range context that is ${label} renders as unavailable, inferring nothing`,
       v.pageErrors.length === 0 && Boolean(e?.querySelector('[data-rc-empty]')) && /UNAVAILABLE/.test(s)
       && Boolean(e?.querySelector('[data-rc-markets-empty]')) && !/CHOPPY|TIGHT|WIDE|NORMAL/.test(s), JSON.stringify(v.pageErrors));
+    v.dom.window.close();
+  }
+}
+
+// ---- expected move ------------------------------------------------------------
+// Distances and chances, never a direction. The calculator answers from the live
+// price when there is one, from the last hourly close when there is not, and
+// refuses when the reading is old.
+console.log('\n== the expected-move panel gives distances and chances, not a direction ==');
+{
+  const H = MOVE.horizons, hour = (ago) => new Date(Math.floor(NOW / 3.6e6) * 3.6e6 - ago * 3.6e6).toISOString();
+  const coin = (ref, scale24, o = {}) => ({ asOf: hour(0), ref, scale24, scale4: scale24 * 1.1, day: { open: ref * 0.99, high: ref * 1.02, low: ref * 0.97 }, ...o });
+  const expectedMove = { version: 'expected-move-v1', computedAt: iso(60000), source: 'Binance spot, hourly', coins: ['BTC', 'XLM', 'HYPE', 'TRX'], missing: ['ARB'],
+    bySymbol: { BTC: coin(64000, 0.03), XLM: coin(0.12, 0.04), HYPE: coin(66, 0.05, { scale4: null, day: null }), TRX: coin(0.28, 0.01, { asOf: hour(9) }) }, hourFactors: {},
+    curves: Object.fromEntries(['4', '24'].map((h) => [h, { low: H[h].low_cdf, high: H[h].high_cdf }])),
+    evidence: { experiment: 'E064', test: H['24'].test, rates: { 4: H['4'].test_rates, 24: H['24'].test_rates }, min: { 4: H['4'].test_min, 24: H['24'].test_min }, max: { 4: H['4'].test_max, 24: H['24'].test_max } } };
+  const daily={version:1,day:'2026-12-20',assets:['BTC','XLM','HYPE','TRX','DOT'].map(symbol=>({
+    symbol,market:'Binance spot',close:1,position:30,periods:[1,3,7].map(days=>({history:{days,hour:null}}))
+  }))};
+  const view = await render({ ...payload(), closeStudy:daily, expectedMove }, { hash: '#panel-expectedMove' });
+  const el = view.doc.getElementById('panel-expectedMove'), text = el?.textContent || '';
+  const cell = (c, k) => el?.querySelector(`[data-em="${c}"] [data-em-cell="${k}"]`)?.textContent || '';
+  check('the expected-move panel renders open, first in the timing view, without a page error', view.pageErrors.length === 0 && Boolean(el?.open)
+    && el.closest('.zone')?.querySelector('details[data-panel]') === el, JSON.stringify(view.pageErrors));
+  const lo = 64000 * Math.exp(-H['24'].low_cdf[79] * 0.03), hi = 64000 * Math.exp(H['24'].high_cdf[79] * 0.03);
+  check('the 1 day in 5 pair is the price times the tested quantiles', cell('BTC', '24-20').startsWith(`${Math.round(lo).toLocaleString('en-US')} to ${Math.round(hi).toLocaleString('en-US')}`), cell('BTC', '24-20'));
+  check('a small-price coin keeps four figures', /^0\.1\d{3} to 0\.1\d{3}/.test(cell('XLM', '24-20')), cell('XLM', '24-20'));
+  check('a coin without an hour factor shows no 4-hour numbers, and no invented day range', cell('HYPE', '4-20') === '\u2014' && cell('HYPE', '24-20') !== '\u2014');
+  check('an old reading is marked stale and a missing coin is named', /stale/.test(el?.querySelector('[data-em="TRX"] th')?.textContent || '') && /1 STALE/.test(text) && /NO DATA: ARB/.test(text));
+  check('it never calls a side', !/\bBUY\b|\bSELL\b|bullish|bearish|safe leverage|guarantee/i.test(text) && el.querySelectorAll('.dir-arrow').length === 0);
+  check('it says what it is not, with the record beside it', text.includes('It does not say which way price goes') && text.includes('0 of 20 simple direction rules') && /18% to 22%/.test(text), text.match(/coin by coin[^)]*/)?.[0]);
+  const type = (c, v) => { const sel = view.doc.getElementById('emCoin'), inp = view.doc.getElementById('emPrice'), ev = (n) => new view.dom.window.Event(n, { bubbles: true });
+    sel.value = c; sel.dispatchEvent(ev('change')); inp.value = v; inp.dispatchEvent(ev('input')); return view.doc.getElementById('emAnswer').textContent; };
+  check('it opens on XLM and asks for a price', view.doc.getElementById('emCoin')?.value === 'XLM' && /Type a price/.test(view.doc.getElementById('emAnswer')?.textContent || ''));
+  const up = type('XLM', String(0.12 * Math.exp(H['24'].high_cdf[79] * 0.04)));
+  check('a price at the 1 in 5 level is answered as 20% in 24 hours', /last hourly close/.test(up) && /20% within 24 hours/.test(up) && /above/.test(up), up);
+  check("very distant lower targets report the tail bin on both horizons", (type("XLM","0.10").match(/under 1%/g)||[]).length===2);
+  const down = type('XLM', '$0.114'); check('a lower price uses the lower side, and the 4-hour chance is the smaller one', /below/.test(down)
+    && parseInt(view.doc.querySelector('[data-em-c4]').textContent.replace('under ', ''), 10) <= parseInt(view.doc.querySelector('[data-em-c24]').textContent, 10), down);
+  const wantLive = reachChance(Math.abs(Math.log(60000 / LIVE_TICK.crypto.BTC.price)) / 0.03, H['24'].low_cdf), live = type('BTC', '60,000');
+  check('with a live price the distance is measured from it', /the live price/.test(live) && live.includes(`${Math.round(100 * wantLive)}% within 24 hours`), live);
+  check('far prices are never zero and junk is refused', /under 1%/.test(type('BTC', '1000000')) && /above zero/.test(type('BTC', 'abc')) && /above zero/.test(type('BTC', '-5')));
+  check('a stale coin is refused, not answered', /too old/.test(type('TRX', '0.3')));
+  check('partial numbers and invalid grouping are rejected', /above zero/.test(type('BTC','10junk')) && /above zero/.test(type('BTC','0,05')));
+  check('hourly and daily selectors agree',view.doc.getElementById('close-coin').value==='BTC');
+  const lower=view.doc.getElementById('close-coin');
+  lower.value='DOT';lower.dispatchEvent(new view.dom.window.Event('change',{bubbles:true}));
+  check('a daily-only coin clears another coin’s target and cannot show a borrowed chance',
+    view.doc.getElementById('emCoin').value==='DOT' && view.doc.getElementById('emPrice').disabled &&
+    !view.doc.getElementById('emPrice').value && !el.querySelector('[data-em-c24]') && !el.querySelector('[data-em-current]'));
+  type('XLM', '<img src=x>'); check('typed text is never markup', el.querySelectorAll('img').length === 0);
+  view.dom.window.close();
+  for (const [label, em] of [['absent', undefined], ['empty', { version: 'expected-move-v1', coins: [], bySymbol: {}, missing: ['BTC'] }]]) {
+    const v = await render({ ...payload(), expectedMove: em }, { settleMs: 1200 }), e = v.doc.getElementById('panel-expectedMove');
+    check(`an expected move that is ${label} renders as unavailable`, v.pageErrors.length === 0 && Boolean(e?.querySelector('[data-em-empty]')) && !e.querySelector('#emPrice'), JSON.stringify(v.pageErrors));
     v.dom.window.close();
   }
 }
