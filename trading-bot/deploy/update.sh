@@ -91,6 +91,7 @@ if ! sudo -u "$RUN_USER" node --check "$STAGE_DIR/trading-bot/src/index.mjs" >"$
    || ! sudo -u "$RUN_USER" node --check "$STAGE_DIR/signals-worker/scripts/burst-watch.mjs" >>"$TEST_LOG" 2>&1 \
    || ! sudo -u "$RUN_USER" node --check "$STAGE_DIR/signals-worker/scripts/levels-watch.mjs" >>"$TEST_LOG" 2>&1 \
    || ! sudo -u "$RUN_USER" node --check "$STAGE_DIR/signals-worker/scripts/setups.mjs" >>"$TEST_LOG" 2>&1 \
+   || ! sudo -u "$RUN_USER" node --check "$STAGE_DIR/signals-worker/scripts/expected-move.mjs" >>"$TEST_LOG" 2>&1 \
    || ! sudo -u "$RUN_USER" node --check "$STAGE_DIR/signals-worker/scripts/sim-watch.mjs" >>"$TEST_LOG" 2>&1 \
    || ! sudo -u "$RUN_USER" node --test "$STAGE_DIR/signals-worker/test-recorders.mjs" \
       "$STAGE_DIR/signals-worker/test-live-scan-delivery.mjs" \
@@ -112,6 +113,7 @@ if ! sudo -u "$RUN_USER" node --check "$STAGE_DIR/trading-bot/src/index.mjs" >"$
       "$STAGE_DIR/signals-worker/test-burst-watch.mjs" \
       "$STAGE_DIR/signals-worker/test-levels-watch.mjs" \
       "$STAGE_DIR/signals-worker/test-setups.mjs" \
+      "$STAGE_DIR/signals-worker/test-expected-move.mjs" \
       "$STAGE_DIR/signals-worker/test-sim-watch.mjs" >>"$TEST_LOG" 2>&1; then
   log "GUARDRAIL TESTS FAILED on staged ${TARGET:0:7} — live checkout was not changed"
   sed -n '1,40p' "$TEST_LOG" | while IFS= read -r line; do log "  $line"; done

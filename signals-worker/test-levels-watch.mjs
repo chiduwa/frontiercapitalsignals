@@ -2,12 +2,13 @@
 // card / settle / touch cycle against a simulated Binance market.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, readdirSync, writeFileSync, appendFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { COINS, CFG, ewmaSigma, localExtrema, volumeNodes, nearest, inWindow, namedLevels, reachProb, ladderFor, coinCard,
-  formatCard, formatTouches, settleLadder, splitMessage, runLevels } from './scripts/levels-watch.mjs';
+  formatCard, formatTouches, settleLadder, splitMessage, runLevels, shadowLadder, ladderLoss } from './scripts/levels-watch.mjs';
+import { evidence } from './scripts/expected-move.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const EV = JSON.parse(readFileSync(join(here, 'scripts', 'levels-evidence.json'), 'utf8'));
@@ -82,6 +83,8 @@ test('ladder levels sit at ref x exp(z x sigma) and settle on the day high/low',
   assert.ok(Math.abs(lad['24h'].buy50 - 100 * Math.exp(EV.ladder.quantiles['24h'].low['0.5'] * 0.04)) < 1e-12);
   assert.ok(lad['24h'].buy20 < lad['24h'].buy50 && lad['24h'].buy50 < 100 && lad['24h'].sell80 > lad['24h'].sell50);
   assert.ok(lad['7d'].buy20 < lad['24h'].buy20);
+  assert.ok(Math.abs(lad['24h'].buy05 - 100 * Math.exp(EV.ladder.quantiles['24h'].low_cdf[4] * 0.04)) < 1e-12);       // 1 day in 20
+  assert.ok(lad['24h'].buy05 < lad['24h'].buy20 && lad['24h'].sell95 > lad['24h'].sell80);
   assert.deepEqual(settleLadder(lad['24h'], lad['24h'].buy50, 100.1), { b50: true, b20: false, s50: false, s80: false });
 });
 
@@ -222,6 +225,42 @@ test('job: card once a day, ladders match an independent calculation, touches on
     assert.equal(settled.filter((x) => x.horizon === '24h').length, COINS.length * 7);
     assert.equal(new Set(settled.map((x) => `${x.coin}|${x.issueDay}|${x.horizon}`)).size, settled.length);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the expected move is scored silently beside the live levels, which do not change, and each row is written once', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lvl-sh-'));
+  try {
+    const mk = market(), p = poster(), run = (t) => { mk.setNow(t); return runLevels({ fetchJson: mk.fetchJson, post: p.post, dataDir: dir, evidence: EV, now: t, log: () => {} }); };
+    let r = await run(at('2026-12-17'));
+    const t0 = Date.parse('2026-12-17T00:00:00Z'), r2 = Array.from({ length: 720 }, (_, k) => Math.log(mk.P('BTC', t0 - k * HOUR) / mk.P('BTC', t0 - (k + 1) * HOUR)) ** 2);
+    const mean = (n) => r2.slice(0, n).reduce((a, b) => a + b) / n, move = Math.sqrt(8 * (mean(24) + mean(168) + mean(720))), H = evidence().horizons['24'], ref = mk.P('BTC', t0);
+    const h = r.state.history.find((x) => x.coin === 'BTC');
+    assert.equal(h.ref, ref);
+    assert.ok(Math.abs(h.shadow.buy20 / (ref * Math.exp(-H.low_cdf[79] * move)) - 1) < 1e-12); assert.ok(Math.abs(h.shadow.sell50 / (ref * Math.exp(H.high_cdf[49] * move)) - 1) < 1e-12);
+    assert.deepEqual(r.state.cards.BTC.ladder, h.ladder['24h']);                                // touches use the live levels
+    const text = p.sent.map((m) => m.message).join('\n');
+    assert.match(text, /^BTC [\d,]+ \(1 day in 20: -\d+\.\d% or \+\d+\.\d%\)$/m); assert.doesNotMatch(text, /shadow|expected move|E064/i);
+    assert.ok(JSON.parse(readFileSync(join(dir, 'cards-2026-12.ndjson'), 'utf8').split('\n')[0]).cards.every((c) => c.shadow.buy50 < c.ref));   // on file before the day is known
+
+    // the run on the 18th stops after writing its rows, before saving: the state is rolled back and a half line is left behind
+    const before = readFileSync(join(dir, 'state.json'), 'utf8'); await run(at('2026-12-18'));
+    writeFileSync(join(dir, 'state.json'), before); appendFileSync(join(dir, 'shadow24-2026-12.ndjson'), '{"coin":"BT');
+    r = await run(at('2026-12-18', '00:18'));
+    const rows = (f) => readFileSync(join(dir, f), 'utf8').split('\n').flatMap((l) => { try { return l ? [JSON.parse(l)] : []; } catch { return []; } });
+    assert.equal(rows('settled-2026-12.ndjson').length, COINS.length); assert.equal(r.state.record.n24, COINS.length);
+    const sh = rows('shadow24-2026-12.ndjson'); assert.equal(sh.length, COINS.length);
+    const b = mk.dayBar('BTC', t0), x = sh.find((y) => y.coin === 'BTC');
+    assert.deepEqual([x.low, x.high], [b[3], b[2]]); assert.deepEqual(x.hits.shadow, settleLadder(x.shadow, b[3], b[2]));
+    assert.ok(Math.abs(x.loss.live - ladderLoss(x.live, x.ref, b[3], b[2])) < 1e-15 && x.loss.shadow > 0);
+    r = await run(at('2026-12-19')); assert.equal(rows('shadow24-2026-12.ndjson').length, 2 * COINS.length);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('ladderLoss is the pinball loss of the four levels; no shadow when the history is short or broken', () => {
+  const l = { buy50: 98, buy20: 95, sell50: 102, sell80: 106 }, ln = Math.log, pin = (y, f, q) => Math.max(q * (y - f), (q - 1) * (y - f));
+  const want = (pin(ln(100 / 97), ln(100 / 98), 0.5) + pin(ln(100 / 97), ln(100 / 95), 0.8) + pin(0, ln(1.02), 0.5) + pin(0, ln(1.06), 0.8)) / 4;
+  assert.ok(Math.abs(ladderLoss(l, 100, 97, 99.5) - want) < 1e-15);
+  assert.equal(shadowLadder(100, Array.from({ length: 300 }, () => ({ c: 100 }))), null); assert.equal(shadowLadder(100, null), null);
 });
 
 test('job: a card split in parts resends only the part that failed', async () => {

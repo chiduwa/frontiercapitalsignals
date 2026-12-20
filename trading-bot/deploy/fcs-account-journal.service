@@ -12,7 +12,10 @@ WorkingDirectory=/opt/fcs/account-journal
 # Reuse the existing read-enabled Binance and D1 credentials. The journal
 # sends GET requests only; no order endpoint exists in its code.
 EnvironmentFile=/etc/fcs-trading-bot.env
-EnvironmentFile=/etc/fcs-spot-bot.env
+# Optional ("-"): the Binance spot account is closed (Kwame, 2026-12-19), so this file may be removed.
+EnvironmentFile=-/etc/fcs-spot-bot.env
+# Skips the closed spot account. Remove this line if a spot account is ever opened again.
+Environment=JOURNAL_SPOT=off
 ExecStart=/usr/bin/flock --exclusive --wait 890 /run/lock/fcs-account-journal-runtime.lock /usr/bin/node src/index.mjs
 TimeoutStartSec=900
 

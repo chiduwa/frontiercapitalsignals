@@ -75,6 +75,15 @@ test('configuration defaults to the bot-reserved provenance prefixes and tracked
   assert.equal(config.maxAlgoPollsPerSymbol, 25);
 });
 
+test('JOURNAL_SPOT=off leaves the closed spot account out and keeps futures, even with a spot key present', () => {
+  const config = loadConfig({ ...baseEnv, JOURNAL_SPOT: 'off' }, 1_800_000_000_000);
+  assert.equal(config.spot, null);
+  assert.equal(config.futures.market, 'futures');
+  assert.ok(loadConfig(baseEnv, 1_800_000_000_000).spot);
+  const unit = readFileSync(new URL('../../trading-bot/deploy/fcs-account-journal.service', import.meta.url), 'utf8');
+  assert.match(unit, /^Environment=JOURNAL_SPOT=off$/m);
+});
+
 test('open futures position snapshots preserve exchange facts and abstain on provenance', () => {
   const observedAt = '2026-09-09T12:00:00.000Z';
   const position = normalizeFuturesPosition({

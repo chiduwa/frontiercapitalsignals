@@ -49,7 +49,8 @@ export function loadConfig(env = process.env, nowMs = Date.now()) {
   }
 
   const futuresCredentials = credentialPair(env, 'BINANCE_API_KEY', 'BINANCE_API_SECRET');
-  const spotCredentials = credentialPair(env, 'BINANCE_SPOT_API_KEY', 'BINANCE_SPOT_API_SECRET');
+  // JOURNAL_SPOT=off: the spot account is closed (Kwame, 2026-12-19), so its key is refused and must not fail the futures sync.
+  const spotCredentials = env.JOURNAL_SPOT === 'off' ? null : credentialPair(env, 'BINANCE_SPOT_API_KEY', 'BINANCE_SPOT_API_SECRET');
   if (!futuresCredentials && !spotCredentials) {
     throw new Error('at least one Binance key/secret pair is required');
   }

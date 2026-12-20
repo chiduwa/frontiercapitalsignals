@@ -30,6 +30,7 @@ import { loadHierarchicalHealth } from './hierarchical-research.mjs';
 import { loadTournamentHealth } from './model-tournament-io.mjs';
 import { loadBigMoveWatch } from './big-move-watch-io.mjs';
 import { buildDayZones } from './day-zones.mjs';
+import { buildExpectedMove } from './expected-move.mjs';
 import { buildMarketTrend } from './market-trend.mjs';
 import { loadDecouplingWatch } from './decoupling-watch-io.mjs';
 import { loadCoinRotation } from './coin-rotation-io.mjs';
@@ -299,6 +300,15 @@ if (FCS_D1_DATABASE_ID) {
     if (payload.dayZones.missing.length) console.warn(`day zones: no zone for ${payload.dayZones.missing.join(', ')}`);
   } catch (error) {
     console.error('day zones unavailable:', error.message);
+  }
+  // How far each of 14 coins is likely to trade in the next 4 and 24 hours, and
+  // the curves the page uses to answer "what is the chance it reaches $X?"
+  // (scripts/expected-move.mjs, lab E064). Size only, never a direction.
+  try {
+    payload.expectedMove = await buildExpectedMove(Date.now(), { previous: previousPayload && previousPayload.expectedMove });
+    if (payload.expectedMove.missing.length) console.warn(`expected move: no reading for ${payload.expectedMove.missing.join(', ')}`);
+  } catch (error) {
+    console.error('expected move unavailable:', error.message);
   }
   // Moving averages for BTC and the total crypto market cap, where each is
   // heading, and what they have and have not predicted (scripts/market-trend.mjs).

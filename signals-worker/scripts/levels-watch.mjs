@@ -14,6 +14,11 @@
 //  - The four v1 trade tests found no reliable edge. A v2 price touch guarantees neither execution nor a reversal.
 // So the card gives price levels and odds; the touch push says a coin has reached its "1 day in 5" level for the day.
 //
+// 2026-12-20 (lab E064): each coin's line now says the move only 1 day in 20 beats, from the same method and the same quantiles.
+// A second method, the expected move (expected-move.mjs), is scored silently beside the 24-hour levels in shadow24-YYYY-MM.ndjson.
+// It had 2.1% lower error on these nine coins at 00:00 UTC in 2024-26. It replaces nothing until it wins on days still to come
+// and Kwame says so (lab experiments/E064-closing-times-one-metric/FORWARD.md).
+//
 // Runs every 10 minutes (:08). First run after 00:00 UTC sends the card and settles the previous cards' ladders, so the
 // card carries its own running record. No D1 writes, no orders.
 //
@@ -23,6 +28,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync, renameSync, exi
 import { join, dirname } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { setupSection } from './setups.mjs';
+import { hourlyScale, levelAt } from './expected-move.mjs';
 
 const DAY = 86_400_000, HOUR = 3_600_000;
 const FAPI = 'https://fapi.binance.com';
@@ -136,7 +142,23 @@ export function ladderFor(ref, s, Q) {
   const L = (z) => ref * Math.exp(z * s);
   const out = {};
   for (const h of ['24h', '7d']) out[h] = { buy50: L(Q[h].low['0.5']), buy20: L(Q[h].low['0.2']), sell50: L(Q[h].high['0.5']), sell80: L(Q[h].high['0.8']) };
+  // the 24-hour move beaten on 1 day in 20, each side (2024-26: 2.6% to 5.6% of days on these coins)
+  out['24h'].buy05 = L(Q['24h'].low_cdf[4]); out['24h'].sell95 = L(Q['24h'].high_cdf[94]);
   return out;
+}
+
+// The same four 24-hour levels from the expected move. Scored, never shown. Null on any problem: the card does not depend on it.
+export function shadowLadder(ref, hourly) {
+  try {
+    const m = hourlyScale(hourly.slice(-721).map((x) => x.c)); if (!(m > 0)) return null;
+    const at = (p, side) => levelAt(ref, m, p, side, 24);
+    return { method: 'expected-move-v1', scale: m, buy50: at(0.5, 'low'), buy20: at(0.2, 'low'), sell50: at(0.5, 'high'), sell80: at(0.2, 'high') };
+  } catch { return null; }
+}
+// Pinball loss of four levels against the day's low and high, in log points: lower is better. Lab E064's loss4.
+export function ladderLoss(l, ref, lo, hi) {
+  const pin = (y, f, q) => (y >= f ? q * (y - f) : (q - 1) * (y - f)), d = Math.max(0, Math.log(ref / lo)), u = Math.max(0, Math.log(hi / ref));
+  return (pin(d, Math.log(ref / l.buy50), 0.5) + pin(d, Math.log(ref / l.buy20), 0.8) + pin(u, Math.log(l.sell50 / ref), 0.5) + pin(u, Math.log(l.sell80 / ref), 0.8)) / 4;
 }
 
 export function coinCard(coin, daily, hourly, ev) {
@@ -150,7 +172,7 @@ export function coinCard(coin, daily, hourly, ev) {
     watched.push({ key: k, level: L, dist: d, p24: reachProb(d, side, Q['24h'][side === 'down' ? 'low_cdf' : 'high_cdf']),
       p7: reachProb(d, side, Q['7d'][side === 'down' ? 'low_cdf' : 'high_cdf']) });
   }
-  return { coin, issueDay: nl.issueDay, ref: nl.ref, s: nl.s, ladder: lad, watched };
+  return { coin, issueDay: nl.issueDay, ref: nl.ref, s: nl.s, ladder: lad, watched, shadow: shadowLadder(nl.ref, hourly) };
 }
 
 // ---- wording --------------------------------------------------------------------------------------
@@ -168,7 +190,7 @@ const pc = (p) => `${Math.round(100 * p)}%`;
 
 export function cardLines(c) {
   const a = c.ladder['24h'], w = c.ladder['7d'];
-  const lines = [`${c.coin} ${fmtP(c.ref)} (daily move ${(100 * (Math.exp(c.s) - 1)).toFixed(1)}%)`,
+  const lines = [`${c.coin} ${fmtP(c.ref)} (1 day in 20: -${(100 * (1 - a.buy05 / c.ref)).toFixed(1)}% or +${(100 * (a.sell95 / c.ref - 1)).toFixed(1)}%)`,
     ` today lower ${fmtP(a.buy50)} | ${fmtP(a.buy20)}  upper ${fmtP(a.sell50)} | ${fmtP(a.sell80)}`,
     ` 7 days lower ${fmtP(w.buy50)} | ${fmtP(w.buy20)}  upper ${fmtP(w.sell50)} | ${fmtP(w.sell80)}`];
   // the same price named twice (a swing high that is also last week's high) is shown once with both names
@@ -288,27 +310,37 @@ export async function runLevels({ fetchJson, post, dataDir, evidence, now = Date
     // settle earlier cards: 24h ladders of their own day, 7-day ladders once all 7 days have closed. Each entry is settled
     // once (its flag is stored), so the running record counts every ladder exactly once even when a run is retried.
     const rec = state.record || { since: today, n24: 0, b50: 0, b20: 0, s50: 0, s80: 0, n7: 0, w: { b50: 0, b20: 0, s50: 0, s80: 0 } };
-    const month = join(dataDir, `settled-${today.slice(0, 7)}.ndjson`);
+    // One row per ladder even if a run stops between writing a row and saving the state: rows already on file are not written again.
+    const once = (name) => {
+      const file = join(dataDir, `${name}-${today.slice(0, 7)}.ndjson`), id = (r) => `${r.coin}|${r.issueDay}|${r.horizon || ''}`, seen = new Set();
+      const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
+      for (const l of text.split('\n')) { try { if (l) seen.add(id(JSON.parse(l))); } catch { /* a half-written last line */ } }
+      if (post && text && !text.endsWith('\n')) appendFileSync(file, '\n');
+      return (row) => { if (!post || seen.has(id(row))) return; seen.add(id(row)); appendFileSync(file, JSON.stringify(row) + '\n'); };
+    };
+    const settledRow = once('settled'), shadowRow = once('shadow24');
     for (const [coin, d] of Object.entries(dailyBy)) {
       const byDay = new Map(d.map((x) => [isoDay(x.t), x]));
       for (const h of state.history.filter((x) => x.coin === coin)) {
         if (!h.settled24 && byDay.has(h.issueDay)) {
           const bar = byDay.get(h.issueDay); h.settled24 = settleLadder(h.ladder['24h'], bar.l, bar.h);
           rec.n24++; for (const k of ['b50', 'b20', 's50', 's80']) rec[k] += h.settled24[k] ? 1 : 0;
-          if (post) appendFileSync(month, JSON.stringify({ coin, issueDay: h.issueDay, horizon: '24h', ...h.settled24 }) + '\n');
+          settledRow({ coin, issueDay: h.issueDay, horizon: '24h', ...h.settled24 });
+          if (h.shadow) shadowRow({ coin, issueDay: h.issueDay, ref: h.ref, low: bar.l, high: bar.h, live: h.ladder['24h'], shadow: h.shadow,
+            hits: { live: h.settled24, shadow: settleLadder(h.shadow, bar.l, bar.h) }, loss: { live: ladderLoss(h.ladder['24h'], h.ref, bar.l, bar.h), shadow: ladderLoss(h.shadow, h.ref, bar.l, bar.h) } });
         }
         const days = Array.from({ length: 7 }, (_, i) => isoDay(Date.parse(h.issueDay + 'T00:00:00Z') + i * DAY));
         if (!h.settled7 && days.every((x) => byDay.has(x))) {
           const bars = days.map((x) => byDay.get(x));
           h.settled7 = settleLadder(h.ladder['7d'], Math.min(...bars.map((b) => b.l)), Math.max(...bars.map((b) => b.h)));
           rec.n7++; for (const k of ['b50', 'b20', 's50', 's80']) rec.w[k] += h.settled7[k] ? 1 : 0;
-          if (post) appendFileSync(month, JSON.stringify({ coin, issueDay: h.issueDay, horizon: '7d', ...h.settled7 }) + '\n');
+          settledRow({ coin, issueDay: h.issueDay, horizon: '7d', ...h.settled7 });
         }
       }
     }
     const cutoff = isoDay(Date.parse(today + 'T00:00:00Z') - 30 * DAY);
     state.history = state.history.filter((x) => !(x.settled24 && x.settled7) && x.issueDay >= cutoff);
-    for (const c of cards) if (!state.history.some((x) => x.coin === c.coin && x.issueDay === c.issueDay)) state.history.push({ coin: c.coin, issueDay: c.issueDay, ladder: c.ladder });
+    for (const c of cards) if (!state.history.some((x) => x.coin === c.coin && x.issueDay === c.issueDay)) state.history.push({ coin: c.coin, issueDay: c.issueDay, ref: c.ref, ladder: c.ladder, shadow: c.shadow || undefined });
     state.record = rec;
     if (cards.length) {
       const supplement = Object.keys(state.cards).length > 0;
