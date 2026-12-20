@@ -636,6 +636,18 @@ export async function loadCellObservations(env, cell) {
   }));
 }
 
+// Re-testing reads every observation ever stored (831,592 rows by 2026-12-20),
+// and doing it on each 15-minute run was the largest load on D1: 830 s a day,
+// with 200 to 340 refused requests a day on the host around those minutes, the
+// open-interest recorder's among them. Windows are still collected every run. A
+// verdict built on months of windows does not change within a few hours.
+export const EVALUATE_EVERY_HOURS = 6;
+export async function evaluationDue(env, nowMs = Date.now()) {
+  const rows = await d1(env, "SELECT MAX(last_checked_at) AS at FROM research_registry WHERE family LIKE 'microstructure%'");
+  const last = Date.parse(rows[0]?.at);
+  return !Number.isFinite(last) || nowMs - last >= EVALUATE_EVERY_HOURS * 3_600_000 - 300_000;
+}
+
 export async function loadMicrostructureRegistry(env) {
   return new Map((await d1(env, `SELECT hypothesis, status, discovered_at, discovery_effect, oos_checks, status_changed_at
     FROM research_registry WHERE family LIKE 'microstructure%'`)).map((r) => [r.hypothesis, r]));
@@ -743,6 +755,10 @@ async function main() {
     allErrors.length ? allErrors.join(' | ').slice(0, 900) : null, METHOD_VERSION]);
 
   // --- evaluate ------------------------------------------------------------
+  if (!await evaluationDue(env)) {
+    console.log(`[microstructure] accumulated cells were tested less than ${EVALUATE_EVERY_HOURS}h ago; collected only`);
+    return;
+  }
   const cells = await loadCells(env);
   if (!cells.length) {
     console.log('[microstructure] no cell has two independent windows yet — nothing to test');

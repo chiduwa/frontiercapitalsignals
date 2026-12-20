@@ -48,6 +48,8 @@ export const CACHE_KEY = 'signals:latest';
 // allows anyway.
 export const LIVE_PRICE_CACHE_KEY = 'signals:live-prices';
 const LIVE_PRICE_CACHE_SECONDS = 60;
+// 1.5x, the same identity band the daily-history match uses.
+const LIVE_PRICE_MAX_LOG_GAP = Math.log(1.5);
 // How long the live-price value SURVIVES in KV, as distinct from how long it is
 // considered fresh enough to serve without refetching (LIVE_PRICE_CACHE_SECONDS
 // above). These were the same number, which quietly broke the thing this whole
@@ -5060,8 +5062,8 @@ export function isRetryableFetchError(e) {
 // The key comes from COINGECKO_API_KEY in Node, i.e. the Actions jobs. The
 // Worker has no `process` and no such secret, so its /api/prices call stays
 // keyless on purpose: it refetches about once a minute, the Demo plan caps
-// calls per month, and that budget belongs to the build. Binance.US serves
-// most of those live ticks anyway.
+// calls per month, and that budget belongs to the build. Binance's global
+// book serves most of those live ticks anyway (binanceGlobalTicker24hr).
 export function coingeckoHeaders(key = (typeof process !== 'undefined' && process.env && process.env.COINGECKO_API_KEY) || '') {
   return key ? { 'x-cg-demo-api-key': key } : {};
 }
@@ -5301,23 +5303,9 @@ export async function coingeckoSimplePrice(ids) {
   return out;
 }
 
-// Binance.US: a second, independent live-price source for /api/prices, so
-// neither provider alone carries the full displayed-symbol set every
-// cache cycle. See LIVE_PRICE_CACHE_KEY's docs — CoinGecko rate-limiting
-// Cloudflare's shared egress IPs is what made that cache necessary; this
-// doesn't remove the need for it (KV's expirationTtl floor is 60s
-// regardless of provider), but it cuts CoinGecko's own share of that
-// traffic and adds headroom as the tracked universe grows. Binance.US, not
-// Binance.com: the latter is geo-blocked (HTTP 451) from this project's
-// infra, already confirmed live elsewhere in this codebase (archive.mjs's
-// Binance.US backfill integration) — reimplemented independently here
-// rather than imported from archive.mjs, since worker.js is the engine
-// every other script imports FROM, never the reverse.
-const BINANCE_US_BASE = 'https://api.binance.us/api/v3';
-
 // Binance GLOBAL market data, after all — user-requested 2026-08-31.
 //
-// The comment directly above is still true of api.binance.com: every one
+// api.binance.com itself stays out of reach: every one
 // of its hosts is geo-blocked from this project's infra, re-confirmed the
 // same day (api.binance.com, api1.binance.com, api-gcp.binance.com,
 // fapi.binance.com — all HTTP 451). What had been missed is that Binance
@@ -5343,14 +5331,11 @@ const BINANCE_US_BASE = 'https://api.binance.us/api/v3';
 //
 // Read-only and unauthenticated by design: this host serves market data
 // only, so it can never be used for the trading-bot's order flow (that
-// stays on its own authenticated endpoint). Binance.US remains the
-// fallback for live /api/prices ticks so an outage on one venue is not an
-// outage on the dashboard.
+// stays on its own authenticated endpoint).
 export const BINANCE_GLOBAL_BASE = 'https://data-api.binance.vision/api/v3';
 
-// Which base symbols have a live USDT pair on Binance GLOBAL. Same
-// contract as binanceUsTradablePairs: never throws in the caller's face
-// beyond a normal fetch rejection, returns a Set of base assets.
+// Which base symbols have a live USDT pair on Binance global, as a Set of base
+// assets. Rejects only when the fetch itself does.
 export async function binanceGlobalTradablePairs() {
   const j = await fetchJson(`${BINANCE_GLOBAL_BASE}/exchangeInfo`);
   const set = new Set();
@@ -5358,6 +5343,22 @@ export async function binanceGlobalTradablePairs() {
     if (s.status === 'TRADING' && s.quoteAsset === 'USDT' && s.baseAsset) set.add(s.baseAsset.toUpperCase());
   }
   return set;
+}
+
+// Last price and 24h change for a batch of base symbols on Binance global. One
+// unlisted pair fails the whole batch, so callers pass only symbols the hourly
+// build has just read daily bars for. A zero price is not a price.
+export async function binanceGlobalTicker24hr(baseSymbols) {
+  if (!baseSymbols.length) return {};
+  const pairs = [...new Set(baseSymbols.map((s) => `${s.toUpperCase()}USDT`))]; // a repeated pair is refused too (two AERO listings, 2026-12-20)
+  const j = await fetchJson(`${BINANCE_GLOBAL_BASE}/ticker/24hr?type=MINI&symbols=${encodeURIComponent(JSON.stringify(pairs))}`);
+  const out = {};
+  for (const t of Array.isArray(j) ? j : []) {
+    if (!t.symbol || !t.symbol.endsWith('USDT')) continue;
+    const price = parseFloat(t.lastPrice), open = parseFloat(t.openPrice);
+    if (price > 0) out[t.symbol.slice(0, -4)] = { price, chg24h: open > 0 ? (price / open - 1) * 100 : null };
+  }
+  return out;
 }
 
 // Hourly (or any-interval) bars for one base symbol from Binance global.
@@ -5586,42 +5587,6 @@ export async function fetchCryptoDailyHistories(qualifying, binanceGlobalPairs, 
     if (!out[i]) out[i] = { _error: 'no daily-history supplier answered', _item: qualifying[i] };
   }
   return { histories: out, sources };
-}
-
-// Which base symbols have a live, actively-trading USDT pair on Binance.US
-// right now. Computed once per hourly build (see buildPayload), not per
-// live-price request — the result rides in the KV payload so /api/prices
-// never needs its own discovery call. Never throws: an empty Set just
-// means every crypto symbol falls back to CoinGecko, same as before this
-// existed.
-export async function binanceUsTradablePairs() {
-  const j = await fetchJson(`${BINANCE_US_BASE}/exchangeInfo`);
-  const set = new Set();
-  for (const s of (j && j.symbols) || []) {
-    if (s.status === 'TRADING' && s.quoteAsset === 'USDT' && s.baseAsset) set.add(s.baseAsset.toUpperCase());
-  }
-  return set;
-}
-
-// Live price + 24h change for a batch of base symbols already confirmed
-// tradable on Binance.US (see binanceUsTradablePairs) — mirrors
-// coingeckoSimplePrice's shape/contract exactly (never throws on a bad
-// symbol, just omits it) so the /api/prices route can treat both sources
-// interchangeably.
-export async function binanceUsTicker24hr(baseSymbols) {
-  if (!baseSymbols.length) return {};
-  const pairs = baseSymbols.map((s) => `${s.toUpperCase()}USDT`);
-  const url = `${BINANCE_US_BASE}/ticker/24hr?symbols=${encodeURIComponent(JSON.stringify(pairs))}`;
-  const j = await fetchJson(url);
-  const out = {};
-  for (const t of Array.isArray(j) ? j : []) {
-    if (!t.symbol || !t.symbol.endsWith('USDT')) continue;
-    const base = t.symbol.slice(0, -4);
-    const price = parseFloat(t.lastPrice);
-    const chg24h = parseFloat(t.priceChangePercent);
-    if (Number.isFinite(price)) out[base] = { price, chg24h: Number.isFinite(chg24h) ? chg24h : null };
-  }
-  return out;
 }
 
 export async function getGlobal() {
@@ -6438,7 +6403,7 @@ export async function buildPayload(env, reliability, reliabilityByHorizon, moveS
   const nowIso = new Date().toISOString();
   const overrides = parseTrefisOverrides(env && env.TREFIS_OVERRIDES);
 
-  const [cryptoR, globalR, fngR, trendR, fundR, stocksR, overviewR, valR, benchR, binR, binGlobalR, binPerpR] = await Promise.allSettled([
+  const [cryptoR, globalR, fngR, trendR, fundR, stocksR, overviewR, valR, benchR, binGlobalR, binPerpR] = await Promise.allSettled([
     getCryptoMarkets(),
     getGlobal(),
     getFearGreed(),
@@ -6455,23 +6420,17 @@ export async function buildPayload(env, reliability, reliabilityByHorizon, moveS
     // ticker, relabeled to the stable `symbol` name before use since the
     // two differ (e.g. yahoo 'DX-Y.NYB' -> symbol 'DXY').
     pool(BENCHMARK_SYMBOLS, 3, (b) => yahooDaily(b.yahoo, '6mo').then((r) => ({ ...r, symbol: b.symbol }))),
-    binanceUsTradablePairs(),
     // One extra request per build, and the thing that lets tier 1 of
-    // fetchCryptoDailyHistories know which coins it can even ask for. Distinct
-    // from binanceUsTradablePairs above: that one is the US venue and drives
-    // the live-price split, this one is the global data mirror and drives
-    // daily history. The two listings differ substantially, so neither
-    // substitutes for the other.
+    // fetchCryptoDailyHistories know which coins it can even ask for.
     binanceGlobalTradablePairs(),
     binanceGlobalPerpBases()
   ]);
 
   const trending = trendR.status === 'fulfilled' ? trendR.value : new Set();
   const funding = fundR.status === 'fulfilled' ? fundR.value : {};
-  const binanceUsSymbols = binR.status === 'fulfilled' ? [...binR.value] : [];
   // Never throws in the caller's face: a failed discovery call just means tier
   // 1 is empty this build and every coin falls through to Yahoo/CoinGecko,
-  // i.e. degraded but not broken — same contract binanceUsSymbols has.
+  // i.e. degraded but not broken.
   const binanceGlobalPairs = binGlobalR.status === 'fulfilled' ? binGlobalR.value : new Set();
   const binancePerps = binPerpR.status === 'fulfilled' ? binPerpR.value : new Set();
 
@@ -6517,6 +6476,7 @@ export async function buildPayload(env, reliability, reliabilityByHorizon, moveS
   // otherwise shows up only as an unexplained coverage drop; this names which
   // one stopped answering.
   const cryptoDailyBySource = {};
+  let binanceSpotSymbols = [];
   if (cryptoR.status === 'fulfilled' && Array.isArray(cryptoR.value)) {
     const raw = cryptoR.value;
     for (const c of raw) {
@@ -6646,6 +6606,7 @@ export async function buildPayload(env, reliability, reliabilityByHorizon, moveS
     cryptoDailyTotal = histories.length;
     cryptoDailyOk = histories.filter(h => h && !h._error).length;
     for (const s of historySources) if (s) cryptoDailyBySource[s] = (cryptoDailyBySource[s] || 0) + 1;
+    binanceSpotSymbols = qualifying.filter((c, i) => historySources[i] === 'binance').map((c) => (c.symbol || '').toUpperCase());
 
     const btcIdx = qualifying.findIndex(c => c.id === 'bitcoin');
     const btcCloses = btcIdx >= 0 && histories[btcIdx] && !histories[btcIdx]._error ? histories[btcIdx].closes : null;
@@ -6795,7 +6756,6 @@ export async function buildPayload(env, reliability, reliabilityByHorizon, moveS
       fear_greed: fngR.status === 'fulfilled' && !!fngR.value,
       trending: trendR.status === 'fulfilled',
       funding: fundR.status === 'fulfilled',
-      binance_us: binR.status === 'fulfilled' && binanceUsSymbols.length > 0,
       binance_global: binGlobalR.status === 'fulfilled' && binanceGlobalPairs.size > 0,
       binance_perps: binPerpR.status === 'fulfilled' && binancePerps.size > 0,
       valuation_ok: valR.status === 'fulfilled' ? valR.value.ok : 0,
@@ -6844,11 +6804,9 @@ export async function buildPayload(env, reliability, reliabilityByHorizon, moveS
       for (const sym of syms) if (dailyRangeStats[sym]) out[sym] = dailyRangeStats[sym];
       return Object.keys(out).length ? out : null;
     })(),
-    // Which crypto symbols /api/prices can live-tick from Binance.US
-    // instead of CoinGecko (see binanceUsTradablePairs) — computed once
-    // here per hourly build so the live-price route never needs its own
-    // discovery call.
-    binanceUsSymbols,
+    // Which crypto symbols /api/prices may tick from Binance by ticker: only
+    // those whose Binance series this build matched to the coin's own price.
+    binanceSpotSymbols,
     sources: {
       crypto: 'CoinGecko (top 100 by market cap, daily history per coin) + trending list',
       derivatives: 'CoinGecko aggregated derivatives (funding rate + open interest, highest-OI perpetual market per asset)',
@@ -6914,7 +6872,7 @@ export function mergeLivePrices(payload, live) {
         : r.price,
       analyzed_at: r.analysis && r.analysis.analyzed_at ? r.analysis.analyzed_at : payload.generated_at
     };
-    const out = { ...r, analysis, price: tick.price, price_at: live.generated_at };
+    const out = { ...r, analysis, price: tick.price, price_at: tick.copied_from || live.generated_at };
     if (tick.chg24h != null) out.chg24h = tick.chg24h;
     // rangePos is a pure function of price against the build's own low/high,
     // so it can be kept honest at the new price. Anything needing recomputed
@@ -6937,7 +6895,8 @@ export function mergeLivePrices(payload, live) {
     stocks: section(payload.stocks, live.stocks),
     // The model layer's own age is unchanged and still reported by
     // generated_at; this says how fresh the numbers on screen actually are.
-    prices_generated_at: live.generated_at
+    prices_generated_at: live.generated_at,
+    ...(live.feed ? { prices_feed: live.feed } : {})
   };
 }
 
@@ -7405,7 +7364,7 @@ export function dueDayZoneAlerts(dayZones, prices, nowIso, fired = {}, lowQuotes
   for (const [symbol, z] of Object.entries(dayZones.bySymbol)) {
     if (!(z?.open > 0)) continue;
     const key = side => `${dayZones.date}|${symbol}|${side}`;
-    const topPrice = Number(prices?.[symbol]?.price);
+    const topPrice = prices?.[symbol]?.copied_from === undefined ? Number(prices?.[symbol]?.price) : NaN;
     if (hour >= DAY_ZONE_ALERT_FROM_UTC_HOUR && z.top > 0 && Number.isFinite(topPrice) && topPrice >= z.top && !fired[key('top')]) {
       const volume = dayZoneVolumeGroup(z, nowIso);
       due.push({ symbol, minutesLeft, side: 'top', stage: 'at', stateKey: key('top'), claims: [key('top')],
@@ -7702,8 +7661,11 @@ async function getCachedLivePrices(env) {
 }
 
 export function isLivePriceFresh(payload, nowMs = Date.now()) {
-  if (!payload || !payload.generated_at) return false;
-  return (nowMs - new Date(payload.generated_at).getTime()) < LIVE_PRICE_CACHE_SECONDS * 1000;
+  // fetched_at, not generated_at: a failed fetch carries the build's older time,
+  // and reading that as "expired" would hit a struggling source on every request.
+  const at = payload && (payload.fetched_at || payload.generated_at);
+  if (!at) return false;
+  return (nowMs - new Date(at).getTime()) < LIVE_PRICE_CACHE_SECONDS * 1000;
 }
 
 async function putCachedLivePrices(env, body) {
@@ -11194,7 +11156,7 @@ export async function buildLivePrices(env, cached) {
   //
   // Free in subrequest terms, which is the constraint this route is written
   // against: both crypto providers take the whole symbol list in ONE batched
-  // call (coingeckoSimplePrice, binanceUsTicker24hr), so this adds rows, not
+  // call (coingeckoSimplePrice, binanceGlobalTicker24hr), so this adds rows, not
   // fetches. Equities deliberately stay on the two boards — yahooQuote is one
   // call per symbol, and the route's 50-subrequest headroom is reasoned
   // against that 20-symbol ceiling.
@@ -11208,43 +11170,52 @@ export async function buildLivePrices(env, cached) {
   const cryptoIdToSymbol = new Map(cryptoRows.filter(r => r.id).map(r => [r.id, r.symbol]));
   const stockSymbols = [...new Set(stockRows.map(r => r.symbol))];
 
-  // Split the crypto live-tick load across two independent providers
-  // (see binanceUsTradablePairs' docs) instead of sending every
-  // displayed symbol to CoinGecko alone: whichever symbols have a
-  // confirmed-tradable Binance.US USDT pair (computed once at build
-  // time, cached_provider list travels in the KV payload) go there;
-  // everything else — mostly longer-tail alts Binance.US doesn't list
-  // — still goes to CoinGecko, just a smaller batch than before.
-  const binanceUsSet = new Set(cached.binanceUsSymbols || []);
-  const binanceSymbols = [...cryptoIdToSymbol.values()].filter(s => binanceUsSet.has(s));
-  const geckoIds = [...cryptoIdToSymbol.entries()].filter(([, s]) => !binanceUsSet.has(s)).map(([id]) => id);
-
-  const [cryptoPricesById, binancePrices, stockResults] = await Promise.all([
+  // Binance's global book first, for coins the build matched to their Binance
+  // series. CoinGecko by id serves the rest and anything Binance missed.
+  // Until 2026-12-20 the first source was Binance.US, whose thin books showed
+  // last trades up to 11% off (EIGEN) and one price of zero (ORCA).
+  const buildPrice = new Map(cryptoRows.map(r => [r.symbol, r.price]));
+  // Prices travel by ticker. Two coins that share one and trade at different
+  // prices cannot both be served, so each keeps its own hourly price.
+  const shared = new Set(cryptoRows.filter(r => r.price > 0 && Math.abs(r.price / buildPrice.get(r.symbol) - 1) > 0.05).map(r => r.symbol));
+  for (const [id, s] of [...cryptoIdToSymbol]) if (shared.has(s)) cryptoIdToSymbol.delete(id);
+  const spotSet = new Set(cached.binanceSpotSymbols || []);
+  const spot = await binanceGlobalTicker24hr([...cryptoIdToSymbol.values()].filter(s => spotSet.has(s)))
+    .catch((error) => { console.error('Binance live prices failed, asking CoinGecko:', error.message); return {}; });
+  // Matched by ticker, so a print far from this coin's own last price is not trusted.
+  for (const [symbol, tick] of Object.entries(spot)) {
+    const ref = buildPrice.get(symbol);
+    if (ref > 0 && Math.abs(Math.log(tick.price / ref)) > LIVE_PRICE_MAX_LOG_GAP) delete spot[symbol];
+  }
+  const geckoIds = [...cryptoIdToSymbol.entries()].filter(([, s]) => !spot[s]).map(([id]) => id);
+  const [gecko, stockResults] = await Promise.all([
     coingeckoSimplePrice(geckoIds).catch(() => ({})),
-    binanceUsTicker24hr(binanceSymbols).catch(() => ({})),
     pool(stockSymbols, 10, (s) => yahooQuote(s))
   ]);
 
   const crypto = {};
   for (const [id, symbol] of cryptoIdToSymbol) {
-    if (binanceUsSet.has(symbol)) {
-      if (binancePrices[symbol]) crypto[symbol] = binancePrices[symbol];
-    } else if (cryptoPricesById[id]) {
-      crypto[symbol] = cryptoPricesById[id];
-    }
+    if (spot[symbol]) crypto[symbol] = spot[symbol];
+    else if (gecko[id] && gecko[id].price > 0) crypto[symbol] = gecko[id];
   }
   const stocks = {};
   for (const r of stockResults) {
-    if (r && !r._error) stocks[r.symbol] = { price: r.price, chg24h: r.chg24h };
+    if (r && !r._error && r.price > 0) stocks[r.symbol] = { price: r.price, chg24h: r.chg24h };
   }
-  // Fall back to the hourly build's own price/chg24h for anything the
-  // live fetch missed (rate-limited, thin/renamed id, Yahoo hiccup) —
-  // still real data, just not freshly ticked, rather than a gap the
-  // dashboard has to guess how to render.
-  for (const r of cryptoRows) if (!crypto[r.symbol] && r.price != null) crypto[r.symbol] = { price: r.price, chg24h: r.chg24h };
-  for (const r of stockRows) if (!stocks[r.symbol] && r.price != null) stocks[r.symbol] = { price: r.price, chg24h: r.chg24h };
+  const live = Object.keys(crypto).length, builtAt = cached.generated_at || null;
+  // Anything no source answered keeps the hourly build's price, marked as a
+  // copy with the time it was true, so nothing downstream takes it for a tick.
+  for (const r of cryptoRows) if (!crypto[r.symbol] && r.price != null && !shared.has(r.symbol)) crypto[r.symbol] = { price: r.price, chg24h: r.chg24h, copied_from: builtAt };
+  for (const r of stockRows) if (!stocks[r.symbol] && r.price != null) stocks[r.symbol] = { price: r.price, chg24h: r.chg24h, copied_from: builtAt };
 
-  return { crypto, stocks, generated_at: new Date().toISOString() };
+  const now = new Date().toISOString(), total = Object.keys(crypto).length;
+  const copied = Object.keys(crypto).filter((s) => crypto[s].copied_from !== undefined);
+  // generated_at is what the page, the scalp view and the health check read as
+  // "how old are these prices". When most of them are copies the honest answer
+  // is the build's time: before this, a full outage of both sources still said
+  // "just now" (measured 2026-12-20 17:52 UTC, all 37 prices an hour old).
+  return { crypto, stocks, generated_at: total && live < total / 2 && builtAt ? builtAt : now, fetched_at: now,
+    feed: { live, total, binance: Object.keys(spot).length, copied } };
 }
 
 // ----------------------------- SCALPING VIEW --------------------------------
@@ -11547,7 +11518,7 @@ export function updateSessionExtremes(prev, prices, nowIso) {
   const merge = (table, assetClass) => {
     for (const [symbol, tick] of Object.entries(table || {})) {
       const price = tick && tick.price;
-      if (!Number.isFinite(price) || price <= 0) continue;
+      if (!Number.isFinite(price) || price <= 0 || tick.copied_from !== undefined) continue; // an old price is not a new tick
       const key = `${assetClass}|${symbol}`;
       const cur = next[key];
       next[key] = cur

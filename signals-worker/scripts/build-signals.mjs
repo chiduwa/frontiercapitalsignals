@@ -36,6 +36,7 @@ import { loadDecouplingWatch } from './decoupling-watch-io.mjs';
 import { loadCoinRotation } from './coin-rotation-io.mjs';
 import { loadLowcapWatch } from './lowcap-watch-io.mjs';
 import { loadExhaustion } from './exhaustion-io.mjs';
+import { loadDataHealth } from './data-watch.mjs';
 import { loadProfitGrowth, loadCompanyProfitMetrics } from './profit-growth.mjs';
 
 const { CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, FCS_KV_NAMESPACE_ID, FCS_D1_DATABASE_ID, TREFIS_OVERRIDES, GITHUB_EVENT_NAME, FORCE_REFRESH, NTFY_TOPIC } = process.env;
@@ -309,6 +310,14 @@ if (FCS_D1_DATABASE_ID) {
     if (payload.expectedMove.missing.length) console.warn(`expected move: no reading for ${payload.expectedMove.missing.join(', ')}`);
   } catch (error) {
     console.error('expected move unavailable:', error.message);
+  }
+  // What the trading host's data watch last found (scripts/data-watch.mjs). Read
+  // here so the health check can page when the watch itself goes quiet.
+  try {
+    payload.dataHealth = await loadDataHealth((sql) => d1(env, sql));
+  } catch (error) {
+    payload.dataHealth = { status: 'unavailable' };
+    console.error('data health unavailable:', error.message);
   }
   // Moving averages for BTC and the total crypto market cap, where each is
   // heading, and what they have and have not predicted (scripts/market-trend.mjs).

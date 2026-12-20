@@ -284,11 +284,8 @@ function stubbedFetch(url) {
       total_volumes: cryptoDailyVol.map((v, i) => [Math.floor(Date.now()/86400000)*86400000 - (209-i)*86400000, v])
     });
   }
-  // Binance.US live-price split (/api/prices) — BTC/ETH resolve here
-  // instead of CoinGecko's /simple/price below; chainlink is deliberately
-  // left off this fixture so at least one displayed symbol still exercises
-  // the CoinGecko path, same "one symbol proves the fallback still works"
-  // discipline the solana omission uses for the hourly-build-price fallback.
+  // Binance global ticks for /api/prices: BTC/ETH resolve here. Chainlink is
+  // left off on purpose so one displayed symbol still exercises CoinGecko.
   if (u.includes('/exchangeInfo')) {
     return ok({ symbols: [
       { symbol: 'BTCUSDT', status: 'TRADING', baseAsset: 'BTC', quoteAsset: 'USDT' },
@@ -298,8 +295,8 @@ function stubbedFetch(url) {
   }
   if (u.includes('/ticker/24hr')) {
     return ok([
-      { symbol: 'BTCUSDT', lastPrice: '64000.50', priceChangePercent: '3.2' },
-      { symbol: 'ETHUSDT', lastPrice: '1900.10', priceChangePercent: '-1.1' }
+      { symbol: 'BTCUSDT', lastPrice: '64000.50', openPrice: '62000.00' },
+      { symbol: 'ETHUSDT', lastPrice: '1900.10', openPrice: '1920.00' }
     ]);
   }
   if (u.includes('/global')) return ok({ data: { total_market_cap: { usd: 2.3e12 }, market_cap_change_percentage_24h_usd: 1.5, market_cap_percentage: { btc: 52.1 } } });
@@ -3494,11 +3491,49 @@ const solRow = built.crypto.breakout.concat(built.crypto.breakdown).find(r => r.
 check('an asset rejected for missing trustworthy daily history is not reintroduced by the live-price layer', !solRow && !pricesBody.crypto.SOL);
 check('stock live prices keyed by symbol with numeric price + chg24h', [...displayedStockSymbols].every(sym => pricesBody.stocks[sym] && typeof pricesBody.stocks[sym].price === 'number' && typeof pricesBody.stocks[sym].chg24h === 'number'));
 
-console.log('\n== api: live prices split across two providers (Binance.US + CoinGecko), see binanceUsTradablePairs ==');
-check('build-time Binance.US discovery only counts actively-trading USDT pairs, not a BUSD-quoted one', built.binanceUsSymbols.includes('BTC') && built.binanceUsSymbols.includes('ETH') && !built.binanceUsSymbols.includes('LINK'), JSON.stringify(built.binanceUsSymbols));
-check('health flags whether the Binance.US discovery call actually succeeded', built.health.binance_us === true);
-if (pricesBody.crypto.BTC) check('BTC live price came from the Binance.US ticker fixture, not CoinGecko\'s', pricesBody.crypto.BTC.price === 64000.5, JSON.stringify(pricesBody.crypto.BTC));
-if (pricesBody.crypto.LINK) check('LINK (no Binance.US pair in this fixture) still resolves via the CoinGecko fallback path', typeof pricesBody.crypto.LINK.price === 'number', JSON.stringify(pricesBody.crypto.LINK));
+console.log('\n== api: live prices say where they came from and how old they are (2026-12-20) ==');
+{
+  const row = (symbol, id, price) => ({ symbol, id, price, chg24h: 1 });
+  const BUILT = '2026-12-20T16:52:59.896Z';
+  const base = { generated_at: BUILT, binanceSpotSymbols: ['BTC', 'ETH', 'ORCA'], stocks: { breakout: [row('AAPL', null, 200)] },
+    crypto: { breakout: [row('BTC', 'bitcoin', 64000), row('ETH', 'ethereum', 1890), row('LINK', 'chainlink', 14)], breakdown: [], favorites: [] } };
+  const real = globalThis.fetch;
+  const run = async (payload, routes) => {
+    globalThis.fetch = (u) => { const k = Object.keys(routes).find((x) => String(u).includes(x)); return k ? Promise.resolve({ ok: true, status: 200, json: async () => routes[k] }) : Promise.reject(new Error('down')); };
+    try { return await mod.buildLivePrices({}, payload); } finally { globalThis.fetch = real; }
+  };
+  const tick = (s, last, open) => ({ symbol: s + 'USDT', lastPrice: String(last), openPrice: String(open) });
+  const good = await run(base, { 'data-api.binance.vision': [tick('BTC', 64100, 62000), tick('ETH', 1900, 1920)], '/simple/price': { chainlink: { usd: 14.35, usd_24h_change: 2 } } });
+  check('Binance serves the coins the build matched to it, CoinGecko the rest', good.crypto.BTC.price === 64100 && good.crypto.LINK.price === 14.35 && good.feed.live === 3 && good.feed.binance === 2, JSON.stringify(good.feed));
+  check('the 24h change comes from the same ticker', Math.abs(good.crypto.BTC.chg24h - (64100 / 62000 - 1) * 100) < 1e-9);
+  check('a live feed is stamped now', Date.now() - Date.parse(good.generated_at) < 60000 && good.feed.copied.length === 0);
+  const down = await run(base, {});
+  check('with every source down the prices are the build\'s, and so is their time', down.generated_at === BUILT && down.crypto.BTC.price === 64000 && down.crypto.BTC.copied_from === BUILT && down.feed.live === 0, JSON.stringify(down.feed));
+  check('a failed fetch is still remembered as a fetch, so a struggling source is not hit on every request', mod.isLivePriceFresh(down) && !mod.isLivePriceFresh({ ...down, fetched_at: new Date(Date.now() - 90000).toISOString() }));
+  check('copied prices never become today\'s high or low', Object.keys(mod.updateSessionExtremes(null, down, '2026-12-20T17:52:00Z').bySymbol).length === 0);
+  const merged = mod.mergeLivePrices(base, down);
+  check('a copied price keeps its own time on the row', merged.crypto.breakout[0].price_at === BUILT && merged.prices_generated_at === BUILT);
+  const part = await run(base, { 'data-api.binance.vision': [tick('BTC', 64100, 62000), tick('ETH', 1900, 1920)] });
+  check('one missing coin is marked without ageing the rest', part.crypto.LINK.copied_from === BUILT && part.feed.copied.join() === 'LINK' && Date.now() - Date.parse(part.generated_at) < 60000);
+  const orca = { ...base, crypto: { breakout: [row('ORCA', 'orca', 0.99), row('BTC', 'bitcoin', 64000)], breakdown: [] } };
+  const odd = await run(orca, { 'data-api.binance.vision': [tick('ORCA', 0, 1), tick('BTC', 6410, 6400)], '/simple/price': { orca: { usd: 1.01 }, bitcoin: { usd: 64050 } } });
+  check('a zero price and a price ten times off are both refused, and CoinGecko answers by id', odd.crypto.ORCA.price === 1.01 && odd.crypto.BTC.price === 64050, JSON.stringify(odd.crypto));
+  const twice = { ...base, crypto: { breakout: [row('BTC', 'bitcoin', 64000), row('BTC', 'bitcoin-two', 64000)], breakdown: [] } };
+  let asked = '';
+  globalThis.fetch = (u) => { if (String(u).includes('binance')) asked = decodeURIComponent(String(u)); return Promise.reject(new Error('down')); };
+  try { await mod.buildLivePrices({}, twice); } finally { globalThis.fetch = real; }
+  const clash = { ...base, binanceSpotSymbols: ['BTC', 'AERO'], crypto: { breakout: [row('BTC', 'bitcoin', 64000), row('AERO', 'aero', 0.4)], breakdown: [row('AERO', 'other-aero', 0.9)] } };
+  let clashAsked = '', clashed;
+  globalThis.fetch = (u) => { clashAsked += decodeURIComponent(String(u)); return Promise.reject(new Error('down')); };
+  try { clashed = await mod.buildLivePrices({}, clash); } finally { globalThis.fetch = real; }
+  check('two coins with one ticker and different prices get no live price at all', !('AERO' in clashed.crypto) && !/AERO|aero/.test(clashAsked), JSON.stringify(clashed.crypto));
+  const kept = mod.mergeLivePrices(clash, clashed);
+  check('and each keeps its own hourly price', kept.crypto.breakout[1].price === 0.4 && kept.crypto.breakdown[0].price === 0.9, JSON.stringify([kept.crypto.breakout[1], kept.crypto.breakdown[0]]));
+  check('a coin listed twice is asked for once (Binance refuses the whole list otherwise)', asked.split('BTCUSDT').length === 2, asked);
+  const zone = { date: '2026-12-20', bySymbol: { BTC: { open: 60000, top: 63000, bottom: 50000, upLog: 0.05, downLog: 0.05 } } };
+  check('an old copied price cannot fire a near-high push', mod.dueDayZoneAlerts(zone, { BTC: { price: 64000 } }, '2026-12-20T19:00:00Z').length === 1 && mod.dueDayZoneAlerts(zone, { BTC: { price: 64000, copied_from: BUILT } }, '2026-12-20T19:00:00Z').length === 0);
+}
+check('the build lists only coins whose Binance series it matched', Array.isArray(built.binanceSpotSymbols));
 
 console.log('\n== api: live prices, second call within the window reuses the cache (CoinGecko/Yahoo rate-limit guard) ==');
 const pricesResp2 = await worker.fetch(new Request('https://x.com/signals/api/prices'), pricesEnv, ctx);

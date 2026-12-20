@@ -1,0 +1,42 @@
+# Data watch
+
+Asked for by Kwame on 2026-12-20: "put systems/measures in place to ensure that we always get accurate and timely data else our models might be useless."
+
+## What the audit found (2026-12-20)
+
+| Area | Finding |
+|---|---|
+| Stored daily history | Sound. 14 coins, 90 of 90 days, closes within 0.6% of Binance |
+| Ticker mix-ups | None in 187 coins. The daily-history match already checks price |
+| Site live prices | Wrong or old. Binance.US last trades up to 11% off, one price of zero, and at 17:52 UTC all 37 were an hour old but stamped "now" |
+| Host jobs | Nobody watched them. The account journal failed 1,403 times in two weeks in silence |
+| Database | 200 to 340 refused requests a day on the host, most of them around the microstructure job's full re-read every 15 minutes |
+
+## What is in place
+
+1. **Live prices** (`worker.js`, `buildLivePrices`). Binance's global book first, CoinGecko by coin id for the rest. A zero price or one more than 1.5 times away is refused. A price nobody answered keeps `copied_from`, and when most are copies `/api/prices` reports the build's time. Copies never set the day's high or low and never fire a push.
+2. **Data watch** (`scripts/data-watch.mjs`, `fcs-data-watch.timer`, every 10 minutes on the host).
+
+   | Group | Checks | Limit |
+   |---|---|---|
+   | jobs | every scheduled job finished a good run recently | per job, `JOBS` |
+   | exchanges | Binance futures, Binance spot, OKX, Bybit agree on 14 coins; server clock | 1.5%; 2 s |
+   | candles | 24 hourly candles closed, complete, in order, possible, and close to OKX | 1.5% |
+   | site | build and price age, prices against the exchanges | 3 h, 20 min, 2% |
+   | history | 10 days of stored daily closes against Binance, once a day | 1%, stored by 12:00 UTC |
+   | recorder | liquidation recorder still writing | 15 min |
+
+   A problem is pushed when seen twice, again after a day, and once more when fixed. One that comes and goes is pushed at most every 6 hours, or hourly when money depends on it. Trade jobs and wrong exchange prices are sent as high priority. `DATA_WATCH_PUSH=off` silences it.
+3. **Who watches the watch.** Each look writes one row to D1 (`data_health`). The hourly build publishes its time and status (no details, the payload is public) as `payload.dataHealth`, and `health-check.mjs` fails (`data-watch-alive`) if the row is over 45 minutes old. The watch in turn checks the site.
+4. **Model inputs** (`health-check.mjs`). Warns when the tournament, day zones or hourly levels were built on old data, and when under 80% of live prices are live.
+5. **Database load** (`scripts/microstructure.mjs`). Windows are still collected every 15 minutes. The full re-test of 831,592 stored rows runs every 6 hours instead of every time.
+
+## What it does not do
+
+- It does not switch off a model, an alert or an order. It tells a person.
+- It does not check equities or CoinMarketCap totals against a second source.
+- Limits are first settings, not fitted ones. Every look is kept in `/var/lib/fcs-data-watch/looks-YYYY-MM.ndjson` so they can be tuned on real false alarms.
+
+## Adding a job
+
+`test-data-watch.mjs` fails if a new `fcs-*.timer` is in neither `JOBS` nor `UNWATCHED`.

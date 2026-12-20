@@ -1,0 +1,13 @@
+[Unit]
+Description=Data watch every 10 minutes at :09:45, :19:45 and so on
+Documentation=https://github.com/chiduwa/frontiercapitalsignals/blob/main/signals-worker/docs/DATA_WATCH.md
+
+[Timer]
+# :45 past the minute sits between the 15-second protection passes (:07 :22 :37 :52), whose last result it reads.
+OnCalendar=*:9/10:45 UTC
+AccuracySec=1s
+Persistent=false
+Unit=fcs-data-watch.service
+
+[Install]
+WantedBy=timers.target

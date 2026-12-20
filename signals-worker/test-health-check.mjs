@@ -458,3 +458,32 @@ assert.ok(healthyPage.some((c) => c.id === 'page-body-decoded' && c.ok),
   'the healthy page must actively PASS the transport check, not skip it');
 
 console.log('TRANSPORT / DISPATCHER HEALTH OK');
+
+// ---- data accuracy and timing (2026-12-20) ----------------------------------
+// At 17:52 UTC that day every live price was an hour-old copy stamped "now" and
+// this checker passed. Copies are now marked, and a feed that is mostly copies
+// must be named here.
+const feed = (live, total) => ({ prices_feed: { live, total, binance: live, copied: ['AAA', 'BBB'] } });
+assert.deepEqual(notOk(healthy(feed(36, 37))), [], 'one copied price is normal');
+assert.deepEqual(notOk(healthy(feed(0, 37))), ['price-feed-live'], 'the 17:52 outage must be seen');
+assert.deepEqual(notOk(healthy(feed(0, 0))), [], 'an empty feed object is not an outage');
+
+// The watcher on the trading host is itself watched, by the age of its last look
+// at the moment of the build (not now: a build is up to an hour old).
+const watch = (over) => healthy({ dataHealth: { status: 'ok', checkedAt: ago(25 * 60_000), problems: [], ...over } });
+assert.deepEqual(notOk(watch()), [], 'a look five minutes before the build is alive');
+assert.deepEqual(notOk(watch({ status: 'problems' })), [], 'its findings go to the phone from the host, not twice from here');
+assert.deepEqual(failing(watch({ checkedAt: ago(3 * H) })), ['data-watch-alive'], 'a silent host must page');
+assert.deepEqual(failing(healthy({ dataHealth: { status: 'unavailable' } })), ['data-watch-alive']);
+assert.deepEqual(notOk(healthy({ dataHealth: { status: 'awaiting-first-run' } })), [], 'not before it is switched on');
+
+// A job can finish on time and still have read old data.
+const fresh = { modelTournament: { asOf: '2026-09-13' }, dayZones: { date: '2026-09-15' },
+  expectedMove: { coins: ['BTC', 'XLM', 'NEAR'], missing: [], bySymbol: { BTC: { asOf: ago(H) }, XLM: { asOf: ago(H) }, NEAR: { asOf: ago(H) } } } };
+assert.deepEqual(notOk(healthy(fresh)), []);
+assert.deepEqual(notOk(healthy({ ...fresh, modelTournament: { asOf: '2026-09-10' } })), ['tournament-inputs']);
+assert.deepEqual(notOk(healthy({ ...fresh, dayZones: { date: '2026-09-14' } })), ['day-zones-today']);
+const oldMoves = { coins: ['BTC', 'XLM', 'NEAR'], missing: ['HYPE'], bySymbol: { BTC: { asOf: ago(9 * H) }, XLM: { asOf: ago(9 * H) }, NEAR: { asOf: ago(H) } } };
+assert.deepEqual(notOk(healthy({ ...fresh, expectedMove: oldMoves })), ['expected-move-inputs']);
+assert.ok(checkPayload(healthy({ ...fresh, expectedMove: oldMoves }), NOW).find((c) => c.id === 'expected-move-inputs').detail.includes('BTC, XLM, HYPE'));
+console.log('DATA ACCURACY AND TIMING OK');

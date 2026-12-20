@@ -1,0 +1,35 @@
+[Unit]
+Description=FrontierCapitalSignals: data watch (are prices, candles, stored history, the site and every host job right and on time)
+Documentation=https://github.com/chiduwa/frontiercapitalsignals/blob/main/signals-worker/docs/DATA_WATCH.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=fcsbot
+Group=fcsbot
+WorkingDirectory=/opt/fcs/signals-worker
+EnvironmentFile=/etc/fcs-trading-bot.env
+StateDirectory=fcs-data-watch
+Environment=DATA_WATCH_DIR=/var/lib/fcs-data-watch
+ExecStart=/usr/bin/node scripts/data-watch.mjs
+TimeoutStartSec=300
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+# AF_UNIX: `systemctl show` asks systemd over its local socket. Reading only.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=fcs-data-watch

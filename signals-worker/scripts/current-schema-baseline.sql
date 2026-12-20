@@ -79,4 +79,5 @@ INSERT OR IGNORE INTO d1_migrations (name) VALUES
   ('0062_lowcap_watch.sql'),
   ('0063_exhaustion_followup.sql'),
   ('0064_exhaustion_strength.sql'),
-  ('0065_day_low_alerts.sql');
+  ('0065_day_low_alerts.sql'),
+  ('0066_data_health.sql');

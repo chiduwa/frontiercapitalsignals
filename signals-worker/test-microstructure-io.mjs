@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { loadMicrostructureRegistry, writeOosAssessment, writeProvisional } from './scripts/microstructure.mjs';
+import { EVALUATE_EVERY_HOURS, evaluationDue, loadMicrostructureRegistry, writeOosAssessment, writeProvisional } from './scripts/microstructure.mjs';
 import { loadRegistry as loadDiscoveryRegistry } from './scripts/discovery.mjs';
 
 const fast = { retryDelaysMs: [0, 0, 0] };
@@ -139,4 +139,21 @@ test('daily discovery only assesses its own families; microstructure retains one
 
   const workflow = readFileSync(new URL('../.github/workflows/signals-microstructure.yml', import.meta.url), 'utf8');
   assert.match(workflow, /concurrency:\s*\n\s+group: signals-microstructure\s*\n\s+cancel-in-progress: false/);
+});
+
+test('the full re-test runs every six hours, not on every 15-minute window, and only its own rows decide', async t => {
+  const { db } = database(t);
+  assert.equal(await evaluationDue({}, Date.parse(now)), true, 'nothing tested yet');
+  seed(db); seed(db, { hypothesis: 'day-of-week:BTC', family: 'day-of-week' });
+  assert.equal(await evaluationDue({}, Date.parse(now)), true, 'a row never checked does not block the first test');
+  db.prepare("UPDATE research_registry SET last_checked_at = ? WHERE family = 'day-of-week'").run(now);
+  assert.equal(await evaluationDue({}, Date.parse(now)), true, 'another lane checking its rows is not this one');
+  db.prepare('UPDATE research_registry SET last_checked_at = ? WHERE hypothesis = ?').run(now, key);
+  const runs = Array.from({ length: 49 }, (_, i) => i * 15);
+  const due = [];
+  for (const m of runs) if (await evaluationDue({}, Date.parse(now) + m * 60_000)) due.push(m);
+  assert.equal(due[0], EVALUATE_EVERY_HOURS * 60, 'the run that lands six hours later does it');
+  const source = readFileSync(new URL('./scripts/microstructure.mjs', import.meta.url), 'utf8');
+  assert.ok(source.indexOf('INSERT OR REPLACE INTO microstructure_runs') < source.indexOf('if (!await evaluationDue(env))'), 'every window is stored before the gate');
+  assert.ok(source.indexOf('if (!await evaluationDue(env))') < source.indexOf('await loadCells(env)'), 'and the gate is before the expensive read');
 });

@@ -68,6 +68,7 @@ jobs:
           node --test test-lowcap-watch-io.mjs
           node --test test-day-zones.mjs
           node --test test-expected-move.mjs
+          node --test test-data-watch.mjs
           node --test test-push-batch.mjs
           node --test test-recorders.mjs
           node --test test-market-trend.mjs

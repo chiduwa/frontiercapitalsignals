@@ -136,6 +136,13 @@ export const THRESHOLDS = Object.freeze({
   // itself calls anything over 15 minutes not-fresh.
   priceAgeWarnMinutes: 15,
   priceAgeFailMinutes: 30,
+  // About one displayed coin in ten is listed on no venue the Worker can reach.
+  priceFeedLiveShare: 0.8,
+  // The watch runs every 10 minutes and the row is read once per build.
+  dataWatchMinutes: 45,
+  // asOf is yesterday's close, stamped at its start, and the run can land late.
+  tournamentInputDays: 3.5,
+  hourlyInputHours: 2.5,
   // Measured live 2026-09-15: crypto 211, stocks 290. The pre-widening crypto
   // universe was 146, so dropping under 100 means the archive read is failing,
   // which is exactly how the D1 ceiling would show up here.
@@ -211,6 +218,41 @@ export function checkPayload(payload, now = Date.now()) {
       age >= THRESHOLDS.priceAgeFailMinutes ? 'fail' : 'warn',
       age < THRESHOLDS.priceAgeWarnMinutes,
       `price tick is ${age.toFixed(0)} min old; the Worker cron refreshes it every 5 min`);
+  }
+
+  // Copies of the build's prices are marked since 2026-12-20; before that a dead
+  // feed still read as fresh and the check above could not see it.
+  const feed = payload.prices_feed;
+  if (feed && feed.total > 0) {
+    push('price-feed-live', 'warn', feed.live / feed.total >= THRESHOLDS.priceFeedLiveShare,
+      `only ${feed.live} of ${feed.total} crypto prices are live, the rest are copies from the hourly build: ${(feed.copied || []).slice(0, 6).join(', ')}`);
+  }
+
+  // The trading host's data watch (scripts/data-watch.mjs) reports its own
+  // findings to the phone. This catches the one thing it cannot report: that it
+  // has stopped. Measured against the build, which is when its row was read.
+  const dh = payload.dataHealth;
+  if (dh && dh.status !== 'awaiting-first-run') {
+    const age = minutes(built - Date.parse(dh.checkedAt));
+    push('data-watch-alive', 'fail', Number.isFinite(age) && age <= THRESHOLDS.dataWatchMinutes,
+      dh.status === 'unavailable' ? 'the data watch row could not be read from D1 by the last build'
+        : `the data watch last looked ${Number.isFinite(age) ? `${age.toFixed(0)} minutes` : 'an unknown time'} before the last build; the trading host or fcs-data-watch.timer may be down, and with it every phone alert it sends`);
+  }
+
+  // --- are the models reading current data? A job can succeed on old inputs ---
+  if (Number.isFinite(built)) {
+    const days = (d) => hours(built - Date.parse(`${d}T00:00:00Z`)) / 24;
+    const t = payload.modelTournament;
+    if (t?.asOf) push('tournament-inputs', 'warn', days(t.asOf) < THRESHOLDS.tournamentInputDays,
+      `the model tournament last forecast from prices of ${t.asOf}; daily history or signals-model-tournament.yml is behind`);
+    if (payload.dayZones?.date) push('day-zones-today', 'warn', payload.dayZones.date === new Date(built).toISOString().slice(0, 10),
+      `the day zones are for ${payload.dayZones.date}, not the day of this build`);
+    const em = payload.expectedMove;
+    if (em?.bySymbol) {
+      const late = (em.coins || []).filter((s) => !(hours(built - Date.parse(em.bySymbol[s]?.asOf)) < THRESHOLDS.hourlyInputHours));
+      const bad = [...late, ...(em.missing || [])];
+      push('expected-move-inputs', 'warn', bad.length <= 2, `hourly price levels rest on old or missing candles for ${bad.join(', ')}`);
+    }
   }
 
   // --- coverage: the shape a silently-failing archive read takes ---
