@@ -140,6 +140,8 @@ export const THRESHOLDS = Object.freeze({
   priceFeedLiveShare: 0.8,
   // The watch runs every 10 minutes and the row is read once per build.
   dataWatchMinutes: 45,
+  // A time further ahead than this is a wrong clock, not fresh data.
+  clockSlackMinutes: 5,
   // Switched on 2026-12-20; until this hour a missing row is a first run to come.
   dataWatchFrom: '2026-12-21T06:00:00Z',
   // asOf is yesterday's close, stamped at its start, and the run can land late.
@@ -225,11 +227,15 @@ export function checkPayload(payload, now = Date.now()) {
       `price tick is ${age.toFixed(0)} min old; the Worker cron refreshes it every 5 min`);
   }
 
+  // Every age test above reads a time in the future as very fresh.
+  const ahead = [['build', built], ['live prices', priced]].filter(([, t]) => minutes(t - now) > THRESHOLDS.clockSlackMinutes).map(([n]) => n);
+  push('times-not-in-future', 'fail', !ahead.length, `the ${ahead.join(' and ')} carry a time in the future, so nothing can tell how old they are`);
+
   // Copies of the build's prices are marked since 2026-12-20; before that a dead
   // feed still read as fresh and the check above could not see it.
   const feed = payload.prices_feed;
-  if (feed && feed.total > 0) {
-    push('price-feed-live', 'warn', feed.live / feed.total >= THRESHOLDS.priceFeedLiveShare,
+  if (feed) {
+    push('price-feed-live', 'warn', feed.total > 0 && feed.live / feed.total >= THRESHOLDS.priceFeedLiveShare,
       `only ${feed.live} of ${feed.total} crypto prices are live, the rest are copies from the hourly build: ${(feed.copied || []).slice(0, 6).join(', ')}`);
   }
 
@@ -241,7 +247,7 @@ export function checkPayload(payload, now = Date.now()) {
   const dh = payload.dataHealth, expected = Number.isFinite(built) && built >= Date.parse(THRESHOLDS.dataWatchFrom);
   if (dh?.checkedAt || expected) {
     const age = minutes(built - Date.parse(dh?.checkedAt));
-    push('data-watch-alive', 'fail', Number.isFinite(age) && age <= THRESHOLDS.dataWatchMinutes,
+    push('data-watch-alive', 'fail', age <= THRESHOLDS.dataWatchMinutes && age >= -THRESHOLDS.clockSlackMinutes,
       !dh?.checkedAt ? `the last build found no data watch row (${dh?.status || 'missing'}); fcs-data-watch.timer may never have been enabled on the trading host, or D1 refused the read`
         : `the data watch last looked ${Number.isFinite(age) ? `${age.toFixed(0)} minutes` : 'an unknown time'} before the last build; the trading host or fcs-data-watch.timer may be down, and with it every phone alert it sends`);
   }
@@ -251,14 +257,15 @@ export function checkPayload(payload, now = Date.now()) {
   if (Number.isFinite(built)) {
     const days = (d) => hours(built - Date.parse(`${d}T00:00:00Z`)) / 24;
     const t = payload.modelTournament;
-    push('tournament-inputs', 'warn', !!t?.asOf && days(t.asOf) < THRESHOLDS.tournamentInputDays,
+    push('tournament-inputs', 'warn', !!t?.asOf && days(t.asOf) < THRESHOLDS.tournamentInputDays && days(t.asOf) >= 0,
       t?.asOf ? `the model tournament last forecast from prices of ${t.asOf}; daily history or signals-model-tournament.yml is behind`
         : `the last build has no model tournament forecast (${t?.status || 'missing'})`);
     const dz = payload.dayZones, zones = Object.keys(dz?.bySymbol || {}).length;
     push('day-zones-today', 'warn', dz?.date === new Date(built).toISOString().slice(0, 10) && zones >= THRESHOLDS.dayZoneCoins,
       dz?.date ? `the day zones cover ${zones} coins for ${dz.date}, against at least ${THRESHOLDS.dayZoneCoins} for the day of this build` : 'the last build has no day zones; near-low and near-high pushes have no levels');
     const em = payload.expectedMove, coins = Object.keys(em?.bySymbol || {});
-    const late = coins.filter((s) => !(hours(built - Date.parse(em.bySymbol[s]?.asOf)) < THRESHOLDS.hourlyInputHours));
+    const since = (s) => hours(built - Date.parse(em.bySymbol[s]?.asOf));
+    const late = coins.filter((s) => !(since(s) < THRESHOLDS.hourlyInputHours && since(s) * 60 >= -THRESHOLDS.clockSlackMinutes));
     push('expected-move-inputs', 'warn', coins.length - late.length >= THRESHOLDS.expectedMoveCoins,
       coins.length ? `hourly price levels are current for ${coins.length - late.length} coins of at least ${THRESHOLDS.expectedMoveCoins}; old or missing: ${[...late, ...(em.missing || [])].join(', ')}` : 'the last build has no hourly price levels');
   }

@@ -469,7 +469,8 @@ console.log('TRANSPORT / DISPATCHER HEALTH OK');
 const feed = (live, total) => ({ prices_feed: { live, total, binance: live, copied: ['AAA', 'BBB'] } });
 assert.deepEqual(notOk(healthy(feed(36, 37))), [], 'one copied price is normal');
 assert.deepEqual(notOk(healthy(feed(0, 37))), ['price-feed-live'], 'the 17:52 outage must be seen');
-assert.deepEqual(notOk(healthy(feed(0, 0))), [], 'an empty feed object is not an outage');
+assert.deepEqual(notOk(healthy(feed(0, 0))), ['price-feed-live'], 'nor is an empty answer with a fresh time healthy');
+assert.deepEqual(failing(healthy({ prices_generated_at: ago(-24 * H) })), ['times-not-in-future'], "tomorrow's time is not a fresh one");
 
 // The watcher on the trading host is itself watched, by the age of its last look
 // at the moment of the build (not now: a build is up to an hour old).
@@ -477,6 +478,7 @@ const watch = (over) => healthy({ dataHealth: { status: 'ok', checkedAt: ago(25 
 assert.deepEqual(notOk(watch()), [], 'a look five minutes before the build is alive');
 assert.deepEqual(notOk(watch({ status: 'problems' })), [], 'its findings go to the phone from the host, not twice from here');
 assert.deepEqual(failing(watch({ checkedAt: ago(3 * H) })), ['data-watch-alive'], 'a silent host must page');
+assert.deepEqual(failing(watch({ checkedAt: ago(-3 * H) })), ['data-watch-alive'], 'nor may it answer from the future');
 assert.deepEqual(notOk(healthy({ dataHealth: { status: 'awaiting-first-run' } })), [], 'not before it is switched on');
 // ...but the wait has an end: a timer nobody enabled must not stay silent for ever.
 const LATER = Date.parse('2026-12-22T12:00:00Z'), shift = (p) => ({ ...p, generated_at: new Date(LATER - 20 * 60_000).toISOString() });

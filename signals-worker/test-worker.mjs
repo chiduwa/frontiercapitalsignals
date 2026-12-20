@@ -270,9 +270,9 @@ function stubbedFetch(url) {
   if (u.includes('/simple/price')) {
     return ok({
       // a live quote sits near the price the same feed gave the build
-      bitcoin: { usd: coins.find(c => c.id === 'bitcoin').current_price * 1.002, usd_24h_change: 1.25 },
-      ethereum: { usd: coins.find(c => c.id === 'ethereum').current_price * 0.998, usd_24h_change: -0.6 },
-      chainlink: { usd: coins.find(c => c.id === 'chainlink').current_price * 1.001, usd_24h_change: 2.4 }
+      bitcoin: { usd: coins.find(c => c.id === 'bitcoin').current_price * 1.002, usd_24h_change: 1.25, last_updated_at: Math.floor(Date.now() / 1000) },
+      ethereum: { usd: coins.find(c => c.id === 'ethereum').current_price * 0.998, usd_24h_change: -0.6, last_updated_at: Math.floor(Date.now() / 1000) },
+      chainlink: { usd: coins.find(c => c.id === 'chainlink').current_price * 1.001, usd_24h_change: 2.4, last_updated_at: Math.floor(Date.now() / 1000) }
     });
   }
   if (u.includes('/market_chart')) {
@@ -296,8 +296,8 @@ function stubbedFetch(url) {
   }
   if (u.includes('/ticker/24hr')) {
     return ok([
-      { symbol: 'BTCUSDT', lastPrice: '64000.50', openPrice: '62000.00' },
-      { symbol: 'ETHUSDT', lastPrice: '1900.10', openPrice: '1920.00' }
+      { symbol: 'BTCUSDT', lastPrice: '64000.50', openPrice: '62000.00', closeTime: Date.now() },
+      { symbol: 'ETHUSDT', lastPrice: '1900.10', openPrice: '1920.00', closeTime: Date.now() }
     ]);
   }
   if (u.includes('/global')) return ok({ data: { total_market_cap: { usd: 2.3e12 }, market_cap_change_percentage_24h_usd: 1.5, market_cap_percentage: { btc: 52.1 } } });
@@ -3503,8 +3503,9 @@ console.log('\n== api: live prices say where they came from and how old they are
     globalThis.fetch = (u) => { const k = Object.keys(routes).find((x) => String(u).includes(x)); return k ? Promise.resolve({ ok: true, status: 200, json: async () => routes[k] }) : Promise.reject(new Error('down')); };
     try { return await mod.buildLivePrices({}, payload); } finally { globalThis.fetch = real; }
   };
-  const tick = (s, last, open) => ({ symbol: s + 'USDT', lastPrice: String(last), openPrice: String(open) });
-  const good = await run(base, { 'data-api.binance.vision': [tick('BTC', 64100, 62000), tick('ETH', 1900, 1920)], '/simple/price': { chainlink: { usd: 14.35, usd_24h_change: 2 } } });
+  const tick = (s, last, open) => ({ symbol: s + 'USDT', lastPrice: String(last), openPrice: String(open), closeTime: Date.now() });
+  const sec = Math.floor(Date.now() / 1000);
+  const good = await run(base, { 'data-api.binance.vision': [tick('BTC', 64100, 62000), tick('ETH', 1900, 1920)], '/simple/price': { chainlink: { usd: 14.35, usd_24h_change: 2, last_updated_at: sec } } });
   check('Binance serves the coins the build matched to it, CoinGecko the rest', good.crypto.BTC.price === 64100 && good.crypto.LINK.price === 14.35 && good.feed.live === 3 && good.feed.binance === 2, JSON.stringify(good.feed));
   check('the 24h change comes from the same ticker', Math.abs(good.crypto.BTC.chg24h - (64100 / 62000 - 1) * 100) < 1e-9);
   check('a live feed is stamped now', Date.now() - Date.parse(good.generated_at) < 60000 && good.feed.copied.length === 0);
@@ -3513,19 +3514,28 @@ console.log('\n== api: live prices say where they came from and how old they are
   check('a failed fetch is still remembered as a fetch, so a struggling source is not hit on every request', mod.isLivePriceFresh(down) && !mod.isLivePriceFresh({ ...down, fetched_at: new Date(Date.now() - 90000).toISOString() }));
   check('copied prices never become today\'s high or low', Object.keys(mod.updateSessionExtremes(null, down, '2026-12-20T17:52:00Z').bySymbol).length === 0);
   const merged = mod.mergeLivePrices(base, down);
+  const newer = { ...base, generated_at: '2026-12-20T17:53:00.000Z', crypto: { breakout: [row('BTC', 'bitcoin', 65000)], breakdown: [] } };
+  const over = mod.mergeLivePrices(newer, down).crypto.breakout[0];
+  check('a copy from the last build never replaces the price of a newer one', over.price === 65000 && over.price_at === newer.generated_at, JSON.stringify(over));
+  const stopped = mod.mergeLivePrices(newer, { crypto: { BTC: { price: 64100, chg24h: 1 } }, stocks: {}, generated_at: BUILT }).crypto.breakout[0];
+  check('nor does a price layer that stopped an hour before the build', stopped.price === 65000, JSON.stringify(stopped));
   check('a copied price keeps its own time on the row', merged.crypto.breakout[0].price_at === BUILT && merged.prices_generated_at === BUILT);
   const part = await run(base, { 'data-api.binance.vision': [tick('BTC', 64100, 62000), tick('ETH', 1900, 1920)] });
   check('one missing coin is marked without ageing the rest', part.crypto.LINK.copied_from === BUILT && part.feed.copied.join() === 'LINK' && Date.now() - Date.parse(part.generated_at) < 60000);
   const orca = { ...base, crypto: { breakout: [row('ORCA', 'orca', 0.99), row('BTC', 'bitcoin', 64000)], breakdown: [] } };
-  const odd = await run(orca, { 'data-api.binance.vision': [tick('ORCA', 0, 1), tick('BTC', 6410, 6400)], '/simple/price': { orca: { usd: 1.01 }, bitcoin: { usd: 64050 } } });
+  const odd = await run(orca, { 'data-api.binance.vision': [tick('ORCA', 0, 1), tick('BTC', 6410, 6400)], '/simple/price': { orca: { usd: 1.01, last_updated_at: sec }, bitcoin: { usd: 64050, last_updated_at: sec } } });
   check('a zero price and a price ten times off are both refused, and CoinGecko answers by id', odd.crypto.ORCA.price === 1.01 && odd.crypto.BTC.price === 64050, JSON.stringify(odd.crypto));
   const jump = { ...base, crypto: { breakout: [row('BTC', 'bitcoin', 64000), row('LINK', 'chainlink', 14)], breakdown: [] } };
-  const alone = await run(jump, { 'data-api.binance.vision': [tick('BTC', 640, 640)], '/simple/price': { bitcoin: { usd: 130000 }, chainlink: { usd: 30 } } });
+  const alone = await run(jump, { 'data-api.binance.vision': [tick('BTC', 640, 640)], '/simple/price': { bitcoin: { usd: 130000, last_updated_at: sec }, chainlink: { usd: 30, last_updated_at: sec } } });
   check('CoinGecko cannot double a price on its own word either', alone.crypto.BTC.copied_from === BUILT && alone.crypto.LINK.copied_from === BUILT, JSON.stringify(alone.crypto));
-  const both = await run(jump, { 'data-api.binance.vision': [tick('BTC', 131000, 64000)], '/simple/price': { bitcoin: { usd: 130000 }, chainlink: { usd: 14 } } });
+  const both = await run(jump, { 'data-api.binance.vision': [tick('BTC', 131000, 64000)], '/simple/price': { bitcoin: { usd: 130000, last_updated_at: sec }, chainlink: { usd: 14, last_updated_at: sec } } });
   check('a real jump is shown once both sources agree on it', both.crypto.BTC.price === 130000 && both.crypto.BTC.copied_from === undefined, JSON.stringify(both.crypto));
   const hourAgo = Date.now() - 3_600_000;
   const stale = await run(jump, { 'data-api.binance.vision': [{ ...tick('BTC', 64100, 62000), closeTime: hourAgo }], '/simple/price': { bitcoin: { usd: 64200, last_updated_at: Math.floor(hourAgo / 1000) }, chainlink: { usd: 14.1, last_updated_at: Math.floor(Date.now() / 1000) } } });
+  for (const [label, closeTime] of [['no time', undefined], ["tomorrow's time", Date.now() + 86_400_000]]) {
+    const r = await run(jump, { 'data-api.binance.vision': [{ ...tick('BTC', 64100, 62000), closeTime }] });
+    check(`a quote with ${label} is not a live price either`, r.crypto.BTC.copied_from === BUILT && r.feed.live === 0, JSON.stringify(r.crypto));
+  }
   check('a quote that is old by its own clock is not a live price', stale.crypto.BTC.copied_from === BUILT && stale.crypto.LINK.price === 14.1, JSON.stringify(stale.crypto));
   const CARRIED = '2026-12-20T11:00:00.000Z';
   const carried = await run({ ...base, crypto: { ...base.crypto, carriedForward: { from: CARRIED } } }, {});

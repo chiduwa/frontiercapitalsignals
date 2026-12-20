@@ -59,7 +59,6 @@ export const JOBS = Object.freeze({
   'fcs-trading-bot': [25, 'the trading bot', true],
   'fcs-flush-exec': [25, 'the flush trader', true],
   'fcs-account-journal': [60, 'the trade journal'],
-  'fcs-oi-sampler': [45, 'the open-interest recorder'],
   'fcs-burst-watch': [25, 'sudden-burst alerts'],
   'fcs-event-watch': [15, 'exchange-news alerts'],
   'fcs-levels-watch': [40, 'price-level alerts'],
@@ -78,6 +77,7 @@ export const JOBS = Object.freeze({
 });
 export const UNWATCHED = Object.freeze({
   'fcs-data-watch': 'this job; the site health check watches it',
+  'fcs-oi-sampler': 'runs without a pause, so a finish is never seen; judged by what it stores (recorder:open-interest)',
   'fcs-golive': 'ran once in September',
   'fcs-spot-bot': 'the Binance spot account is closed'
 });
@@ -90,6 +90,8 @@ export function median(xs) {
 }
 const pct = (v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}%`;
 const span = (min) => (min < 90 ? `${Math.round(min)} minutes` : min < 48 * 60 ? `${Math.round(min / 60)} hours` : `${Math.round(min / 1440)} days`);
+// An age in minutes that is neither too old nor in the future (a clock may be a little off).
+const recentAge = (age, limit) => age >= -2 && age < limit;
 const listed = (xs, n = 4) => xs.slice(0, n).join(', ') + (xs.length > n ? ` and ${xs.length - n} more` : '');
 
 // "Sun 2026-12-20 17:48:03 UTC" (the host runs on UTC)
@@ -104,9 +106,9 @@ export function parseUnits(text) {
 
 // seen: { job: { ok: last good finish, bad: last failed one, since: first time this watch looked } }, updated in place. Only
 // the latest run is visible, so a good finish is remembered: a job that fails now and then is fine, one with no good run for
-// too long is not. While a run is going systemd does not say how the last one ended, and some jobs are nearly always running
-// (the journal takes 5 minutes of every 15, the open-interest recorder all 5 of every 5). So a run in progress counts from its
-// start, unless a failed finish was seen within the job's own limit; a run that hangs outlives that limit and is caught.
+// too long is not. While a run is going systemd does not say how the last one ended (the journal takes 5 minutes of every 15),
+// so a run in progress counts from its start, for a while: not when a failed finish was seen within the job's own limit, and
+// not once four limits have passed without one good finish seen. It only delays an alarm. It never clears one (jobFixed).
 export function jobProblems(units, seen, now, jobs = JOBS) {
   const out = [];
   for (const [job, [quiet, name, money]] of Object.entries(jobs)) {
@@ -117,7 +119,7 @@ export function jobProblems(units, seen, now, jobs = JOBS) {
       const good = u.Result === 'success' && Number(u.ExecMainStatus) === 0;
       s[good ? 'ok' : 'bad'] = Math.max(s[good ? 'ok' : 'bad'] || 0, end);
     }
-    const trusted = running && finite(start) && !(s.bad > (s.ok || 0) && now - s.bad < quiet * MIN);
+    const trusted = running && finite(start) && !(s.bad > (s.ok || 0) && now - s.bad < quiet * MIN) && now - (s.ok || s.since) < 4 * quiet * MIN;
     const last = Math.max(s.ok || 0, trusted ? start : 0);
     const silent = (now - (last || s.since)) / MIN;
     if (silent > quiet) {
@@ -128,13 +130,20 @@ export function jobProblems(units, seen, now, jobs = JOBS) {
   return out;
 }
 
+// A late job is fixed when a good finish was seen after it was found late.
+export const jobFixed = (seen, job, open) => !open || seen[job]?.ok > open.since;
+
 // The recorder's own health line, written every minute: it can be running and still be losing or receiving nothing.
-export function recorderProblem(last, now) {
+// lost: how many events it had dropped at the last look (counts restart with the process).
+export const recorderLost = (last) => ['droppedLowDisk', 'droppedStorageProbe', 'droppedWriteError'].reduce((n, k) => n + (last?.counts?.[k] || 0), 0);
+export function recorderProblem(last, now, lost = 0) {
   const key = 'recorder:liquidations', quiet = (now - last?.lastWrittenMs) / MIN, age = (now - last?.r) / MIN;
-  if (!(age <= DW.recorderMinutes)) return { key, text: `The liquidation recorder has written nothing for ${finite(age) ? span(age) : 'at least a day'}.` };
+  if (!last) return { key, text: 'The liquidation recorder has left no record today.' };
+  if (!recentAge(age, DW.recorderMinutes)) return { key, text: age < 0 ? 'The liquidation recorder writes times in the future.' : `The liquidation recorder has written nothing for ${finite(age) ? span(age) : 'an unknown time'}.` };
+  if (recorderLost(last) > lost) return { key, text: `The liquidation recorder lost ${recorderLost(last) - lost} events since the last look.` };
   if (last.storageGap) return { key, text: `The liquidation recorder is running but not saving (${String(last.storageGap.reason || 'unknown').replaceAll('_', ' ')}).` };
   if (last.state !== 'open') return { key, text: 'The liquidation recorder is not connected to Binance.' };
-  if (!(quiet <= DW.recorderQuietMinutes)) return { key, text: `The liquidation recorder has saved no liquidation for ${finite(quiet) ? span(quiet) : 'a whole run'}.` };
+  if (!recentAge(quiet, DW.recorderQuietMinutes)) return { key, text: `The liquidation recorder has saved no liquidation for ${finite(quiet) ? span(quiet) : 'a whole run'}.` };
   return null;
 }
 
@@ -143,6 +152,7 @@ export function checkBars(bars, { stepMs, now, minBars, graceMs = 5 * MIN }) {
   const bad = [];
   if (!Array.isArray(bars) || bars.length < minBars) return [`only ${bars?.length || 0} of ${minBars} candles`];
   if (now - (bars.at(-1).t + stepMs) > stepMs + graceMs) bad.push(`the last closed candle is ${span((now - bars.at(-1).t - stepMs) / MIN)} old`);
+  if (bars.at(-1).t + stepMs > now) bad.push('the last candle is from the future');
   const gap = bars.findIndex((b, i) => i && b.t !== bars[i - 1].t + stepMs);
   if (gap > 0) bad.push(`candles missing or out of order at ${new Date(bars[gap].t).toISOString().slice(5, 16).replace('T', ' ')}`);
   if (bars.some((b) => !(b.l > 0) || ![b.o, b.h, b.c].every(finite) || b.h < Math.max(b.o, b.c) || b.l > Math.min(b.o, b.c))) bad.push('impossible prices in a candle');
@@ -151,7 +161,7 @@ export function checkBars(bars, { stepMs, now, minBars, graceMs = 5 * MIN }) {
 
 // tables: { source: { COIN: price } }. A source is judged only where at least three quote the coin; two cannot say who is wrong.
 export function compareSources(tables, coins = COINS, maxPct = DW.exchangeGapPct) {
-  const off = {}, ref = {};
+  const off = {}, ref = {}, judged = {};
   let worst = 0, compared = 0;
   for (const coin of coins) {
     const quotes = Object.entries(tables).map(([s, t]) => [s, t?.[coin]]).filter(([, p]) => p > 0);
@@ -159,12 +169,13 @@ export function compareSources(tables, coins = COINS, maxPct = DW.exchangeGapPct
     if (quotes.length < 3) continue;
     compared++;
     for (const [s, p] of quotes) {
+      (judged[s] ||= []).push(coin);
       const gap = (p / median(quotes.filter((q) => q[0] !== s).map((q) => q[1])) - 1) * 100;
       worst = Math.max(worst, Math.abs(gap));
       if (Math.abs(gap) > maxPct) (off[s] ||= []).push(`${coin} ${pct(gap)}`);
     }
   }
-  return { off, ref, worst, compared };
+  return { off, judged, ref, worst, compared };
 }
 
 // What an outsider would say each coin is worth: at least two exchanges within 2% of each other.
@@ -177,57 +188,67 @@ export function marketRef(tables) {
   return out;
 }
 
+// checked: per problem, the coins this look could judge.
 export function siteProblems({ signals, prices }, ref, now) {
   const out = [], stats = {};
   const built = (now - Date.parse(signals?.generated_at)) / HOUR;
   stats.buildHours = finite(built) ? Math.round(built * 10) / 10 : null;
-  if (!(built < DW.siteBuildHours)) out.push({ key: 'site:build', important: true, text: `The site's hourly update is ${finite(built) ? `${built.toFixed(1)} hours old` : 'missing'}. Its scores and levels are out of date.` });
+  if (!recentAge(built * 60, DW.siteBuildHours * 60)) out.push({ key: 'site:build', important: true, text: built < 0 ? "The site's hourly update carries a time in the future." : `The site's hourly update is ${finite(built) ? `${built.toFixed(1)} hours old` : 'missing'}. Its scores and levels are out of date.` });
   const age = (now - Date.parse(prices?.generated_at)) / MIN;
   stats.priceMinutes = finite(age) ? Math.round(age) : null;
-  if (!(age < DW.sitePriceMinutes)) out.push({ key: 'site:prices-old', text: `The site's live prices are ${finite(age) ? `${span(age)} old` : 'missing'}.` });
-  const rows = Object.entries(prices?.crypto || {}), zero = rows.filter(([, r]) => !(r?.price > 0)).map(([s]) => s);
+  if (!recentAge(age, DW.sitePriceMinutes)) out.push({ key: 'site:prices-old', text: age < 0 ? "The site's live prices carry a time in the future." : `The site's live prices are ${finite(age) ? `${span(age)} old` : 'missing'}.` });
+  const rows = Object.entries(prices?.crypto || {}), priced = rows.filter(([, r]) => r?.price > 0).map(([s]) => s), zero = rows.filter(([, r]) => !(r?.price > 0)).map(([s]) => s);
   const gaps = rows.filter(([s, r]) => r?.price > 0 && ref[s] > 0).map(([s, r]) => [s, (r.price / ref[s] - 1) * 100])
     .filter(([s, g]) => COINS.includes(s) || Math.abs(g) < DW.otherCoinPct).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
-  const wrong = gaps.filter(([, g]) => Math.abs(g) > DW.sitePricePct);
+  const wrong = gaps.filter(([, g]) => Math.abs(g) > DW.sitePricePct), right = gaps.filter(([, g]) => Math.abs(g) <= DW.sitePricePct).map(([s]) => s);
+  // A coin Binance and OKX both trade but the site can only copy from its last build is a feed fault, if it is one Kwame follows.
+  const copies = rows.filter(([s, r]) => COINS.includes(s) && r?.copied_from !== undefined).map(([s]) => s);
   Object.assign(stats, { compared: gaps.length, wrong: wrong.length, worst: gaps[0] ? `${gaps[0][0]} ${pct(gaps[0][1])}` : null, copied: prices?.feed?.copied?.length ?? null });
-  if (zero.length) out.push({ key: 'site:zero', text: `The site shows no price for ${listed(zero)}.` });
+  if (prices && (zero.length || !rows.length)) out.push({ key: 'site:zero', coins: zero, text: rows.length ? `The site shows no price for ${listed(zero)}.` : 'The site shows no crypto prices at all.' });
+  if (copies.length) out.push({ key: 'site:copied', coins: copies, text: `The site has no live price for ${listed(copies)} and shows the one from its last hourly update.` });
   if (wrong.some(([s]) => COINS.includes(s)) || (wrong.length >= 3 && wrong.length > gaps.length * DW.siteShare)) {
-    out.push({ key: 'site:wrong', text: `${wrong.length} of ${gaps.length} site prices are more than ${DW.sitePricePct}% off the exchanges: ${listed(wrong.map(([s, g]) => `${s} ${pct(g)}`))}.` });
+    out.push({ key: 'site:wrong', coins: wrong.map(([s]) => s), text: `${wrong.length} of ${gaps.length} site prices are more than ${DW.sitePricePct}% off the exchanges: ${listed(wrong.map(([s, g]) => `${s} ${pct(g)}`))}.` });
   }
-  return { problems: out, stats };
+  return { problems: out, stats, checked: { 'site:zero': priced, 'site:copied': rows.filter(([, r]) => r?.copied_from === undefined).map(([s]) => s), 'site:wrong': right } };
 }
 
 // stored: D1 rows { symbol, date, close }; truth: { COIN: { date: close } }. Days the exchange lists and D1 lacks, or disagree
 // on. The newest day may still be on its way until the due hour (graceDay); an older one may not.
+// Entries are { id: 'COIN date', text }; sound lists the coin-days that agreed.
 export function historyProblems(stored, truth, days, graceDay = null) {
   const by = {};
   for (const r of stored) (by[r.symbol] ||= {})[r.date] = r.close;
-  const missing = [], wrong = [], waiting = [];
+  const missing = [], wrong = [], waiting = [], sound = [];
   for (const [coin, closes] of Object.entries(truth)) for (const d of days) {
     if (!(closes[d] > 0)) continue;
-    const have = by[coin]?.[d];
-    if (!(have > 0)) (d === graceDay ? waiting : missing).push(`${coin} ${d.slice(5)}`);
-    else if (Math.abs(have / closes[d] - 1) * 100 > DW.historyPct) wrong.push(`${coin} ${d.slice(5)} ${pct((have / closes[d] - 1) * 100)}`);
+    const have = by[coin]?.[d], id = `${coin} ${d}`, gap = (have / closes[d] - 1) * 100;
+    if (!(have > 0)) (d === graceDay ? waiting : missing).push({ id, text: `${coin} ${d.slice(5)}` });
+    else if (Math.abs(gap) > DW.historyPct) wrong.push({ id, text: `${coin} ${d.slice(5)} ${pct(gap)}` });
+    else sound.push(id);
   }
-  return { missing, wrong, waiting };
+  return { missing, wrong, waiting, sound };
 }
 
-// open: { key: { text, important, n, since, pushedAt, lastPush, clear } }, updated in place. good: the keys this look
-// verified as fine ('jobs' stands for every job). Nothing else can clear a problem: not seeing a fault is not the same as seeing none. recent: { key: last push }, kept after a problem clears. Returns what is worth telling a person.
+// open: { key: { text, important, coins, n, since, pushedAt, lastPush, clear } }, updated in place. A problem remembers every
+// coin, candle, day or job it was ever about. good: a Map of what this look verified as fine: key -> true, or the list of
+// things it could judge. A problem clears only when all of its own were among them: not seeing a fault is not seeing it gone.
+// recent: { key: last push }, kept after a problem clears. Returns what is worth telling a person.
 export function advance(open, problems, good, now, { confirm = DW.confirm, remindHours = DW.remindHours, recent = {} } = {}) {
   const news = [], again = [], fixed = [], live = new Set(problems.map((p) => p.key));
   for (const p of problems) {
     const o = (open[p.key] ||= { n: 0, since: now });
-    Object.assign(o, { text: p.text, important: !!p.important, n: o.n + 1, clear: 0 });
+    Object.assign(o, { text: p.text, important: !!p.important, coins: [...new Set([...(o.coins || []), ...(p.coins || [])])], n: o.n + 1, clear: 0 });
     if (o.n < confirm) continue;
     const wait = (o.important ? DW.againHoursImportant : DW.againHours) * HOUR;
     if (!o.pushedAt) { if (!(now - recent[p.key] < wait)) news.push({ key: p.key, ...o }); }
     else if (now - o.lastPush >= remindHours * HOUR) again.push({ key: p.key, ...o });
   }
   for (const [key, o] of Object.entries(open)) {
-    if (live.has(key) || !(good.has(key) || good.has(key.split(':')[0]))) continue;
+    if (live.has(key)) continue;
+    const seen = good.get(key);
+    if (seen !== true && !(Array.isArray(seen) && (o.coins || []).every((c) => seen.includes(c)))) { o.clear = 0; continue; }
     o.clear = (o.clear || 0) + 1;
-    if (!o.pushedAt) { if (o.clear >= 1) delete open[key]; } else if (o.clear >= confirm) { fixed.push({ key, ...o }); delete open[key]; }
+    if (!o.pushedAt) delete open[key]; else if (o.clear >= confirm) { fixed.push({ key, ...o }); delete open[key]; }
   }
   return { news, again, fixed };
 }
@@ -257,11 +278,13 @@ function within(ms, work) {
   let timer;
   return Promise.race([work, new Promise((_, no) => { timer = setTimeout(() => no(new Error(`no answer in ${Math.round(ms / 1000)}s`)), ms); })]).finally(() => clearTimeout(timer));
 }
-// fn over items, a few at a time, starting none after the deadline. What was not reached comes back undefined.
+// fn over items, a few at a time, until the deadline. What was not ready by then is left out.
 async function eachWithin(ms, items, width, fn) {
-  const until = Date.now() + ms, out = {};
-  let i = 0;
-  await Promise.all(Array.from({ length: width }, async () => { while (i < items.length && Date.now() < until) { const it = items[i++]; out[it] = await fn(it); } }));
+  const out = {};
+  let i = 0, over = false;
+  const all = Promise.all(Array.from({ length: width }, async () => { while (i < items.length && !over) { const it = items[i++], r = await fn(it); if (!over) out[it] = r; } }));
+  await within(ms, all).catch(() => {});
+  over = true;
   return out;
 }
 
@@ -269,17 +292,18 @@ export async function runDataWatch({ fetchJson, readUnits, query, post, dataDir,
   mkdirSync(dataDir, { recursive: true });
   const statePath = join(dataDir, 'state.json');
   const st = { jobs: {}, open: {}, recent: {}, ...readJson(statePath, {}) };
-  const problems = [], good = new Set(), checks = {}, notes = [];
-  // One line per check: it is a problem, or it was verified as fine. A check that could not be made calls neither.
-  const judge = (key, bad, text, important = false) => { if (bad) problems.push({ key, text, important }); else good.add(key); };
+  const problems = [], good = new Map(), checks = {}, notes = [];
+  // One line per check: it is a problem, or it was verified as fine, for the things in checked (true: for everything it is about).
+  const judge = (key, bad, text, { important = false, coins = [], checked = true } = {}) => { if (bad) problems.push({ key, text, important, coins }); else good.set(key, checked); };
   const attempt = async (label, fn) => { try { return await within(groupMs, fn()); } catch (e) { notes.push(`${label}: ${String(e?.message || e).slice(0, 90)}`); return null; } };
   const open = (group) => Object.keys(st.open).some((k) => k.startsWith(`${group}:`));
 
   const units = await attempt('systemd', readUnits);
-  judge('jobs:unreadable', !units, 'The server cannot say whether its jobs are running.', true);
+  judge('jobs:unreadable', !units, 'The server cannot say whether its jobs are running.', { important: true });
   if (units) {
     const p = jobProblems(units, st.jobs, now);
-    problems.push(...p); good.add('jobs');
+    problems.push(...p);
+    for (const job of Object.keys(JOBS)) if (jobFixed(st.jobs, job, st.open[`jobs:${job}`])) good.set(`jobs:${job}`, true);
     checks.jobs = { watched: Object.keys(JOBS).length, late: p.length };
   }
 
@@ -302,16 +326,18 @@ export async function runDataWatch({ fetchJson, readUnits, query, post, dataDir,
   checks.exchanges = { compared: agree.compared, worstPct: Math.round(agree.worst * 100) / 100, referees: referees.length, clockMs: skew == null ? null : Math.round(skew) };
   for (const s of ['perp', 'spot']) {
     const lacking = COINS.filter((c) => !(tables[s]?.[c] > 0));
-    judge(`exchanges:${s}-down`, lacking.length, `${names[s]} prices are not arriving${lacking.length < COINS.length ? ` for ${listed(lacking)}` : ''}. Alerts that read them are blind.`, true);
+    judge(`exchanges:${s}-down`, lacking.length, `${names[s]} prices are not arriving${lacking.length < COINS.length ? ` for ${listed(lacking)}` : ''}. Alerts that read them are blind.`, { important: true });
     const off = agree.off[s] || [];
-    if (off.length || (tables[s] && agree.compared === COINS.length)) judge(`exchanges:${s}-off`, off.length, `${names[s]} disagrees with the other exchanges: ${listed(off)}. Alerts may be using a wrong price.`, true);
+    judge(`exchanges:${s}-off`, off.length, `${names[s]} disagrees with the other exchanges: ${listed(off)}. Alerts may be using a wrong price.`, { important: true, coins: off.map((x) => x.split(' ')[0]), checked: agree.judged[s] || [] });
   }
   for (const s of ['okx', 'bybit']) if (agree.off[s]) notes.push(`${names[s]} off: ${listed(agree.off[s])}`);
   judge('exchanges:referees', !referees.length, 'OKX and Bybit both give no prices, so Binance cannot be checked against anyone.');
-  if (skew != null) judge('exchanges:clock', Math.abs(skew) > DW.clockMs, `The server clock is ${(Math.abs(skew) / 1000).toFixed(1)} seconds ${skew > 0 ? 'behind' : 'ahead of'} Binance. Candles may be read too early or too late.`, true);
+  judge('exchanges:clock-unread', skew == null, 'The server clock could not be compared with Binance.');
+  if (skew != null) judge('exchanges:clock', Math.abs(skew) > DW.clockMs, `The server clock is ${(Math.abs(skew) / 1000).toFixed(1)} seconds ${skew > 0 ? 'behind' : 'ahead of'} Binance. Candles may be read too early or too late.`, { important: true });
 
   if (recorderLast) {
-    const last = await attempt('liquidation recorder', async () => recorderLast(now)), p = recorderProblem(last, now);
+    const last = await attempt('liquidation recorder', async () => recorderLast(now)), p = recorderProblem(last, now, recorderLost(last) >= (st.lost || 0) ? st.lost || 0 : 0);
+    st.lost = recorderLost(last);
     checks.recorder = { minutes: last?.r ? Math.round((now - last.r) / MIN) : null };
     judge('recorder:liquidations', p, p?.text);
   }
@@ -327,47 +353,59 @@ export async function runDataWatch({ fetchJson, readUnits, query, post, dataDir,
       ]);
       return { futures, spot: spotBars, okx: okxBars };
     });
-    const bad = [], unread = [];
-    let read = 0, compared = 0;
-    for (const coin of COINS) for (const label of ['futures', 'spot']) {
-      const b = got[coin]?.[label];
-      if (!b) { unread.push(`${coin} ${label}`); continue; }
-      read++;
-      const why = checkBars(b, { stepMs: HOUR, now, minBars: 24 });
-      if (why.length) { bad.push(`${coin} ${label}: ${why.join(', ')}`); continue; }
-      const ref = new Map((got[coin].okx || []).map((x) => [x.t, x.c]));
-      const gaps = b.filter((x) => ref.get(x.t) > 0).map((x) => Math.abs(x.c / ref.get(x.t) - 1) * 100);
-      if (gaps.length) compared++;
-      if (gaps.length && Math.max(...gaps) > DW.candleGapPct) bad.push(`${coin} ${label}: a close ${Math.max(...gaps).toFixed(1)}% away from OKX`);
+    const bad = [], unread = [], sound = [];
+    let read = 0;
+    for (const coin of COINS) {
+      if (!got[coin]?.okx?.length) unread.push(`${coin} OKX`);
+      for (const label of ['futures', 'spot']) {
+        const b = got[coin]?.[label], id = `${coin} ${label}`;
+        if (!b) { unread.push(id); continue; }
+        read++;
+        const why = checkBars(b, { stepMs: HOUR, now, minBars: 24 });
+        if (why.length) { bad.push({ id, text: `${id}: ${why.join(', ')}` }); continue; }
+        const ref = new Map((got[coin].okx || []).map((x) => [x.t, x.c]));
+        const gaps = b.filter((x) => ref.get(x.t) > 0).map((x) => Math.abs(x.c / ref.get(x.t) - 1) * 100);
+        if (gaps.length && Math.max(...gaps) > DW.candleGapPct) bad.push({ id, text: `${id}: a close ${Math.max(...gaps).toFixed(1)}% away from OKX` });
+        else if (gaps.length === b.length) sound.push(id);
+      }
     }
     if (!unread.length) st.candleHour = hour;
-    checks.candles = { read, compared, bad: bad.length };
+    checks.candles = { read, sound: sound.length, bad: bad.length };
     judge('candles:unread', unread.length, `Hourly candles could not be read for ${listed(unread)}.`);
-    if (bad.length || (!unread.length && compared === read)) judge('candles:bad', bad.length, `Hourly candles have errors. ${listed(bad, 3)}. Forecasts built on them may be wrong.`, true);
+    judge('candles:bad', bad.length, `Hourly candles have errors. ${listed(bad.map((x) => x.text), 3)}. Forecasts built on them may be wrong.`, { important: true, coins: bad.map((x) => x.id), checked: sound });
   }
 
   const [signals, prices] = await Promise.all([
     attempt('site build', () => fetchJson('https://frontiercapitalsignals.com/signals/api/signals')),
     attempt('site prices', () => fetchJson('https://frontiercapitalsignals.com/signals/api/prices'))
   ]);
-  judge('site:down', !signals && !prices, 'The site is not answering.', true);
+  judge('site:down', !signals && !prices, 'The site is not answering.', { important: true });
   if (signals || prices) {
     const r = siteProblems({ signals, prices }, marketRef(tables), now), seen = new Set(r.problems.map((p) => p.key));
     problems.push(...r.problems); checks.site = r.stats;
-    const sure = ['site:build', 'site:prices-old', ...(prices ? ['site:zero'] : []), ...(r.stats.compared >= COINS.length ? ['site:wrong'] : [])];
-    for (const key of sure) if (!seen.has(key)) good.add(key);
+    for (const key of ['site:build', 'site:prices-old']) if (!seen.has(key)) good.set(key, true);
+    // A coin that left the boards has no price there to be wrong.
+    const shown = Object.keys(prices?.crypto || {}), left = (key) => (st.open[key]?.coins || []).filter((c) => !shown.includes(c));
+    if (shown.length) for (const [key, coins] of Object.entries(r.checked)) if (!seen.has(key)) good.set(key, [...coins, ...left(key)]);
   }
 
   if (query) {
     const at = await oiSince, age = (now - at) / MIN;
-    if (at != null) { checks.openInterest = { minutes: finite(age) ? Math.round(age) : null }; judge('recorder:open-interest', !(age <= DW.openInterestMinutes), `No open interest has been stored for ${finite(age) ? span(age) : 'a long time'}. Flush and squeeze alerts read it.`); }
+    judge('recorder:open-interest-unread', at == null, 'The store of open interest could not be read.');
+    if (at != null) {
+      checks.openInterest = { minutes: finite(age) ? Math.round(age) : null };
+      judge('recorder:open-interest', !recentAge(age, DW.openInterestMinutes), `No open interest has been stored for ${age > 0 ? span(age) : 'an unknown time'}. Flush and squeeze alerts read it.`);
+    }
   }
   const yesterday = isoDay(now - DAY);
   if (query && now % DAY > HOUR && (open('history') || (st.historyDay !== yesterday && st.historyHour !== hour))) {
-    const days = Array.from({ length: DW.historyDays }, (_, i) => isoDay(now - (i + 1) * DAY)), due = new Date(now).getUTCHours() >= DW.historyDueHour;
+    // Ten days back, or as far as the oldest day still known to be bad: a hole must not be "fixed" by leaving the window.
+    const oldest = Math.min(...['history:wrong', 'history:missing'].flatMap((k) => st.open[k]?.coins || []).map((id) => Date.parse(id.split(' ')[1])).filter(finite), now);
+    const windowDays = Math.min(90, Math.max(DW.historyDays, Math.ceil((now - oldest) / DAY)));
+    const days = Array.from({ length: windowDays }, (_, i) => isoDay(now - (i + 1) * DAY)), due = new Date(now).getUTCHours() >= DW.historyDueHour;
     const [stored, truth] = await Promise.all([
       attempt('stored history', () => query(`SELECT symbol, date, close FROM asset_daily_bars WHERE date >= ? AND symbol IN (${COINS.map(() => '?').join(',')})`, [days.at(-1), ...COINS])),
-      eachWithin(groupMs, COINS, 4, (coin) => attempt(`${coin} daily`, async () => Object.fromEntries(closed((await fetchJson(`https://data-api.binance.vision/api/v3/klines?symbol=${coin}USDT&interval=1d&limit=${DW.historyDays + 2}`)).map(kline), DAY, now).map((b) => [isoDay(b.t), b.c]))))
+      eachWithin(groupMs, COINS, 4, (coin) => attempt(`${coin} daily`, async () => Object.fromEntries(closed((await fetchJson(`https://data-api.binance.vision/api/v3/klines?symbol=${coin}USDT&interval=1d&limit=${windowDays + 2}`)).map(kline), DAY, now).map((b) => [isoDay(b.t), b.c]))))
     ]);
     const unread = COINS.filter((c) => !truth[c]), whole = !!stored && !unread.length;
     st.historyHour = hour;
@@ -376,8 +414,8 @@ export async function runDataWatch({ fetchJson, readUnits, query, post, dataDir,
       const r = historyProblems(stored, Object.fromEntries(Object.entries(truth).filter(([, t]) => t)), days, due ? null : yesterday);
       checks.history = { coins: COINS.length - unread.length, missing: r.missing.length, wrong: r.wrong.length, waiting: r.waiting.length };
       if (whole && !r.missing.length && !r.wrong.length && !r.waiting.length) st.historyDay = yesterday;
-      if (r.wrong.length || whole) judge('history:wrong', r.wrong.length, `Stored daily prices differ from the exchange: ${listed(r.wrong)}. The models learn from these.`);
-      if (r.missing.length || whole) judge('history:missing', r.missing.length, `Daily prices are missing from the store: ${listed(r.missing)}. The models learn from these.`);
+      judge('history:wrong', r.wrong.length, `Stored daily prices differ from the exchange: ${listed(r.wrong.map((x) => x.text))}. The models learn from these.`, { coins: r.wrong.map((x) => x.id), checked: r.sound });
+      judge('history:missing', r.missing.length, `Daily prices are missing from the store: ${listed(r.missing.map((x) => x.text))}. The models learn from these.`, { coins: r.missing.map((x) => x.id), checked: r.sound });
     }
   }
 

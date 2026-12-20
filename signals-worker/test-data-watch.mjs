@@ -37,13 +37,14 @@ test('a job that fails now and then is fine; one that keeps failing is not (the 
   assert.equal(jobProblems({}, s2, NOW + 30 * MIN).find((x) => x.key === 'jobs:fcs-trading-bot').important, true);
 });
 
-test('a job that is always caught in the middle of a run is alive, unless it hangs or was just seen failing', () => {
+test('a job that is often caught in the middle of a run is alive, unless it hangs or was just seen failing', () => {
   const run = (start) => unit({ ActiveState: 'activating', ExecMainExitTimestamp: 'n/a', ExecMainStartTimestamp: stamp(start) });
   const look = (seen, at, u, job = 'fcs-account-journal') => jobProblems({ ...good(), [job]: u }, seen, at).filter((p) => p.key === `jobs:${job}`).length;
-  // The journal runs 5 minutes of every 15 and can be running at every look.
+  // The journal runs 5 minutes of every 15 and is often running when looked at.
   const seen = {}; let late = 0;
-  for (let i = 0; i < 60; i++) late += look(seen, NOW + i * 10 * MIN, run(NOW + i * 10 * MIN - 2 * MIN));
+  for (let i = 0; i < 60; i++) { const at = NOW + i * 10 * MIN; late += look(seen, at, i % 6 ? run(at - 2 * MIN) : unit({ ExecMainExitTimestamp: stamp(at - MIN) })); }
   assert.equal(late, 0);
+  assert.equal(look({ 'fcs-account-journal': { since: NOW - DAY, ok: NOW - 5 * HOUR } }, NOW, run(NOW - MIN)), 1, 'but starts alone do not carry a job for ever');
   assert.equal(look(seen, NOW + 12 * HOUR, run(NOW + 10 * HOUR)), 1, 'a hung run is caught');
   // Trade protection runs every 15 s, often seen mid-run, sometimes failing while it waits for the bot's lock.
   const p = {}; late = 0;
@@ -62,7 +63,10 @@ test('the liquidation recorder: running is not enough, it must be connected and 
   assert.match(recorderProblem(line({ state: 'connecting' }), NOW).text, /not connected/);
   assert.match(recorderProblem(line({ lastWrittenMs: NOW - 50 * MIN }), NOW).text, /saved no liquidation for 50 minutes/);
   assert.match(recorderProblem(line({ r: NOW - 40 * MIN }), NOW).text, /written nothing for 40 minutes/);
-  assert.match(recorderProblem(null, NOW).text, /at least a day/);
+  assert.match(recorderProblem(null, NOW).text, /left no record today/);
+  assert.match(recorderProblem(line({ r: NOW + DAY }), NOW).text, /times in the future/);
+  const lossy = line({ counts: { droppedWriteError: 7, droppedLowDisk: 0 } });
+  assert.match(recorderProblem(lossy, NOW, 4).text, /lost 3 events/); assert.equal(recorderProblem(lossy, NOW, 7), null, 'old losses are told once');
   const dir = mkdtempSync(join(tmpdir(), 'rec-')), midnight = Date.parse('2026-12-21T00:01:00Z');
   writeFileSync(join(dir, 'forceorder-health-2026-12-20.ndjson'), `${JSON.stringify({ r: 1 })}\n${JSON.stringify({ r: 2 })}\n{"r":3,"sta`);
   assert.equal(lastRecorderLine(dir, midnight).r, 2, "yesterday's file answers until today's exists, and half a line is skipped");
@@ -100,30 +104,39 @@ test('the site: the faults found on 2026-12-20 are each caught', () => {
   assert.deepEqual(keys(siteProblems({ signals: null, prices: null }, ref, NOW)), ['site:build', 'site:prices-old']);
 });
 
+test('times in the future and empty answers are faults, not fresh data (reproduced by Codex, 2026-12-20)', () => {
+  const at = (ms) => new Date(NOW + ms).toISOString(), keys = (p) => siteProblems(p, { BTC: 100 }, NOW).problems.map((x) => x.key);
+  assert.deepEqual(keys({ signals: { generated_at: at(DAY) }, prices: { generated_at: at(DAY), crypto: {} } }), ['site:build', 'site:prices-old', 'site:zero']);
+  assert.deepEqual(keys({ signals: { generated_at: at(-HOUR) }, prices: { generated_at: at(30_000), crypto: { BTC: { price: 100 } } } }), [], 'a clock half a minute off is not a fault');
+  assert.match(checkBars([{ t: Math.floor(NOW / HOUR) * HOUR + HOUR, o: 10, h: 11, l: 9, c: 10 }], { stepMs: HOUR, now: NOW, minBars: 1 })[0], /future/);
+  assert.deepEqual(keys({ signals: { generated_at: at(-HOUR) }, prices: { generated_at: at(-MIN), crypto: { BTC: { price: 100, copied_from: at(-HOUR) }, ZZZ: { price: 1, copied_from: at(-HOUR) } } } }), ['site:copied'], 'a followed coin without a live price is named');
+});
+
 test('stored history: a missing day and a wrong close are told apart, and a day the exchange lacks is not missing', () => {
   const truth = { BTC: { '2026-12-19': 100, '2026-12-18': 101 }, HYPE: { '2026-12-19': 60 } };
   const r = historyProblems([{ symbol: 'BTC', date: '2026-12-19', close: 103 }, { symbol: 'HYPE', date: '2026-12-19', close: 60.3 }], truth, ['2026-12-19', '2026-12-18']);
-  assert.deepEqual(r.missing, ['BTC 12-18']); assert.deepEqual(r.wrong, ['BTC 12-19 +3.0%']);
+  const t = (xs) => xs.map((x) => x.text);
+  assert.deepEqual(t(r.missing), ['BTC 12-18']); assert.deepEqual(t(r.wrong), ['BTC 12-19 +3.0%']); assert.deepEqual(r.sound, ['HYPE 2026-12-19']);
   const early = historyProblems([], { BTC: truth.BTC }, ['2026-12-19', '2026-12-18'], '2026-12-19');
-  assert.deepEqual([early.missing, early.waiting], [['BTC 12-18'], ['BTC 12-19']], 'in the morning only the newest day may still be on its way');
+  assert.deepEqual([t(early.missing), t(early.waiting)], [['BTC 12-18'], ['BTC 12-19']], 'in the morning only the newest day may still be on its way');
 });
 
 test('a blip says nothing; a problem is told once, again after a day, and once more when fixed', () => {
-  const open = {}, p = [{ key: 'site:wrong', text: 'x' }], ran = new Set(['site']);
-  const go = (problems, at, r = problems.length ? new Set() : ran) => { const t = advance(open, problems, r, at); for (const x of [...t.news, ...t.again]) Object.assign(open[x.key], { pushedAt: open[x.key].pushedAt || at, lastPush: at }); return [t.news.length, t.again.length, t.fixed.length]; };
+  const open = {}, p = [{ key: 'site:wrong', text: 'x', coins: ['ARB'] }], ran = new Map([['site:wrong', ['ARB', 'BTC']]]);
+  const go = (problems, at, r = problems.length ? new Map() : ran) => { const t = advance(open, problems, r, at); for (const x of [...t.news, ...t.again]) Object.assign(open[x.key], { pushedAt: open[x.key].pushedAt || at, lastPush: at }); return [t.news.length, t.again.length, t.fixed.length]; };
   assert.deepEqual(go(p, NOW), [0, 0, 0]); assert.deepEqual(go([], NOW + 1), [0, 0, 0]); assert.deepEqual(Object.keys(open), []);
   go(p, NOW); assert.deepEqual(go(p, NOW + 10 * MIN), [1, 0, 0]); assert.deepEqual(go(p, NOW + 20 * MIN), [0, 0, 0]);
-  assert.deepEqual(go([], NOW + 30 * MIN, new Set(['jobs'])), [0, 0, 0], 'a group that did not run cannot clear its problem');
+  assert.deepEqual(go([], NOW + 30 * MIN, new Map([['site:wrong', ['BTC', 'ETH', 'SOL']]])), [0, 0, 0], 'other coins being right says nothing about this one');
   assert.equal(open['site:wrong'].clear, 0);
   assert.deepEqual(go(p, NOW + 25 * HOUR), [0, 1, 0]);
   assert.deepEqual(go([], NOW + 26 * HOUR), [0, 0, 0]); assert.deepEqual(go([], NOW + 27 * HOUR), [0, 0, 1]); assert.deepEqual(open, {});
 });
 
 // A whole world: exchanges, site, database and host, all healthy unless told otherwise.
-function world({ now, sitePx = 1, siteAge = MIN, perpPx = 1, storedClose = 100, down = () => false, hang = () => false, skew = 0 } = {}) {
+function world({ now, sitePx = 1, siteAge = MIN, perpPx = 1, storedClose = 100, down = () => false, hang = () => false, edit = null, skew = 0 } = {}) {
   const px = (m = 1) => COINS.map((c) => [c, 100 * m]);
   const k = (step, n, at) => Array.from({ length: n }, (_, i) => { const t = Math.floor(at / step) * step - (n - 1 - i) * step; return [t, 100, 101, 99, 100, 5]; });
-  return async (url) => {
+  const answer = async (url) => {
     const at = now(); if (down(url)) throw new Error('HTTP 503');
     if (hang(url)) return new Promise(() => {});
     if (url.includes('/fapi/v1/time')) return { serverTime: at + skew };
@@ -138,6 +151,7 @@ function world({ now, sitePx = 1, siteAge = MIN, perpPx = 1, storedClose = 100, 
     if (url.endsWith('/prices')) return { generated_at: new Date(at - siteAge).toISOString(), crypto: Object.fromEntries(px(sitePx).map(([c, p]) => [c, { price: p }])), feed: { copied: [] } };
     throw new Error(`unexpected ${url} ${storedClose}`);
   };
+  return async (url) => { const body = await answer(url); return edit ? edit(url, body) : body; };
 }
 function database(close = 100) {
   const db = new DatabaseSync(':memory:');
@@ -212,6 +226,28 @@ test('a check that could not be made neither clears an old problem nor passes fo
   assert.ok(out.at(-1).state.open['exchanges:perp-off']);
   const jobs = await series({ at: (i) => ({ units: { 'fcs-trading-bot': { ExecMainExitTimestamp: stamp(NOW - 3 * HOUR) } }, noUnits: i >= 3 }) }, 8);
   assert.ok(!jobs.sent.some((m) => /Fixed: The trading bot/.test(m.message)));
+});
+
+test('a fault clears only when the same coin, candle, job or day has been seen healthy', async () => {
+  const fixes = (r) => r.sent.filter((m) => /Fixed/.test(m.message)).length, still = (r, key) => !!r.out.at(-1).state.open[key];
+  const hide = (coin) => (body) => Array.isArray(body) ? body.filter((x) => x.symbol !== `${coin}USDT`) : body;
+  // BTC futures wrong, then BTC missing from that venue while the other three still agree on 14 coins.
+  const a = await series({ at: (i) => ({ perpPx: i < 3 ? 1.03 : 1, edit: i >= 3 ? (u, b) => (u.includes('fapi/v2') ? hide('BTC')(b) : b) : null }) }, 8);
+  assert.ok(still(a, 'exchanges:perp-off')); assert.equal(fixes(a), 0);
+  // Candles 3% off OKX, then OKX answers with a single matching hour.
+  const candle = (from) => (u, b) => (u.includes('okx.com') && u.includes('candles') ? { data: from(b.data) } : b);
+  const b = await series({ at: (i) => ({ edit: candle(i < 3 ? (d) => d.map((k) => [k[0], '103', '104', '102', '103']) : (d) => d.slice(0, 2)) }) }, 8);
+  assert.match(b.sent[0].message, /away from OKX/); assert.ok(still(b, 'candles:bad')); assert.equal(fixes(b), 0);
+  // A job found late, then only ever seen starting.
+  const late = (i) => ({ 'fcs-levels-watch': i < 3 ? { ExecMainExitTimestamp: stamp(NOW - 3 * HOUR) } : { ActiveState: 'activating', ExecMainExitTimestamp: 'n/a', ExecMainStartTimestamp: stamp(NOW + i * 10 * MIN - 5000) } });
+  const c = await series({ at: (i) => ({ units: late(i) }) }, 8);
+  assert.ok(c.sent.length >= 1); assert.equal(fixes(c), 0);
+  const d = await series({ at: (i) => ({ units: i < 3 ? late(i) : {} }) }, 8);
+  assert.equal(fixes(d), 1, 'and a good finish does clear it');
+  // A hole eleven days back must not be fixed by falling out of the ten-day window.
+  const hole = (i, db) => { if (i === 0) db.prepare("DELETE FROM asset_daily_bars WHERE symbol = 'XLM' AND date = '2026-12-10'").run(); return {}; };
+  const e = await series({ at: hole }, 5, 9 * HOUR);
+  assert.match(e.sent[0].message, /XLM 12-10/); assert.equal(fixes(e), 0); assert.ok(still(e, 'history:missing'));
 });
 
 test('missing history: an older hole stays open through midnight, and the all-clear comes the same day', async () => {

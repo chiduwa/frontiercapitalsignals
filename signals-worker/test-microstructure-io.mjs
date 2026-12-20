@@ -9,6 +9,7 @@ const fast = { retryDelaysMs: [0, 0, 0] };
 const key = 'micro:leadlag:SOL:binance:spot>okx:spot:lag3';
 const discoveredAt = '2026-10-01T00:00:00.000Z';
 const now = '2026-10-21T09:51:21.000Z';
+const DAY_MS = 86_400_000;
 const cell = { family: 'leadlag', symbol: 'SOL', leader: 'binance:spot', follower: 'okx:spot', lag: 3 };
 const result = { windows: 80, pooled: { mean: .3, z: 5 } };
 const oos = { n: 300, mean: .2, z: 4 };
@@ -151,6 +152,9 @@ test('the full re-test runs every six hours, not on every 15-minute window, and 
   const due = [];
   for (let m = 0; m <= 720; m += 15) if (await evaluationDue({}, at + m * 60_000)) due.push(m);
   assert.equal(due[0], EVALUATE_EVERY_HOURS * 60, 'the run that lands six hours later does it, also when no cell qualified');
+  assert.equal(await evaluationDue({}, at - DAY_MS), true, 'a time in the future is not a finished pass');
+  db.prepare("UPDATE data_health SET detail_json = json_object('method', 'microstructure-v0')").run();
+  assert.equal(await evaluationDue({}, at), true, 'a new method is tested at once');
   db.exec('DROP TABLE data_health');
   t.mock.method(console, 'error', () => {});
   t.mock.method(globalThis, 'fetch', async () => ({ ok: false, status: 400, json: async () => ({ success: false, errors: [{ code: 7500, message: 'no such table: data_health: SQLITE_ERROR' }] }) }));

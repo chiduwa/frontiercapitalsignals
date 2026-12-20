@@ -14,21 +14,21 @@ Asked for by Kwame on 2026-12-20: "put systems/measures in place to ensure that 
 
 ## What is in place
 
-1. **Live prices** (`worker.js`, `buildLivePrices`). Binance's global book first, CoinGecko by coin id for the rest. A zero price, a quote over 15 minutes old by its source's own clock, or one more than 1.5 times from the build's price is refused; a real jump that large shows once both sources agree on it. Two coins that share a ticker get no live price and keep their hourly one. A price nobody answered keeps `copied_from`, and when most are copies `/api/prices` reports the build's time. Copies never set the day's high or low, never place a coin in its day range and never fire a push.
+1. **Live prices** (`worker.js`, `buildLivePrices`). Binance's global book first, CoinGecko by coin id for the rest. A zero price, a quote over 15 minutes old by its source's own clock, with no time or with one in the future, or one more than 1.5 times from the build's price is refused; a real jump that large shows once both sources agree on it. Two coins that share a ticker get no live price and keep their hourly one. A price nobody answered keeps `copied_from`, and when most are copies `/api/prices` reports the build's time. Copies never set the day's high or low, never place a coin in its day range, never fire a push and never replace a newer hourly price, on the server or on the page.
 2. **Data watch** (`scripts/data-watch.mjs`, `fcs-data-watch.timer`, every 10 minutes on the host).
 
    | Group | Checks | Limit |
    |---|---|---|
-   | jobs | every scheduled job finished a good run recently; one in progress counts from its start unless it was just seen failing | per job, `JOBS` |
+   | jobs | every scheduled job finished a good run recently; one in progress only delays an alarm | per job, `JOBS` |
    | exchanges | Binance futures, Binance spot, OKX, Bybit agree on 14 coins; server clock | 1.5%; 2 s |
    | candles | 24 hourly candles closed, complete, in order, possible, and close to OKX | 1.5% |
    | site | build and price age, prices against the exchanges | 3 h, 20 min, 2% |
    | history | 10 days of stored daily closes against Binance, once a day | 1%, stored by 12:00 UTC |
-   | recorder | liquidation recorder connected and saving; open interest still stored | 30 min |
+   | recorder | liquidation recorder connected, saving and losing nothing; open interest still stored | 30 min |
 
    A problem is pushed when seen twice, again after a day, and once more when fixed. One that comes and goes is pushed at most every 6 hours, or hourly when money depends on it. Trade jobs and wrong exchange prices are sent as high priority. `DATA_WATCH_PUSH=off` silences it, and what was found while silent is pushed when it is switched back on.
 
-   A check that could not be made is its own problem. It never clears an older one, and no exchange that hangs can hold up the rest for more than 75 seconds.
+   A check that could not be made is its own problem. A fault clears only when the same coin, candle, day or job has been seen healthy twice, and an exchange that hangs cannot hold up the rest for more than 75 seconds.
 3. **Who watches the watch.** Each look writes one row to D1 (`data_health`). The hourly build publishes its time and status (no details, the payload is public) as `payload.dataHealth`, and `health-check.mjs` fails (`data-watch-alive`) if the row is over 45 minutes old, or from 2026-12-21 06:00 UTC if there is none. The watch in turn checks the site.
 4. **Model inputs** (`health-check.mjs`). Warns when the tournament, day zones or hourly levels were built on old data, cover too few coins or are missing, and when under 80% of live prices are live.
 5. **Database load** (`scripts/microstructure.mjs`). Windows are still collected every 15 minutes. The full re-test of 831,592 stored rows runs every 6 hours instead of every time. The time is kept only when a whole pass finishes, so a failed one is repeated on the next run.

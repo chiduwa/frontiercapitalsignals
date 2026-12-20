@@ -52,6 +52,10 @@ const LIVE_PRICE_CACHE_SECONDS = 60;
 const LIVE_PRICE_MAX_LOG_GAP = Math.log(1.5);
 // Both sources normally quote within a minute (measured 2026-12-20).
 const LIVE_QUOTE_MAX_AGE_MS = 15 * 60_000;
+const LIVE_QUOTE_MAX_AHEAD_MS = 2 * 60_000;
+// When a section's rows were really built: a board carried over from an earlier
+// build is as old as that build.
+const sectionBuiltAt = (payload, key) => payload?.[key]?.carriedForward?.from || payload?.generated_at || null;
 // How long the live-price value SURVIVES in KV, as distinct from how long it is
 // considered fresh enough to serve without refetching (LIVE_PRICE_CACHE_SECONDS
 // above). These were the same number, which quietly broke the thing this whole
@@ -6864,9 +6868,13 @@ async function getRefreshDispatchStatus(env) {
 // make the response worse than it was.
 export function mergeLivePrices(payload, live) {
   if (!payload || !live || (!live.crypto && !live.stocks)) return payload;
-  const apply = (rows, table) => (Array.isArray(rows) ? rows.map((r) => {
+  const apply = (rows, table, builtAt) => (Array.isArray(rows) ? rows.map((r) => {
     const tick = r && table && table[r.symbol];
     if (!tick || tick.price == null) return r;
+    // A copy can come from the build before this one, and a price layer that
+    // stopped can be older than the board. Neither may replace the board's price.
+    const seenAt = Number.isFinite(tick.at) ? tick.at : Date.parse(live.generated_at);
+    if (tick.copied_from !== undefined || seenAt < Date.parse(builtAt) - LIVE_QUOTE_MAX_AGE_MS) return { ...r, price_at: builtAt };
     const analysis = {
       ...(r.analysis || {}),
       reference_price: r.analysis && Number.isFinite(r.analysis.reference_price)
@@ -6874,7 +6882,7 @@ export function mergeLivePrices(payload, live) {
         : r.price,
       analyzed_at: r.analysis && r.analysis.analyzed_at ? r.analysis.analyzed_at : payload.generated_at
     };
-    const out = { ...r, analysis, price: tick.price, price_at: tick.copied_from || live.generated_at };
+    const out = { ...r, analysis, price: tick.price, price_at: Number.isFinite(tick.at) ? new Date(tick.at).toISOString() : live.generated_at };
     if (tick.chg24h != null) out.chg24h = tick.chg24h;
     // rangePos is a pure function of price against the build's own low/high,
     // so it can be kept honest at the new price. Anything needing recomputed
@@ -6885,16 +6893,16 @@ export function mergeLivePrices(payload, live) {
     }
     return out;
   }) : rows);
-  const section = (sec, table) => {
+  const section = (sec, table, builtAt) => {
     if (!sec || typeof sec !== 'object') return sec;
     const out = {};
-    for (const [k, v] of Object.entries(sec)) out[k] = Array.isArray(v) ? apply(v, table) : v;
+    for (const [k, v] of Object.entries(sec)) out[k] = Array.isArray(v) ? apply(v, table, builtAt) : v;
     return out;
   };
   return {
     ...payload,
-    crypto: section(payload.crypto, live.crypto),
-    stocks: section(payload.stocks, live.stocks),
+    crypto: section(payload.crypto, live.crypto, sectionBuiltAt(payload, 'crypto')),
+    stocks: section(payload.stocks, live.stocks, sectionBuiltAt(payload, 'stocks')),
     // The model layer's own age is unchanged and still reported by
     // generated_at; this says how fresh the numbers on screen actually are.
     prices_generated_at: live.generated_at,
@@ -10804,7 +10812,8 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
       var sym = row.getAttribute('data-symbol'), cls = row.getAttribute('data-class');
       var map = cls==='crypto' ? d.crypto : cls==='stock' ? d.stocks : null;
       var v = map && map[sym];
-      if(!v) return;
+      // A copy is an earlier build's price, not a tick; the board's own stands.
+      if(!v || v.copied_from!==undefined) return;
       var priceEl = row.querySelector('.live-price');
       if(priceEl && v.price!=null){
         var newPrice = fmtPrice(v.price);
@@ -10835,7 +10844,7 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
           var liveOverview=Object.assign({},state.data.overview);
           [['btc','crypto','BTC'],['eth','crypto','ETH'],['spy','stocks','SPY']].forEach(function(key){
             var tick=d[key[1]]&&d[key[1]][key[2]];
-            if(tick&&measuredNumber(tick.price)) liveOverview[key[0]]=Object.assign({},liveOverview[key[0]]||{},tick);
+            if(tick&&tick.copied_from===undefined&&measuredNumber(tick.price)) liveOverview[key[0]]=Object.assign({},liveOverview[key[0]]||{},tick);
           });
           renderOverview(liveOverview);
           renderDashboard(Object.assign({},state.data,{overview:liveOverview}),true);
@@ -11188,7 +11197,11 @@ export async function buildLivePrices(env, cached) {
 
   // A quote is used if it is a price, is recent by its source's own clock, and
   // is within 1.5x of what the build saw under an hour ago.
-  const recent = (t) => !!t && t.price > 0 && !(Date.now() - t.at > LIVE_QUOTE_MAX_AGE_MS);
+  // No time, or one in the future, is not a recent quote.
+  const recent = (t) => {
+    const age = Date.now() - (t ? t.at : NaN);
+    return Number.isFinite(age) && Number.isFinite(t.price) && t.price > 0 && age <= LIVE_QUOTE_MAX_AGE_MS && age >= -LIVE_QUOTE_MAX_AHEAD_MS;
+  };
   const apart = (x, y) => (x > 0 && y > 0 ? Math.abs(Math.log(x / y)) : 0);
   const accepted = (t, symbol) => recent(t) && apart(t.price, buildPrice.get(symbol)) <= LIVE_PRICE_MAX_LOG_GAP;
   const spotSet = new Set(cached.binanceSpotSymbols || []);
@@ -11204,17 +11217,15 @@ export async function buildLivePrices(env, cached) {
   let fromBinance = 0;
   for (const [id, symbol] of cryptoIdToSymbol) {
     const b = spot[symbol], g = gecko[id];
-    if (accepted(b, symbol)) { crypto[symbol] = { price: b.price, chg24h: b.chg24h }; fromBinance++; }
+    if (accepted(b, symbol)) { crypto[symbol] = { price: b.price, chg24h: b.chg24h, at: b.at }; fromBinance++; }
     // Past 1.5x it may be a real jump: both sources must then say the same.
-    else if (accepted(g, symbol) || (recent(g) && recent(b) && apart(g.price, b.price) < 0.05)) crypto[symbol] = { price: g.price, chg24h: g.chg24h };
+    else if (accepted(g, symbol) || (recent(g) && recent(b) && apart(g.price, b.price) <= Math.log(1.05))) crypto[symbol] = { price: g.price, chg24h: g.chg24h, at: g.at };
   }
   const stocks = {};
   for (const r of stockResults) {
     if (r && !r._error && r.price > 0) stocks[r.symbol] = { price: r.price, chg24h: r.chg24h };
   }
-  // A board carried over from an earlier build is as old as that build.
-  const builtOf = (section) => (section && section.carriedForward && section.carriedForward.from) || cached.generated_at || null;
-  const live = Object.keys(crypto).length, builtAt = builtOf(cached.crypto), stocksBuiltAt = builtOf(cached.stocks);
+  const live = Object.keys(crypto).length, builtAt = sectionBuiltAt(cached, 'crypto'), stocksBuiltAt = sectionBuiltAt(cached, 'stocks');
   // Anything no source answered keeps the hourly build's price, marked as a
   // copy with the time it was true, so nothing downstream takes it for a tick.
   for (const r of cryptoRows) if (!crypto[r.symbol] && r.price != null && !shared.has(r.symbol)) crypto[r.symbol] = { price: r.price, chg24h: r.chg24h, copied_from: builtAt };
@@ -11270,7 +11281,7 @@ export function buildScalpView(payload, live, session, nowIso) {
     assets.push({
       symbol, asset_class: assetClass,
       price: row && row.price != null ? row.price : null,
-      price_at: (row && row.price_at) || payload.generated_at || null,
+      price_at: (row && row.price_at) || sectionBuiltAt(payload, assetClass === 'crypto' ? 'crypto' : 'stocks'),
       range: dr ? {
         state: dr.state, movePct: dr.movePct, moveInMedians: dr.moveInMedians,
         usedPct: dr.usedPct, posInDayRange: dr.posInDayRange,

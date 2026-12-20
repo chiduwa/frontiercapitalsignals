@@ -648,13 +648,13 @@ const EVALUATION_SOURCE = 'microstructure-evaluation';
 export async function evaluationDue(env, nowMs = Date.now()) {
   let rows;
   try {
-    rows = await d1(env, 'SELECT checked_at FROM data_health WHERE source = ?', [EVALUATION_SOURCE]);
+    rows = await d1(env, "SELECT checked_at, json_extract(detail_json, '$.method') AS method FROM data_health WHERE source = ?", [EVALUATION_SOURCE]);
   } catch (e) {
     if (/no such table/i.test(e.message)) return true; // before migration 0066: as it always was
     throw e;
   }
-  const last = Date.parse(rows[0]?.checked_at);
-  return !Number.isFinite(last) || nowMs - last >= EVALUATE_EVERY_HOURS * 3_600_000 - 300_000;
+  const last = rows[0]?.method === METHOD_VERSION ? Date.parse(rows[0].checked_at) : NaN; // a new method is tested at once
+  return !(last <= nowMs) || nowMs - last >= EVALUATE_EVERY_HOURS * 3_600_000 - 300_000;
 }
 export async function recordEvaluation(env, atIso, cells) {
   try {
@@ -774,11 +774,10 @@ async function main() {
     console.log(`[microstructure] accumulated cells were tested less than ${EVALUATE_EVERY_HOURS}h ago; collected only`);
     return;
   }
-  const evaluationStart = new Date().toISOString();
   const cells = await loadCells(env);
   if (!cells.length) {
     console.log('[microstructure] no cell has two independent windows yet — nothing to test');
-    await recordEvaluation(env, evaluationStart, 0);
+    await recordEvaluation(env, new Date().toISOString(), 0);
     return;
   }
   // Family size is the full width of the search, per family: every cell that
@@ -856,7 +855,7 @@ async function main() {
       familySizes[cell.family], dbNumber(result.medianEdgeBps), costPct, edge.decision, edge.reason, nowIso]);
   }
 
-  await recordEvaluation(env, evaluationStart, cells.length);
+  await recordEvaluation(env, new Date().toISOString(), cells.length);
   console.log(`[microstructure] evaluated ${cells.length} cells: ${candidates} clear their family-corrected bar, ${promoted} newly confirmed out-of-sample, ${decayed} decayed`);
   if (!candidates) {
     console.log('[microstructure] NO cross-venue or perp-vs-spot lead/lag survives correction. That is a complete result, not a failure: these venues are arbitraged to within a second of each other.');

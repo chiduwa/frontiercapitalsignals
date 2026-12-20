@@ -165,6 +165,11 @@ check('every board is wrapped in a class-tagged slot', withheld.doc.querySelecto
 check('the overview tiles rendered', withheld.doc.querySelectorAll('#overview .tile').length > 0);
 check('no renderer left its loading placeholder behind', !withheld.doc.querySelector('.dashboard-loading'));
 
+// A copied price is an earlier build's, so the board and the BTC tile keep theirs (2026-12-20).
+const copiedTick = await render(payload(), { tick: { ...LIVE_TICK, crypto: { BTC: { price: 59999.99, chg24h: 9.9, copied_from: iso(60 * 60000) } } } });
+check('a copied price never replaces the one on the page', !copiedTick.doc.body.textContent.includes('59,999.99') && copiedTick.pageErrors.length === 0, copiedTick.pageErrors.join(' | '));
+check('while a live one does', withheld.doc.body.textContent.includes('64,999.99') || withheld.doc.body.textContent.includes('65,000'));
+
 // ===================== the withholding gate, at runtime ====================
 // This is the page's core claim. Asserted against rendered rows, not source.
 console.log('\n== an unproven class publishes NOTHING directional ==');
