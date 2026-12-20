@@ -8272,7 +8272,7 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
   .em-ask label{display:block;font:500 13px/1.4 var(--disp);color:var(--paper);margin-bottom:8px}
   .em-fields{display:flex;gap:8px;flex-wrap:wrap}
   .em-fields select,.em-fields input{background:transparent;color:var(--paper);border:1px solid var(--line);border-radius:6px;padding:9px 10px;font:400 16px/1.2 var(--mono);min-height:44px}
-  .em-fields select option{color:#111;background:#fff}
+  .em-fields label{align-self:center;margin:0 0 0 4px}.em-fields select option{color:#111;background:#fff}
   .em-fields input{flex:1 1 140px;min-width:0;max-width:220px}
   .em-fields select:focus-visible,.em-fields input:focus-visible{outline:2px solid currentColor;outline-offset:2px}
   .em-answer{margin:10px 0 0}.em-answer b{color:var(--paper)}
@@ -9169,7 +9169,7 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
     if(!closeAssets.length)return '';
     var current=closeAssets.find(function(a){return a.symbol===(closeChoice||emPick.coin);})||closeAssets[0];
     var stale=Date.parse(study.day)<Math.floor(Date.now()/86400000)*86400000;
-    return panelStart({id:'closeStudy',tone:'timing',open:false,eyebrow:'DAILY CLOSE · RESEARCH',
+    return panelStart({id:'closeStudy',tone:'timing',open:false,eyebrow:'MIDNIGHT RESEARCH · 1 / 3 / 7 DAYS',
       title:'Coin ranges and near-low returns',meta:closeAssets.length+' coins · 1, 3 and 7 days'})
       +'<div class="cs-controls"><label>Coin <select id="close-coin">'+closeAssets.map(function(a){
         return '<option'+(a===current?' selected':'')+'>'+esc(a.symbol)+'</option>';}).join('')+'</select></label>'
@@ -9287,7 +9287,7 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
   // reader types. Size only: the two sides are computed separately and neither
   // is a call. Numbers older than three hours are shown as stale and the
   // calculator is switched off rather than answer from an old price.
-  var EM_STALE_MS=3*36e5;
+  var EM_STALE_MS=3*36e5,emExpiryTimer;
   var emPick={coin:'',price:''};
   function emZ(curve,p){ return curve[Math.round(100*(1-p))-1]; }
   function emChance(dist,curve){
@@ -9309,7 +9309,7 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
   function emSay(p){ var r=Math.round(100*p); return p<0.01?'under 1%':r>=99?'about 99%':r+'%'; }
   function emStale(c){
     var age=Date.now()-Date.parse(c.asOf);
-    return !num(age)||age<0||age>EM_STALE_MS;
+    return !num(age)||age<0||age>=EM_STALE_MS||Date.parse(c.asOf)%36e5!==0;
   }
   function emCurves(pair){
     return pair&&['high','low'].every(function(key){
@@ -9317,30 +9317,30 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
       return Array.isArray(a)&&a.length===99&&a.every(function(x,i){return num(x)&&x>=0&&(!i||x>=a[i-1]);});
     });
   }
-  function emNow(em,sym){
-    var live=state.live&&state.live.crypto&&state.live.crypto[sym],c=em.bySymbol[sym];
-    var age=state.live?Date.now()-Date.parse(state.live.generated_at):Infinity;
-    return live&&num(live.price)&&live.price>0&&age>=0&&age<15*6e4&&Math.abs(live.price/c.ref-1)<0.5?{p:live.price,live:true}:{p:c.ref,live:false};
+  function emStamp(c,h){
+    return new Date(Date.parse(c.asOf)+h*36e5).toISOString().slice(5,16).replace('T',' ')+' UTC';
   }
   function emAnswer(em){
     var c=em&&em.bySymbol&&em.bySymbol[emPick.coin],raw=String(emPick.price).trim().replace(/^[$]/,'');
     var want=/^(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)?(?:[.][0-9]+)?$/.test(raw)?Number(raw.replace(/,/g,'')):NaN;
-    if(!c||!num(c.scale24)||c.scale24<=0||!emCurves(em.curves['24'])) return 'Only the daily study is available for this coin.';
-    if(emStale(c)) return 'This reading is too old to answer from. It updates every hour.';
-    if(!String(emPick.price).trim()) return 'Type a price to see the chance '+esc(emPick.coin)+' trades there.';
-    if(!num(want)||!(want>0)) return 'Please type a price above zero.';
-    var now=emNow(em,emPick.coin),gap=want/now.p-1;
-    if(want===now.p) return esc(emPick.coin)+' is at that price now.';
-    var side=gap>0?'high':'low',d=Math.abs(Math.log(want/now.p));
+    if(!c||!num(c.ref)||c.ref<=0||!num(c.scale24)||c.scale24<=0||!em.curves||!emCurves(em.curves['24'])) return 'Only the daily study is available for this coin.';
+    if(emStale(c)) return 'This reading is too old or its timestamp is invalid. Check again after the next update.';
+    var start=emStamp(c,0);
+    if(!String(emPick.price).trim()) return 'Type a price to compare with the '+esc(emPick.coin)+' hourly close of $'+emPrice(c.ref)+' at '+start+'.';
+    if(!num(want)||!(want>0)) return 'Please type a price above zero. Use a decimal point and optional thousands commas.';
+    if(want===c.ref) return 'That matches the '+esc(emPick.coin)+' hourly close at '+start+'.';
+    var gap=want/c.ref-1,side=gap>0?'high':'low',d=Math.abs(Math.log(want/c.ref));
+    if(!num(d)||!num(gap*100))return 'Price outside the measured range.';
     var c24=emChance(d/c.scale24,em.curves['24'][side]),c4=num(c.scale4)&&c.scale4>0&&emCurves(em.curves['4'])?emChance(d/c.scale4,em.curves['4'][side]):null;
     if(!num(c24))return 'Price outside the measured range.';
     if(!num(c4)||c4>c24)c4=null;
-    return '<b>'+esc(emPick.coin)+' at $'+emPrice(want)+'</b> is '+Math.abs(gap*100).toFixed(1)+'% '+(gap>0?'above':'below')+' '+(now.live?'the live price':'the last hourly close')+' ($'+emPrice(now.p)+'). '
-      +'Estimated chance of touching that price is '+(c4==null?'':'<b data-em-c4>'+emSay(c4)+'</b> within 4 hours, ')+'<b data-em-c24>'+emSay(c24)+'</b> within 24 hours.';
+    var dist=Math.abs(gap)<0.0005?'less than 0.05%':Math.abs(gap*100).toFixed(1)+'%';
+    return '<b>'+esc(emPick.coin)+' at $'+esc(raw)+'</b> is '+dist+' '+(gap>0?'above':'below')+' the last hourly close ($'+emPrice(c.ref)+' at '+start+'). '
+      +'Estimated chance of a touch from that close is '+(c4==null?'':'<b data-em-c4>'+emSay(c4)+'</b> within 4 hours (by '+emStamp(c,4)+'), ')+'<b data-em-c24>'+emSay(c24)+'</b> within 24 hours (by '+emStamp(c,24)+').';
   }
   function renderExpectedMovePanel(em,study){
-    var coins=em&&Array.isArray(em.coins)&&em.curves&&emCurves(em.curves['24'])&&em.bySymbol?em.coins.filter(function(s){var c=em.bySymbol[s];return c&&num(c.ref)&&c.ref>0&&num(c.scale24)&&c.scale24>0;}):[];
-    var head={id:'expectedMove',tone:'timing',open:true,eyebrow:'PRICE LEVELS &middot; <b>NEXT 24 HOURS</b>',title:'How far is each coin likely to move?'};
+    var coins=em&&Array.isArray(em.coins)&&em.curves&&emCurves(em.curves['24'])&&em.bySymbol?em.coins.filter(function(s){var c=em.bySymbol[s];return c&&typeof s==='string'&&num(c.ref)&&c.ref>0&&num(c.scale24)&&c.scale24>0&&num(Date.parse(c.asOf))&&Date.parse(c.asOf)%36e5===0&&Date.parse(c.asOf)<=Date.now();}):[];
+    var head={id:'expectedMove',tone:'timing',open:true,eyebrow:'HOURLY ESTIMATES &middot; <b>4 / 24 HOURS</b>',title:'How far is each coin likely to move?'};
     if(!coins.length){ head.meta='<span class="amber-t">UNAVAILABLE</span>'; return panelStart(head)+'<div class="tr-empty" data-em-empty>Price levels are unavailable in this update.</div>'+PANEL_END; }
     var newest=Math.max.apply(null,coins.map(function(s){return Date.parse(em.bySymbol[s].asOf);})),stale=0;
     function pair(c,scale,curve,p){
@@ -9352,10 +9352,10 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
     if(study&&Array.isArray(study.assets)) study.assets.forEach(function(a){
       if(a&&typeof a.symbol==='string'&&choices.indexOf(a.symbol)<0) choices.push(a.symbol);
     });
-    if(choices.indexOf(emPick.coin)<0) emPick.coin=coins.indexOf('XLM')>=0?'XLM':coins[0];
+    if(choices.indexOf(emPick.coin)<0) emPick={coin:coins.indexOf('XLM')>=0?'XLM':coins[0],price:''};
     var rows=coins.map(function(s){
       var c=em.bySymbol[s],old=emStale(c),dy=c.day; if(old) stale++;
-      var today=dy&&num(dy.open)&&dy.open>0?fmtPct(100*(dy.low/dy.open-1))+' / '+fmtPct(100*(dy.high/dy.open-1)):'—';
+      var today=dy&&!old&&Date.parse(c.asOf)>Math.floor(Date.now()/86400000)*86400000&&num(dy.open)&&dy.open>0&&num(dy.low)&&num(dy.high)?fmtPct(100*(dy.low/dy.open-1))+' / '+fmtPct(100*(dy.high/dy.open-1)):'—';
       return '<tr data-em="'+esc(s)+'"'+(s===emPick.coin?' data-em-current':'')+'><th scope="row">'+esc(s)+'<small'+(old?' class="amber-t"':'')+'>'+(old?'stale &middot; ':'')+emPrice(c.ref)+' at '+utcStamp(new Date(c.asOf))+'</small></th>'
         +'<td data-label="Half of days" data-em-cell="24-50"><span>'+pair(c,c.scale24,em.curves['24'],0.5)+'</span></td>'
         +'<td data-label="1 day in 5" data-em-cell="24-20"><span>'+pair(c,c.scale24,em.curves['24'],0.2)+'</span></td>'
@@ -9366,30 +9366,37 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
 
     var r=em.evidence&&em.evidence.rates&&em.evidence.rates['24'],lo=em.evidence&&em.evidence.min&&em.evidence.min['24'],hi=em.evidence&&em.evidence.max&&em.evidence.max['24'];
     var pct=function(v){return num(v)?Math.round(100*v)+'%':'n/a';};
-    head.meta='<b>'+coins.length+'</b> COINS &middot; AS OF '+utcStamp(new Date(newest))+(stale?' &middot; <span class="amber-t">'+stale+' STALE</span>':'')+(em.missing&&em.missing.length?' &middot; <span class="amber-t">NO DATA: '+esc(em.missing.join(', '))+'</span>':'');
+    head.meta='<b>'+coins.length+'</b> COINS &middot; AS OF '+utcStamp(new Date(newest))+(stale?' &middot; <span class="amber-t">'+stale+' STALE</span>':'')+(Array.isArray(em.missing)&&em.missing.length?' &middot; <span class="amber-t">NO DATA: '+esc(em.missing.join(', '))+'</span>':'');
     return panelStart(head)
       +'<div class="em-ask"><label for="emCoin">Chance of reaching a price</label><span class="em-fields"><select id="emCoin" aria-label="Coin">'+choices.map(function(s){return '<option value="'+esc(s)+'"'+(s===emPick.coin?' selected':'')+'>'+esc(s)+(coins.indexOf(s)<0?' · daily only':'')+'</option>';}).join('')+'</select>'
-      +'<input id="emPrice" type="text" inputmode="decimal" autocomplete="off" placeholder="Price in dollars" aria-label="Price in dollars" value="'+esc(emPick.price)+'"></span>'
+      +'<label for="emPrice">Target in USD</label><input id="emPrice" type="text" inputmode="decimal" autocomplete="off" placeholder="Price in dollars" aria-label="Price in dollars" value="'+esc(emPick.price)+'"></span>'
       +'<p class="rc-caption em-answer" id="emAnswer" role="status" aria-live="polite">'+emAnswer(em)+'</p></div>'
       +'<p class="rc-caption">Each pair is a lower and an upper price. &ldquo;1 day in 5&rdquo; means the coin trades that far down about 1 day in 5, and that far up about 1 day in 5, within 24 hours of the time shown.</p>'
       +'<div class="em-switch"><input type="checkbox" id="em-all"><label for="em-all">Compare all hourly ranges</label>'+(study?'<a href="#panel-closeStudy">Daily ranges and net returns</a>':'')+'</div>'
       +'<div class="mt-table-wrap"><table class="mt-table em-table" aria-label="Expected move by coin"><thead><tr><th scope="col">Coin</th><th scope="col">Reached on half of days</th><th scope="col">1 day in 5</th><th scope="col">1 day in 20</th><th scope="col">Next 4 hours, 1 in 5</th><th scope="col">Low / high since 00:00 UTC</th></tr></thead><tbody>'+rows+'</tbody></table></div>'
       +'<details class="rc-method"><summary>How to use this, and how often it has been right</summary>'
-      +'<p><b>Use it to estimate distance.</b> Hourly levels start at the last closed hour. The price box can use a fresher quote. These estimates describe a touch at any time within the interval. The two sides can both be touched.</p>'
+      +'<p><b>Use it to estimate distance.</b> Hourly levels start at the last closed hour. Estimates cover the full interval from that close, including elapsed time. They do not measure the remaining chance from now. The two sides can both be touched.</p>'
       +'<p><b>It does not say which way price goes.</b> In the same study, 0 of 20 simple direction rules passed the after-cost evidence checks. Reaching a price does not establish that it will reverse there.</p>'
       +(r&&lo&&hi?'<p><b>Record.</b> Tested on available hourly perpetual prices for 14 coins from January 2024 through December 19, 2026. Live prices use spot data, so touch rates can differ. The 1 day in 5 prices were reached '+pct(r.low20)+' of the time below and '+pct(r.high20)+' above (coin by coin, '+pct(Math.min(lo.low20,lo.high20))+' to '+pct(Math.max(hi.low20,hi.high20))+'). The 1 day in 20 prices: '+pct(r.low05)+' and '+pct(r.high05)+'.</p>':'')
-      +'<p><b>Why hourly prices?</b> No alternative daily close passed the test. The hourly model combines volatility over the last 24 hours, 7 days and 30 days. It reduced average range forecast loss by about 3% against the midnight model. Live source is '+esc(em.source||'Binance spot')+'.</p></details>'
+      +'<p><b>Why hourly prices?</b> No alternative daily close passed the test. The hourly model combines volatility over the last 24 hours, 7 days and 30 days. In hourly tests on 13 established coins it reduced average 24-hour range forecast loss by about 3% versus a model using midnight volatility. Research only. Live source is '+esc(em.source||'Binance spot')+'.</p></details>'
       +PANEL_END;
   }
   function wireExpectedMove(em){
+    clearTimeout(emExpiryTimer);
     var coin=$('emCoin'),price=$('emPrice'),out=$('emAnswer');
     if(!coin||!price||!out) return;
     function go(){
       if(coin.value!==emPick.coin) price.value='';
       emPick.coin=coin.value; emPick.price=price.value;
-      var available=em.coins.indexOf(coin.value)>=0;
+      var available=coin.selectedOptions.length>0&&coin.selectedOptions[0].textContent===coin.value;
       price.disabled=!available;
       out.innerHTML=emAnswer(em);
+      clearTimeout(emExpiryTimer);
+      if(available&&!emStale(em.bySymbol[coin.value])){
+        emExpiryTimer=setTimeout(function(){
+          if($('emAnswer')===out&&emStale(em.bySymbol[coin.value]))go();
+        },Math.max(1,Date.parse(em.bySymbol[coin.value].asOf)+EM_STALE_MS-Date.now()+30));
+      }
       var panel=$('panel-expectedMove');
       panel.querySelectorAll('tr[data-em]').forEach(function(tr){tr.toggleAttribute('data-em-current',tr.dataset.em===coin.value);});
       panel.querySelector('.em-table').hidden=!available&&!$('em-all').checked;
@@ -10623,15 +10630,23 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
         +PANEL_END;
     }
 
-    b+='<section data-dashboard-view="timing" hidden>'+zoneHead('timing','Timing and range','Backward-looking measurement, never a call')+'<div class="zone">'+(timing||'<div class="dashboard-empty">Timing measurements are still gathering enough historical observations.</div>')+'</div></section>';
+    b+='<section data-dashboard-view="timing" hidden>'+zoneHead('timing','Timing and range','Range estimates and historical evidence')+'<div class="zone">'+(timing||'<div class="dashboard-empty">Timing measurements are still gathering enough historical observations.</div>')+'</div></section>';
 
     b+='<section data-dashboard-view="sell" hidden>'+zoneHead('sell','Sell pressure','Volume exhaustion, per coin and across the market')+'<div class="zone">'+renderSellPressure(d.exhaustion)+'</div></section>';
     b+='<section data-dashboard-view="profits" hidden>'+zoneHead('profits','Profit growers','Small and mid-sized US companies growing their profits')+'<div class="zone">'+renderProfitGrowers(d.profitGrowth)+'</div></section>';
 
+    var active=document.activeElement,restore=active&&['emPrice','emCoin','close-coin','em-all'].indexOf(active.id)>=0?active.id:null;
+    var cursor=restore==='emPrice'?[active.selectionStart,active.selectionEnd]:null;
+    var compareAll=$('em-all')&&$('em-all').checked;
     $('boards').innerHTML=b;
+    if(compareAll&&$('em-all')) $('em-all').checked=true;
     wirePanels($('boards'));
     wireExpectedMove(d.expectedMove);
     applyDashboardView();
+    if(restore&&$(restore)){
+      $(restore).focus({preventScroll:true});
+      if(cursor)$(restore).setSelectionRange(cursor[0],cursor[1]);
+    }
   }
 
   function renderTrackRecord(d){
@@ -10799,8 +10814,6 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
         if(!d || (!d.crypto && !d.stocks)) return;
         state.live=d;
         applyLivePrices(d,false);
-        var emOut=$('emAnswer');
-        if(emOut&&state.data&&state.data.expectedMove) emOut.innerHTML=emAnswer(state.data.expectedMove);
         if(state.data&&state.data.overview){
           var liveOverview=Object.assign({},state.data.overview);
           [['btc','crypto','BTC'],['eth','crypto','ETH'],['spy','stocks','SPY']].forEach(function(key){

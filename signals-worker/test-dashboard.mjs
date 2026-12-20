@@ -1081,8 +1081,8 @@ console.log('\n== the range-context panel describes the week without calling a d
 }
 
 // ---- expected move ------------------------------------------------------------
-// Distances and chances, never a direction. The calculator answers from the live
-// price when there is one, from the last hourly close when there is not, and
+// The calculator uses the same completed hourly close as the table. A live
+// quote must not move the forecast origin. It also
 // refuses when the reading is old.
 console.log('\n== the expected-move panel gives distances and chances, not a direction ==');
 {
@@ -1115,8 +1115,12 @@ console.log('\n== the expected-move panel gives distances and chances, not a dir
   check("very distant lower targets report the tail bin on both horizons", (type("XLM","0.10").match(/under 1%/g)||[]).length===2);
   const down = type('XLM', '$0.114'); check('a lower price uses the lower side, and the 4-hour chance is the smaller one', /below/.test(down)
     && parseInt(view.doc.querySelector('[data-em-c4]').textContent.replace('under ', ''), 10) <= parseInt(view.doc.querySelector('[data-em-c24]').textContent, 10), down);
-  const wantLive = reachChance(Math.abs(Math.log(60000 / LIVE_TICK.crypto.BTC.price)) / 0.03, H['24'].low_cdf), live = type('BTC', '60,000');
-  check('with a live price the distance is measured from it', /the live price/.test(live) && live.includes(`${Math.round(100 * wantLive)}% within 24 hours`), live);
+  const wantClose = reachChance(Math.abs(Math.log(60000 / 64000)) / 0.03, H['24'].low_cdf), anchored = type('BTC', '60,000');
+  check('the price box stays on the hourly close even with a newer price tick', /last hourly close/.test(anchored) && anchored.includes(Math.round(100 * wantClose)+'% within 24 hours') && anchored.includes('$64,000') && !anchored.includes('live price'), anchored);
+  const due=h=>new Date(Date.parse(hour(0))+h*3600000).toISOString().slice(5,16).replace('T',' ')+' UTC';
+  check('both windows show their actual expiry times',anchored.includes(due(4))&&anchored.includes(due(24)));
+  check('matching and nearby prices do not assert a current quote',/matches/.test(type('BTC','64000'))&&/above/.test(type('BTC','64001')));
+  check('suffix, grouping, exponents and infinite prices fail closed',['62k','60,50','1e999','Infinity','9'.repeat(500)].every(x=>type('BTC',x).includes('above zero')));
   check('far prices are never zero and junk is refused', /under 1%/.test(type('BTC', '1000000')) && /above zero/.test(type('BTC', 'abc')) && /above zero/.test(type('BTC', '-5')));
   check('a stale coin is refused, not answered', /too old/.test(type('TRX', '0.3')));
   check('partial numbers and invalid grouping are rejected', /above zero/.test(type('BTC','10junk')) && /above zero/.test(type('BTC','0,05')));
@@ -1128,7 +1132,11 @@ console.log('\n== the expected-move panel gives distances and chances, not a dir
     !view.doc.getElementById('emPrice').value && !el.querySelector('[data-em-c24]') && !el.querySelector('[data-em-current]'));
   type('XLM', '<img src=x>'); check('typed text is never markup', el.querySelectorAll('img').length === 0);
   view.dom.window.close();
-  for (const [label, em] of [['absent', undefined], ['empty', { version: 'expected-move-v1', coins: [], bySymbol: {}, missing: ['BTC'] }]]) {
+  for (const [label, em] of [
+    ['future', {...expectedMove,coins:['BTC'],bySymbol:{BTC:coin(60000,.03,{asOf:hour(-2)})}}],
+    ['invalid date',{...expectedMove,coins:['BTC'],bySymbol:{BTC:coin(60000,.03,{asOf:'bad'})}}],
+    ['incomplete curve',{...expectedMove,curves:{24:{high:[1],low:[]}}}],
+    ['absent', undefined], ['empty', { version: 'expected-move-v1', coins: [], bySymbol: {}, missing: ['BTC'] }]]) {
     const v = await render({ ...payload(), expectedMove: em }, { settleMs: 1200 }), e = v.doc.getElementById('panel-expectedMove');
     check(`an expected move that is ${label} renders as unavailable`, v.pageErrors.length === 0 && Boolean(e?.querySelector('[data-em-empty]')) && !e.querySelector('#emPrice'), JSON.stringify(v.pageErrors));
     v.dom.window.close();
