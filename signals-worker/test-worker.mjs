@@ -3519,6 +3519,14 @@ console.log('\n== api: live prices say where they came from and how old they are
   check('a copy from the last build never replaces the price of a newer one', over.price === 65000 && over.price_at === newer.generated_at, JSON.stringify(over));
   const stopped = mod.mergeLivePrices(newer, { crypto: { BTC: { price: 64100, chg24h: 1 } }, stocks: {}, generated_at: BUILT }).crypto.breakout[0];
   check('nor does a price layer that stopped an hour before the build', stopped.price === 65000, JSON.stringify(stopped));
+  const tenBefore = Date.parse(newer.generated_at) - 600_000;
+  const rolled = mod.mergeLivePrices(newer, { crypto: { BTC: { price: 64100, chg24h: 1, at: tenBefore } }, stocks: {}, generated_at: new Date(tenBefore + 1000).toISOString() }).crypto.breakout[0];
+  check('nor a quote ten minutes older than the board', rolled.price === 65000 && rolled.price_at === newer.generated_at, JSON.stringify(rolled));
+  const thin = await run(jump, { 'data-api.binance.vision': [{ ...tick('BTC', 64100, 62000), count: 40 }], '/simple/price': { bitcoin: { usd: 64200, last_updated_at: sec } } });
+  check('a pair that hardly trades is not asked for a live price', thin.crypto.BTC.price === 64200 && thin.feed.binance === 0, JSON.stringify(thin));
+  const midnight = '2026-12-21T00:02:00.000Z', late = Date.parse('2026-12-20T23:59:30Z');
+  const opened = mod.updateSessionExtremes(null, { crypto: { BTC: { price: 1, at: late }, ETH: { price: 2, at: late + 60_000 } }, stocks: { AAPL: { price: 3, traded_at: late - 3 * 3_600_000 }, SPY: { price: 4 } } }, midnight).bySymbol;
+  check("yesterday's last trade is not part of today's high and low", Object.keys(opened).sort().join() === 'crypto|ETH,stock|SPY', JSON.stringify(opened));
   check('a copied price keeps its own time on the row', merged.crypto.breakout[0].price_at === BUILT && merged.prices_generated_at === BUILT);
   const part = await run(base, { 'data-api.binance.vision': [tick('BTC', 64100, 62000), tick('ETH', 1900, 1920)] });
   check('one missing coin is marked without ageing the rest', part.crypto.LINK.copied_from === BUILT && part.feed.copied.join() === 'LINK' && Date.now() - Date.parse(part.generated_at) < 60000);

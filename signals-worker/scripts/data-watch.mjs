@@ -130,8 +130,8 @@ export function jobProblems(units, seen, now, jobs = JOBS) {
   return out;
 }
 
-// A late job is fixed when a good finish was seen after it was found late.
-export const jobFixed = (seen, job, open) => !open || seen[job]?.ok > open.since;
+// A late job is fixed when a good finish was seen after it was found late, and no failed one since.
+export const jobFixed = (seen, job, open) => !open || (seen[job]?.ok > open.since && !(seen[job].bad > seen[job].ok));
 
 // The recorder's own health line, written every minute: it can be running and still be losing or receiving nothing.
 // lost: how many events it had dropped at the last look (counts restart with the process).
@@ -188,6 +188,8 @@ export function marketRef(tables) {
   return out;
 }
 
+export const boardCoins = (signals) => new Set(Object.values(signals?.crypto || {}).filter(Array.isArray).flat().map((r) => r?.symbol).filter(Boolean));
+
 // checked: per problem, the coins this look could judge.
 export function siteProblems({ signals, prices }, ref, now) {
   const out = [], stats = {};
@@ -201,8 +203,9 @@ export function siteProblems({ signals, prices }, ref, now) {
   const gaps = rows.filter(([s, r]) => r?.price > 0 && ref[s] > 0).map(([s, r]) => [s, (r.price / ref[s] - 1) * 100])
     .filter(([s, g]) => COINS.includes(s) || Math.abs(g) < DW.otherCoinPct).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
   const wrong = gaps.filter(([, g]) => Math.abs(g) > DW.sitePricePct), right = gaps.filter(([, g]) => Math.abs(g) <= DW.sitePricePct).map(([s]) => s);
-  // A coin Binance and OKX both trade but the site can only copy from its last build is a feed fault, if it is one Kwame follows.
-  const copies = rows.filter(([s, r]) => COINS.includes(s) && r?.copied_from !== undefined).map(([s]) => s);
+  // A followed coin on the boards that has no live price of its own is a feed fault, whether it is marked as a copy or left out.
+  const board = boardCoins(signals), given = new Set(rows.map(([s]) => s));
+  const copies = COINS.filter((s) => (given.has(s) ? prices.crypto[s]?.copied_from !== undefined : rows.length && board.has(s)));
   Object.assign(stats, { compared: gaps.length, wrong: wrong.length, worst: gaps[0] ? `${gaps[0][0]} ${pct(gaps[0][1])}` : null, copied: prices?.feed?.copied?.length ?? null });
   if (prices && (zero.length || !rows.length)) out.push({ key: 'site:zero', coins: zero, text: rows.length ? `The site shows no price for ${listed(zero)}.` : 'The site shows no crypto prices at all.' });
   if (copies.length) out.push({ key: 'site:copied', coins: copies, text: `The site has no live price for ${listed(copies)} and shows the one from its last hourly update.` });
@@ -210,6 +213,13 @@ export function siteProblems({ signals, prices }, ref, now) {
     out.push({ key: 'site:wrong', coins: wrong.map(([s]) => s), text: `${wrong.length} of ${gaps.length} site prices are more than ${DW.sitePricePct}% off the exchanges: ${listed(wrong.map(([s, g]) => `${s} ${pct(g)}`))}.` });
   }
   return { problems: out, stats, checked: { 'site:zero': priced, 'site:copied': rows.filter(([, r]) => r?.copied_from === undefined).map(([s]) => s), 'site:wrong': right } };
+}
+
+// The exchange's own daily closes must be whole before anything is judged by them.
+function fullHistory(days, closes) {
+  const lacking = days.filter((d) => !(closes[d] > 0));
+  if (lacking.length) throw new Error(`exchange bars missing for ${listed(lacking)}`);
+  return closes;
 }
 
 // stored: D1 rows { symbol, date, close }; truth: { COIN: { date: close } }. Days the exchange lists and D1 lacks, or disagree
@@ -356,20 +366,22 @@ export async function runDataWatch({ fetchJson, readUnits, query, post, dataDir,
     const bad = [], unread = [], sound = [];
     let read = 0;
     for (const coin of COINS) {
-      if (!got[coin]?.okx?.length) unread.push(`${coin} OKX`);
+      const okxBars = got[coin]?.okx, okxWhy = okxBars ? checkBars(okxBars, { stepMs: HOUR, now, minBars: 24 }) : ['no answer'];
+      if (okxWhy.length) unread.push(`${coin} OKX`);
       for (const label of ['futures', 'spot']) {
         const b = got[coin]?.[label], id = `${coin} ${label}`;
         if (!b) { unread.push(id); continue; }
         read++;
         const why = checkBars(b, { stepMs: HOUR, now, minBars: 24 });
         if (why.length) { bad.push({ id, text: `${id}: ${why.join(', ')}` }); continue; }
-        const ref = new Map((got[coin].okx || []).map((x) => [x.t, x.c]));
+        const ref = new Map((okxBars || []).map((x) => [x.t, x.c]));
         const gaps = b.filter((x) => ref.get(x.t) > 0).map((x) => Math.abs(x.c / ref.get(x.t) - 1) * 100);
         if (gaps.length && Math.max(...gaps) > DW.candleGapPct) bad.push({ id, text: `${id}: a close ${Math.max(...gaps).toFixed(1)}% away from OKX` });
         else if (gaps.length === b.length) sound.push(id);
+        else if (!okxWhy.length) unread.push(`${id} against OKX`);
       }
     }
-    if (!unread.length) st.candleHour = hour;
+    if (!unread.length) st.candleHour = hour; // every candle of every coin was read and judged
     checks.candles = { read, sound: sound.length, bad: bad.length };
     judge('candles:unread', unread.length, `Hourly candles could not be read for ${listed(unread)}.`);
     judge('candles:bad', bad.length, `Hourly candles have errors. ${listed(bad.map((x) => x.text), 3)}. Forecasts built on them may be wrong.`, { important: true, coins: bad.map((x) => x.id), checked: sound });
@@ -384,9 +396,9 @@ export async function runDataWatch({ fetchJson, readUnits, query, post, dataDir,
     const r = siteProblems({ signals, prices }, marketRef(tables), now), seen = new Set(r.problems.map((p) => p.key));
     problems.push(...r.problems); checks.site = r.stats;
     for (const key of ['site:build', 'site:prices-old']) if (!seen.has(key)) good.set(key, true);
-    // A coin that left the boards has no price there to be wrong.
-    const shown = Object.keys(prices?.crypto || {}), left = (key) => (st.open[key]?.coins || []).filter((c) => !shown.includes(c));
-    if (shown.length) for (const [key, coins] of Object.entries(r.checked)) if (!seen.has(key)) good.set(key, [...coins, ...left(key)]);
+    // A coin that left both the boards and the prices is no longer shown wrong. One that is still on a board is.
+    const given = Object.keys(prices?.crypto || {}), board = boardCoins(signals), left = (key) => (board.size ? st.open[key]?.coins || [] : []).filter((c) => !given.includes(c) && !board.has(c));
+    if (given.length) for (const [key, coins] of Object.entries(r.checked)) if (!seen.has(key)) good.set(key, [...coins, ...left(key)]);
   }
 
   if (query) {
@@ -405,7 +417,7 @@ export async function runDataWatch({ fetchJson, readUnits, query, post, dataDir,
     const days = Array.from({ length: windowDays }, (_, i) => isoDay(now - (i + 1) * DAY)), due = new Date(now).getUTCHours() >= DW.historyDueHour;
     const [stored, truth] = await Promise.all([
       attempt('stored history', () => query(`SELECT symbol, date, close FROM asset_daily_bars WHERE date >= ? AND symbol IN (${COINS.map(() => '?').join(',')})`, [days.at(-1), ...COINS])),
-      eachWithin(groupMs, COINS, 4, (coin) => attempt(`${coin} daily`, async () => Object.fromEntries(closed((await fetchJson(`https://data-api.binance.vision/api/v3/klines?symbol=${coin}USDT&interval=1d&limit=${windowDays + 2}`)).map(kline), DAY, now).map((b) => [isoDay(b.t), b.c]))))
+      eachWithin(groupMs, COINS, 4, (coin) => attempt(`${coin} daily`, async () => fullHistory(days, Object.fromEntries(closed((await fetchJson(`https://data-api.binance.vision/api/v3/klines?symbol=${coin}USDT&interval=1d&limit=${windowDays + 2}`)).map(kline), DAY, now).map((b) => [isoDay(b.t), b.c])))))
     ]);
     const unread = COINS.filter((c) => !truth[c]), whole = !!stored && !unread.length;
     st.historyHour = hour;

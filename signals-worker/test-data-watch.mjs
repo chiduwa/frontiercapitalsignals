@@ -145,7 +145,7 @@ function world({ now, sitePx = 1, siteAge = MIN, perpPx = 1, storedClose = 100, 
     if (url.includes('okx.com') && url.includes('tickers')) return { data: px().map(([c, p]) => ({ instId: `${c}-USDT-SWAP`, last: String(p) })) };
     if (url.includes('bybit')) return { result: { list: px().map(([c, p]) => ({ symbol: `${c}USDT`, lastPrice: String(p) })) } };
     if (url.includes('okx.com')) return { data: k(HOUR, 26, at).reverse() };
-    if (url.includes('interval=1d')) return k(DAY, 12, at);
+    if (url.includes('interval=1d')) return k(DAY, Number(/limit=(\d+)/.exec(url)[1]), at);
     if (url.includes('klines')) return k(HOUR, 26, at);
     if (url.endsWith('/signals')) return { generated_at: new Date(at - HOUR).toISOString() };
     if (url.endsWith('/prices')) return { generated_at: new Date(at - siteAge).toISOString(), crypto: Object.fromEntries(px(sitePx).map(([c, p]) => [c, { price: p }])), feed: { copied: [] } };
@@ -244,10 +244,26 @@ test('a fault clears only when the same coin, candle, job or day has been seen h
   assert.ok(c.sent.length >= 1); assert.equal(fixes(c), 0);
   const d = await series({ at: (i) => ({ units: i < 3 ? late(i) : {} }) }, 8);
   assert.equal(fixes(d), 1, 'and a good finish does clear it');
+  // A good finish followed by a failed one is not a fix.
+  const bad = (i) => ({ 'fcs-levels-watch': i < 3 ? { ExecMainExitTimestamp: stamp(NOW - 3 * HOUR) } : i === 3 ? {} : { Result: 'exit-code', ExecMainStatus: '1' } });
+  const f = await series({ at: (i) => ({ units: bad(i) }) }, 8);
+  assert.equal(fixes(f), 0);
+  // BTC wrong on the site, then left out of the prices while it is still on a board.
+  const board = (u, b) => (u.endsWith('/signals') ? { ...b, crypto: { favorites: COINS.map((symbol) => ({ symbol })) } } : b);
+  const without = (u, b) => { const x = board(u, b); if (u.endsWith('/prices')) delete x.crypto.BTC; return x; };
+  const g = await series({ at: (i) => ({ sitePx: i < 3 ? 1.05 : 1, edit: i < 3 ? board : without }) }, 8);
+  assert.ok(still(g, 'site:wrong')); assert.equal(fixes(g), 0); assert.ok(g.sent.some((m) => /no live price for BTC/.test(m.message)));
   // A hole eleven days back must not be fixed by falling out of the ten-day window.
   const hole = (i, db) => { if (i === 0) db.prepare("DELETE FROM asset_daily_bars WHERE symbol = 'XLM' AND date = '2026-12-10'").run(); return {}; };
   const e = await series({ at: hole }, 5, 9 * HOUR);
   assert.match(e.sent[0].message, /XLM 12-10/); assert.equal(fixes(e), 0); assert.ok(still(e, 'history:missing'));
+});
+
+test('an answer with too little in it is an unread one, never a healthy one', async () => {
+  const little = await series({ edit: (u, b) => (u.includes('okx.com') && u.includes('candles') ? { data: b.data.slice(0, 2) } : u.includes('interval=1d') ? [] : b) }, 2);
+  const keys = Object.keys(little.out[1].state.open);
+  assert.ok(keys.includes('candles:unread') && keys.includes('history:unread'), keys.join()); assert.equal(little.out[1].row.status, 'problems');
+  assert.equal(little.out[1].state.candleHour, undefined); assert.equal(little.out[1].state.historyDay, undefined);
 });
 
 test('missing history: an older hole stays open through midnight, and the all-clear comes the same day', async () => {

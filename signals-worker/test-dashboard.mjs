@@ -168,6 +168,7 @@ check('no renderer left its loading placeholder behind', !withheld.doc.querySele
 // A copied price is an earlier build's, so the board and the BTC tile keep theirs (2026-12-20).
 const copiedTick = await render(payload(), { tick: { ...LIVE_TICK, crypto: { BTC: { price: 59999.99, chg24h: 9.9, copied_from: iso(60 * 60000) } } } });
 check('a copied price never replaces the one on the page', !copiedTick.doc.body.textContent.includes('59,999.99') && copiedTick.pageErrors.length === 0, copiedTick.pageErrors.join(' | '));
+copiedTick.dom.window.close();
 check('while a live one does', withheld.doc.body.textContent.includes('64,999.99') || withheld.doc.body.textContent.includes('65,000'));
 
 // ===================== the withholding gate, at runtime ====================

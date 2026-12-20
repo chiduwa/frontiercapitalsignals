@@ -5354,13 +5354,17 @@ export async function binanceGlobalTradablePairs() {
 // Last price and 24h change for a batch of base symbols on Binance global. One
 // unlisted pair fails the whole batch, so callers pass only symbols the hourly
 // build has just read daily bars for. A zero price is not a price.
+// closeTime moves on without a trade in a thin pair (measured 2026-12-20: 41 s
+// against a last trade 17 minutes back), so a pair must trade often enough for
+// its last price to be recent. The thinnest coin on the boards did 1,957 a day.
+const BINANCE_LIVE_MIN_TRADES_24H = 500;
 export async function binanceGlobalTicker24hr(baseSymbols) {
   if (!baseSymbols.length) return {};
   const pairs = [...new Set(baseSymbols.map((s) => `${s.toUpperCase()}USDT`))]; // a repeated pair is refused too (two AERO listings, 2026-12-20)
   const j = await fetchJson(`${BINANCE_GLOBAL_BASE}/ticker/24hr?type=MINI&symbols=${encodeURIComponent(JSON.stringify(pairs))}`);
   const out = {};
   for (const t of Array.isArray(j) ? j : []) {
-    if (!t.symbol || !t.symbol.endsWith('USDT')) continue;
+    if (!t.symbol || !t.symbol.endsWith('USDT') || t.count < BINANCE_LIVE_MIN_TRADES_24H) continue;
     const price = parseFloat(t.lastPrice), open = parseFloat(t.openPrice);
     if (price > 0) out[t.symbol.slice(0, -4)] = { price, chg24h: open > 0 ? (price / open - 1) * 100 : null, ...(t.closeTime > 0 ? { at: t.closeTime } : {}) };
   }
@@ -5736,7 +5740,9 @@ export async function yahooQuote(symbol) {
   if (!meta || meta.regularMarketPrice == null) throw new Error(`no live quote for ${symbol}`);
   const prevClose = meta.previousClose != null ? meta.previousClose : meta.chartPreviousClose;
   const price = meta.regularMarketPrice;
-  return { symbol, price, chg24h: prevClose ? ((price / prevClose) - 1) * 100 : null };
+  // Outside market hours this is the last session's price, so its time travels with it.
+  const tradedAt = meta.regularMarketTime > 0 ? meta.regularMarketTime * 1000 : null;
+  return { symbol, price, chg24h: prevClose ? ((price / prevClose) - 1) * 100 : null, ...(tradedAt ? { traded_at: tradedAt } : {}) };
 }
 
 // The fallback used to be Stooq. By 2026-09 Stooq answered every request with a
@@ -6874,7 +6880,7 @@ export function mergeLivePrices(payload, live) {
     // A copy can come from the build before this one, and a price layer that
     // stopped can be older than the board. Neither may replace the board's price.
     const seenAt = Number.isFinite(tick.at) ? tick.at : Date.parse(live.generated_at);
-    if (tick.copied_from !== undefined || seenAt < Date.parse(builtAt) - LIVE_QUOTE_MAX_AGE_MS) return { ...r, price_at: builtAt };
+    if (tick.copied_from !== undefined || seenAt < Date.parse(builtAt)) return { ...r, price_at: builtAt };
     const analysis = {
       ...(r.analysis || {}),
       reference_price: r.analysis && Number.isFinite(r.analysis.reference_price)
@@ -6882,7 +6888,7 @@ export function mergeLivePrices(payload, live) {
         : r.price,
       analyzed_at: r.analysis && r.analysis.analyzed_at ? r.analysis.analyzed_at : payload.generated_at
     };
-    const out = { ...r, analysis, price: tick.price, price_at: Number.isFinite(tick.at) ? new Date(tick.at).toISOString() : live.generated_at };
+    const out = { ...r, analysis, price: tick.price, price_at: Number.isFinite(tick.at ?? tick.traded_at) ? new Date(tick.at ?? tick.traded_at).toISOString() : live.generated_at };
     if (tick.chg24h != null) out.chg24h = tick.chg24h;
     // rangePos is a pure function of price against the build's own low/high,
     // so it can be kept honest at the new price. Anything needing recomputed
@@ -11223,7 +11229,7 @@ export async function buildLivePrices(env, cached) {
   }
   const stocks = {};
   for (const r of stockResults) {
-    if (r && !r._error && r.price > 0) stocks[r.symbol] = { price: r.price, chg24h: r.chg24h };
+    if (r && !r._error && r.price > 0) stocks[r.symbol] = { price: r.price, chg24h: r.chg24h, ...(r.traded_at ? { traded_at: r.traded_at } : {}) };
   }
   const live = Object.keys(crypto).length, builtAt = sectionBuiltAt(cached, 'crypto'), stocksBuiltAt = sectionBuiltAt(cached, 'stocks');
   // Anything no source answered keeps the hourly build's price, marked as a
@@ -11543,6 +11549,9 @@ export function updateSessionExtremes(prev, prices, nowIso) {
     for (const [symbol, tick] of Object.entries(table || {})) {
       const price = tick && tick.price;
       if (!Number.isFinite(price) || price <= 0 || tick.copied_from !== undefined) continue; // an old price is not a new tick
+      // Nor is yesterday's: a quote from 23:59, or Friday's close on a Saturday.
+      const seen = tick.at ?? tick.traded_at;
+      if (Number.isFinite(seen) && new Date(seen).toISOString().slice(0, 10) !== date) continue;
       const key = `${assetClass}|${symbol}`;
       const cur = next[key];
       next[key] = cur
