@@ -103,3 +103,63 @@ test('lake import is repeatable, checks the two hashes, and rejects a changed de
   await writeFile(artifact,gzipSync(JSON.stringify(bundle)));
   await assert.rejects(importArchive(artifact,root),/manifest/);
 });
+
+import { dailyBars, measure, collectCloses, historyPanel, skillDifference } from './scripts/closing-times.mjs';
+
+function dailyFixture(offset=0) {
+  return Array.from({length:450}, (_,i)=>{
+    const start=end+(i-449)*DAY+offset*3600000;
+    return [start,100,110,90,94,5,start+DAY-1];
+  });
+}
+test('close study ignores partial candles, rejects stale, misaligned and bad bars',()=>{
+  const a=dailyFixture();
+  a.at(-1)[2]=100000;
+  const d=dailyBars(a,end,0);
+  assert.equal(d.length,449);
+  assert.equal(d.at(-1).h,110);
+  assert.throws(()=>dailyBars(a.slice(0,-2),end,0));
+  assert.throws(()=>dailyBars(a,end,1));
+  assert.throws(()=>dailyBars([...a,a[20]],end,0));
+  a[50][4]=89;
+  assert.throws(()=>dailyBars(a,end,0));
+});
+test('range, delayed net expectancy and base use only mature, contiguous samples',()=>{
+  const rows=dailyBars(dailyFixture(),end,0);
+  const delayed=dailyBars(dailyFixture(1),end,1);
+  const r=measure(rows,delayed,7);
+  assert.equal(r.count,60);
+  assert.ok(Math.abs(r.high-(110/94-1)*100)<1e-6);
+  assert.equal(r.stats.events,365);
+  assert.equal(r.stats.hit,0);
+  assert.ok(Math.abs(r.stats.ev+.2)<1e-8);
+  assert.equal(measure(rows,null,1).stats,null);
+  assert.equal(measure(rows.filter((_,i)=>i!==430),delayed,7).count,52);
+  // A near-low close yesterday cannot consume tomorrow's 01 UTC exit.
+  delayed.at(-1).o=200;
+  assert.ok(Math.abs(measure(rows,delayed,1).stats.ev-(100/365-.2))<1e-8);
+  assert.equal(skillDifference(rows,rows,3).gain,0);
+});
+test('per-day cache, budget, missing feeds and frozen evidence stay separate',async()=>{
+  let calls=0;
+  const get=async url=>{
+    calls++;
+    if(!url.includes('BTCUSDT')) throw new Error('test outage');
+    const off=Number(new URL(url).searchParams.get('timeZone'));
+    return dailyFixture((24-off)%24);
+  };
+  const study=await collectCloses({asOf:iso(now),get});
+  assert.equal(study.assets.length,35);
+  assert.equal(study.assets[0].position,20);
+  assert.equal(study.assets[1].position,null);
+  assert.equal(study.assets[1].periods[0].history.days,1);
+  assert.ok(study.assets.every(a=>a.periods.length===3));
+  assert.equal(historyPanel.BTC.length,3);
+  assert.ok(calls>0);
+  const replay=await collectCloses({asOf:iso(now),previous:study,get:async url=>{
+    assert.ok(!url.includes('BTCUSDT')); return get(url);
+  }});
+  assert.deepEqual(replay.assets[0],study.assets[0]);
+  const next=await collectCloses({asOf:iso(now+2*DAY),previous:study,get});
+  assert.equal(next.assets[0].position,null);
+});

@@ -934,6 +934,25 @@ console.log('\n== the low-cap watch lists likely volume surges, the coins to avo
   none.dom.window.close();
 }
 
+{
+  const periods=[1,3,7].map(days=>({history:{days,hour:19,n:620,utc:30,gain:0.91,events:100,ev:-.2,base:-.4,stress:-.4},
+    live:{count:60,low:-2,high:3,n:90,both:20,stats:{through:'2026-12-17',events:50,separate:32,margin:1,baseN:365,ev:-.4,base:-.2,hit:40}}}));
+  const closeStudy={version:1,day:'2026-12-20',assets:[
+    {symbol:'BTC',market:'Binance spot',close:40000,position:15,periods},
+    {symbol:'HYPE',market:'Binance perpetual',position:null,periods:periods.map(p=>({history:{days:p.history.days,hour:null}}))}
+  ]};
+  const v=await render({...payload(),closeStudy},{settleMs:1200,hash:'#panel-closeStudy'});
+  const el=v.doc.getElementById('panel-closeStudy');
+  check('close comparison opens in Timing', v.pageErrors.length===0 && el?.open && !!el.closest('[data-dashboard-view="timing"]'));
+  check('ranges and delayed returns include joint hits, period and failed candidate',
+    el?.querySelectorAll('article').length===3 && ['20 of 90','-0.40%','19:00 UTC · did not pass','32 non-overlapping'].every(s=>el.textContent.includes(s)));
+  const select=v.doc.getElementById('close-coin');
+  if(select){select.value='HYPE';select.dispatchEvent(new v.dom.window.Event('change',{bubbles:true}));}
+  const detail=v.doc.getElementById('close-detail')?.textContent || '';
+  check('short-history futures show neither a fabricated comparison nor spot returns', detail.includes('Not tested') && detail.includes('Price study only') && !detail.includes('-0.40%'));
+  v.dom.window.close();
+}
+
 // ============ range context: a description of the week, never a call ========
 // Values are the 2026-11-30 CoinMarketCap readout (Codex's cross-exchange
 // report) with planted failure cases: an unavailable row carrying stray numbers,

@@ -8250,6 +8250,21 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
   .mt-evidence{margin-top:12px}
   .mt-table td.mt-wide{white-space:normal;min-width:150px}
   .mt-table tbody tr:last-child th{border-bottom:none}
+  #panel-closeStudy .panel-body{padding:0 clamp(12px,2vw,24px) 14px}
+  .cs-controls,.cs-head,.cs-grid,.cs-between{display:flex;align-items:center;justify-content:space-between;gap:12px}
+  .cs-controls,.cs-head{font:500 13px/1.6 var(--disp);color:#bacbdd;padding:16px 0;flex-wrap:wrap}
+  .cs-controls select{margin-left:8px;background:var(--ink-1);color:var(--paper);border:1px solid #536988;border-radius:6px;padding:8px 14px;font:600 14px var(--disp)}
+  .cs-head b{font:600 17px var(--disp);color:var(--paper)}.cs-head>div:last-child{width:min(100%,410px)}
+  .cs-bar{height:5px;border-radius:3px;background:linear-gradient(to right,#886651 20%,#475977 20%);position:relative;margin:6px 5px 8px}
+  .cs-bar i{position:absolute;background:#cfebff;top:50%;transform:translate(-50%,-50%);width:11px;height:11px;border:2px solid #223758;border-radius:50%}
+  .cs-between,.cs-between b{font:500 11px/1.4 var(--disp)}
+  .cs-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:stretch}
+  .cs-grid article{border:1px solid var(--line);border-radius:8px;padding:15px;color:#b4c6de;font:400 12px/1.6 var(--disp);font-variant-numeric:tabular-nums}
+  .cs-grid strong{font:600 clamp(16px,1.65vw,22px)/1.6 var(--disp);color:#c3e2fa}
+  .cs-grid h3{color:var(--paper);font:600 15px/1.6 var(--disp)}
+  .cs-grid h4{border-top:1px solid var(--line);padding:11px 0 4px;margin-top:12px;color:var(--paper);font:600 13px/1.5 var(--disp)}
+  .cs-grid p{margin:6px 0 0}
+  @media(max-width:760px){.cs-grid{grid-template-columns:1fr}#panel-closeStudy>summary{flex-wrap:wrap}#panel-closeStudy .ps-meta{white-space:normal}}
   #panel-rangeContext .panel-body{padding:0 clamp(12px,2vw,24px) 12px}
   .rc-market-grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:clamp(20px,4vw,64px);padding:20px 0 15px;border-top:1px solid var(--line)}
   .rc-section-title{font:650 15px/1.35 var(--disp);color:var(--paper);margin:0 0 5px}
@@ -9095,6 +9110,62 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
   // how close each flag sits to its cut-offs. Every value may be null and then
   // renders as a dash; an absent or failed section renders as unavailable
   // instead of disappearing, and an unavailable row shows none of its numbers.
+  var closeChoice='BTC', closeAssets=[];
+  function renderCloseAsset(a) {
+    var ok=Number.isFinite;
+    function pct(v){return ok(v)?fmtPct(v,2):'—';}
+    function pp(v){return ok(v)?(v>0?'+':'')+v.toFixed(2)+' pp':'—';}
+    function hour(v){return String(v).padStart(2,'0')+':00';}
+    var position=ok(a.position)?'<div class="cs-bar"><i style="left:'+Math.max(0,Math.min(100,a.position))+'%"></i></div>'
+      +'<div class="cs-between"><span>Daily low</span><b>Closed '+a.position.toFixed(1)+'% up the range</b><span>High</span></div>':'';
+    return '<div class="cs-head"><div><b>'+esc(a.symbol)+' · '+(ok(a.close)?fmtPrice(a.close):'Close unavailable')+'</b><br>'+esc(a.market)+'</div><div>'+position+'</div></div>'
+      +'<div class="cs-grid">'+a.periods.map(function(p){
+        var h=p.history, l=p.live, s=l&&l.stats, m=p.monitor;
+        var clock=!ok(h.hour)?'Not tested · too little early history':h.hour===0?'Midnight also led in 2023–24':
+          hour(h.hour)+' UTC · did not pass<br>Range accuracy vs midnight '+pp(h.gain)
+          +(m&&ok(m.gain)?'<br>Latest '+esc(m.n)+' paired days '+pp(m.gain):'');
+        var range=l&&ok(l.low)&&ok(l.high)&&ok(a.close)
+          ?'<strong>'+pct(l.low)+' to '+pct(l.high)+'</strong><div>'+fmtPrice(a.close*(1+l.low/100))+' to '+fmtPrice(a.close*(1+l.high/100))+'</div>'
+            +'<p>'+esc(l.count)+' completed windows. '+(l.n?'Both levels reached in '+esc(l.both)+' of '+esc(l.n)+' recent windows.':'')+'</p>'
+          :'<p>Current range unavailable</p>';
+        var result=a.market!=='Binance spot'?'Price study only':!s?'Rolling sample unavailable':
+          s.events<30?'Only '+esc(s.events)+' near-low closes · estimate withheld':
+          '<strong>'+pct(s.ev)+'</strong><div>All entries '+pct(s.base)+' · '+esc(s.baseN)+' dates</div>'
+          +'<p>'+(ok(s.margin)?'Approx. 95% interval '+pct(s.ev-s.margin)+' to '+pct(s.ev+s.margin)+'<br>':'Interval unavailable<br>')
+          +esc(s.events)+' near-low closes · '+esc(s.separate)+' non-overlapping · '+(ok(s.hit)?s.hit.toFixed(1)+'% positive':'')+'<br>Entries through '+esc(s.through)+'</p>';
+        return '<article><h3>'+esc(h.days)+(h.days===1?' day':' days')+'</h3>'+range
+          +'<h4>Net expectancy · trailing year</h4>'+result
+          +'<h4>Closing hour study · 2025–26</h4><p>'+clock+'</p>'
+          +'<p>Midnight range accuracy '+(ok(h.utc)?h.utc.toFixed(1)+'%':'—')+' · '+esc(h.n)+' days<br>Mean endpoint error '+pp(h.mae)+'</p>'
+          +(ok(h.events)?'<p>Near-low net '+(h.events>=30?pct(h.ev)+' vs '+pct(h.base)+' for all entries. At double costs '+pct(h.stress)+'.':'withheld.')+' '+esc(h.events)+' cases.</p>':'')
+          +'</article>';
+      }).join('')+'</div>';
+  }
+  document.addEventListener('change',function(e){
+    if(e.target.id!=='close-coin')return;
+    var a=closeAssets.find(function(x){return x.symbol===e.target.value;});
+    if(a&&$('close-detail')){closeChoice=a.symbol;$('close-detail').innerHTML=renderCloseAsset(a);}
+  });
+  function renderCloseStudy(study) {
+    if(!study||study.version!==1||!Array.isArray(study.assets))return '';
+    closeAssets=study.assets.filter(function(a){return a&&typeof a.symbol==='string'&&Array.isArray(a.periods)
+      &&a.periods.length===3&&a.periods.every(function(p){return p&&p.history;});});
+    if(!closeAssets.length)return '';
+    var current=closeAssets.find(function(a){return a.symbol===closeChoice;})||closeAssets[0];
+    var stale=Date.parse(study.day)<Math.floor(Date.now()/86400000)*86400000;
+    return panelStart({id:'closeStudy',tone:'timing',open:false,eyebrow:'DAILY CLOSE · RESEARCH',
+      title:'Coin ranges and near-low returns',meta:closeAssets.length+' coins · 1, 3 and 7 days'})
+      +'<div class="cs-controls"><label>Coin <select id="close-coin">'+closeAssets.map(function(a){
+        return '<option'+(a===current?' selected':'')+'>'+esc(a.symbol)+'</option>';}).join('')+'</select></label>'
+      +'<span>'+(stale?'Older snapshot · ':'')+esc(study.day)+' · 00:00 UTC</span></div>'
+      +'<p class="rc-caption">No alternate close passed the reliability checks. These are separate median lows and highs, with no implied order. A close in the bottom fifth of the day’s range did not reliably predict a profitable rebound.</p>'
+      +'<div id="close-detail" aria-live="polite">'+renderCloseAsset(current)+'</div>'
+      +'<details class="rc-method"><summary>How the comparison works</summary>'
+      +'<p>Each midnight we project from that close using the last 60 completed windows per horizon, requiring 45. The joint count checks each earlier projection against its own next window over the last 90 available daily starts. It does not tell you which level came first.</p>'
+      +'<p>Net expectancy averages percentage returns from buying one hour after a near-low close and exiting 1, 3 or 7 days later, less an assumed 0.20% round trip. All entries use the same timing on every eligible day. Each sample covers up to 365 matured dates. Multi-day windows overlap. The approximate interval groups observations into 28-day blocks and requires 10 active blocks. This is hypothetical, not a trading signal.</p>'
+      +'<p>We compared 24 UTC hours per coin and period. 24 coins had enough days in 2023–24 to select an hour. We checked those choices from January 2025 through December 18, 2026. A change needed lower errors in both years, a gain of at least two percentage points and statistical support after multiple comparisons. Recent results are a separate rolling check and can overlap the study.</p>'
+      +'<p>Range accuracy measures the reduction in mean absolute error against expecting zero movement, not the percentage of correct calls. The hour comparison uses paired dates and each hour’s own future window. pp means percentage points. The fixed December 2026 coin list reflects survivors. HYPE and PIEVERSE use perpetual prices. LEO uses Bitfinex USD. Returns use Binance spot only.</p></details>'+PANEL_END;
+  }
   function renderRangeContextPanel(rc){
     var RC_ORDER=['Choppy','Tight','Wide','Normal'];
     var RC_CUT={'7d change':'7-day change','OBV slope':'volume tilt'};
@@ -10004,6 +10075,7 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
 
     // Range context leads the timing view: always rendered, unavailable or not.
     timing+=renderRangeContextPanel(d.rangeContext);
+    timing+=renderCloseStudy(d.closeStudy);
 
     // Trend, seasonality, cycles, variations and irregular moves for the
     // market and every always-tracked asset (scripts/time-series-research.mjs).

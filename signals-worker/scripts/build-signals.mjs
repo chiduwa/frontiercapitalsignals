@@ -20,6 +20,7 @@ import { checkAndNotifyReversals, checkAndNotifySuddenMoves, checkAndNotifyConso
 import { upsertMarketSentiment, loadRecentBars, loadTvlSeries, loadMarketReturn, loadYieldSpreadChange } from './archive.mjs';
 import { selectIntradayWatchlist } from './intraday.mjs';
 import { collectRangeContext, kvRangeStore } from './range-context-io.mjs';
+import { collectCloses } from "./closing-times.mjs";
 import { loadLatestMarketContext } from './market-context.mjs';
 import { loadXsCoefficients, writeXsForecasts, loadDecileEvidence, xsDecileIsPublishable } from './cross-sectional.mjs';
 import { loadLatestFundamentals } from './fundamentals-panel.mjs';
@@ -447,6 +448,12 @@ try {
 } catch (e) {
   console.error('range context unavailable:', e.message);
   payload.rangeContext = {version:1, asOf:payload.generated_at, assets:[], markets:[], weekday:null};
+}
+try {
+  payload.closeStudy = await collectCloses({asOf:payload.generated_at, previous:previousPayload?.closeStudy});
+  console.log("daily close coverage", payload.closeStudy.assets.filter(a=>a.complete).length, "/", payload.closeStudy.assets.length);
+} catch (e) {
+  console.error("daily closes unavailable:", e.message);
 }
 payload.ledgerCache = ledgerCacheStatus();
 console.log('ledger cache:', JSON.stringify(payload.ledgerCache));
