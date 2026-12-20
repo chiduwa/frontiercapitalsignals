@@ -3522,8 +3522,6 @@ console.log('\n== api: live prices say where they came from and how old they are
   const tenBefore = Date.parse(newer.generated_at) - 600_000;
   const rolled = mod.mergeLivePrices(newer, { crypto: { BTC: { price: 64100, chg24h: 1, at: tenBefore } }, stocks: {}, generated_at: new Date(tenBefore + 1000).toISOString() }).crypto.breakout[0];
   check('nor a quote ten minutes older than the board', rolled.price === 65000 && rolled.price_at === newer.generated_at, JSON.stringify(rolled));
-  const thin = await run(jump, { 'data-api.binance.vision': [{ ...tick('BTC', 64100, 62000), count: 40 }], '/simple/price': { bitcoin: { usd: 64200, last_updated_at: sec } } });
-  check('a pair that hardly trades is not asked for a live price', thin.crypto.BTC.price === 64200 && thin.feed.binance === 0, JSON.stringify(thin));
   const midnight = '2026-12-21T00:02:00.000Z', late = Date.parse('2026-12-20T23:59:30Z');
   const opened = mod.updateSessionExtremes(null, { crypto: { BTC: { price: 1, at: late }, ETH: { price: 2, at: late + 60_000 } }, stocks: { AAPL: { price: 3, traded_at: late - 3 * 3_600_000 }, SPY: { price: 4 } } }, midnight).bySymbol;
   check("yesterday's last trade is not part of today's high and low", Object.keys(opened).sort().join() === 'crypto|ETH,stock|SPY', JSON.stringify(opened));
@@ -3544,6 +3542,8 @@ console.log('\n== api: live prices say where they came from and how old they are
     const r = await run(jump, { 'data-api.binance.vision': [{ ...tick('BTC', 64100, 62000), closeTime }] });
     check(`a quote with ${label} is not a live price either`, r.crypto.BTC.copied_from === BUILT && r.feed.live === 0, JSON.stringify(r.crypto));
   }
+  const thin = await run(jump, { 'data-api.binance.vision': [{ ...tick('BTC', 64100, 62000), count: 40 }], '/simple/price': { bitcoin: { usd: 64200, last_updated_at: sec } } });
+  check('a pair that hardly trades is not asked for a live price', thin.crypto.BTC.price === 64200 && thin.feed.binance === 0, JSON.stringify(thin));
   check('a quote that is old by its own clock is not a live price', stale.crypto.BTC.copied_from === BUILT && stale.crypto.LINK.price === 14.1, JSON.stringify(stale.crypto));
   const CARRIED = '2026-12-20T11:00:00.000Z';
   const carried = await run({ ...base, crypto: { ...base.crypto, carriedForward: { from: CARRIED } } }, {});
@@ -3591,7 +3591,7 @@ const pinnedPayload = {
 const pinnedLive = await mod.buildLivePrices(pinnedEnv, pinnedPayload);
 check('a favorite on neither ranked board still gets a live tick', pinnedLive.crypto.BTC && typeof pinnedLive.crypto.BTC.price === 'number', JSON.stringify(Object.keys(pinnedLive.crypto)));
 check('the long-term-potential section is covered too, on the same "it is on screen" reasoning', pinnedLive.crypto.LINK && typeof pinnedLive.crypto.LINK.price === 'number', JSON.stringify(Object.keys(pinnedLive.crypto)));
-check('and it feeds the session extremes the day-range read is built from', mod.updateSessionExtremes(null, pinnedLive, '2026-08-30T00:05:00Z').bySymbol['crypto|BTC'] != null);
+check('and it feeds the session extremes the day-range read is built from', mod.updateSessionExtremes(null, pinnedLive, new Date(pinnedLive.crypto.BTC.at).toISOString()).bySymbol['crypto|BTC'] != null);
 check('still no symbol the payload does not display anywhere', Object.keys(pinnedLive.crypto).every(s => ['BTC', 'ETH', 'LINK'].includes(s)), JSON.stringify(Object.keys(pinnedLive.crypto)));
 check('an asset rejected for untrustworthy daily history is still not reintroduced by the wider section sweep', !pinnedLive.crypto.SOL && !pinnedLive.crypto.XLM);
 
