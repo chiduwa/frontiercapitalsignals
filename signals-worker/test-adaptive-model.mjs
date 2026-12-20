@@ -190,3 +190,45 @@ test('corrected funding model starts a separate evidence cohort', async () => {
     assert.equal(stats.byHorizon[24]['crypto|T|composite|1'].total, 1);
   } finally { globalThis.fetch = realFetch; db.close(); }
 });
+
+test('ambiguous crypto tickers cannot pool daily history or votes across coin IDs',async()=>{
+  const {uniqueForecastCoins}=await import('./worker.js');
+  const samePrice=[{symbol:'aero',id:'aero',current_price:1},{symbol:'AERO',id:'aerodrome-finance',current_price:1.01}];
+  const known={symbol:'arb',id:'arbitrum',current_price:1};
+  const source=[...samePrice,known,{...known,id:'other-arb'},known];
+  const {coins,ambiguous}=uniqueForecastCoins(source);
+  assert.deepEqual(coins,[known]);
+  assert.deepEqual(ambiguous,['AERO','ARB']);
+});
+test('daily crypto input rejects future, delayed, disconnected, wrong-token and impossible series',async()=>{
+  const {validateCryptoSeries}=await import('./worker.js');
+  const b=series(100).map(o=>({...o,high:o.close*1.1,low:o.close*.9}));
+  const ref=b.at(-1).close,now=Date.parse(date(100));
+  assert.doesNotThrow(()=>validateCryptoSeries(b,ref,now,'fixture'));
+  assert.throws(()=>validateCryptoSeries(b,ref,now-2*86400000,'fixture'),/stale|future/);
+  assert.throws(()=>validateCryptoSeries(b,ref,now+86400000,'fixture'),/stale/);
+  assert.throws(()=>validateCryptoSeries(b,ref*2,now,'fixture'),/different asset/);
+  assert.throws(()=>validateCryptoSeries(b.filter((_,i)=>i!==90),ref,now,'fixture'),/gap/);
+  assert.throws(()=>validateCryptoSeries([...b,b.at(-1)],ref,now,'fixture'));
+  assert.throws(()=>validateCryptoSeries([...b.slice(0,-1),{...b.at(-1),low:ref*2}],ref,now,'fixture'));
+});
+
+test('CoinGecko tail uses a single UTC observation and missing volumes cannot shift an indicator',async()=>{
+  const {getCryptoDailyHistory}=await import('./worker.js');
+  const real=globalThis.fetch;
+  const now=Date.parse(date(100))+3600000;
+  let prices=series(101).map(b=>[Date.parse(b.date),b.close]);
+  prices.push([now,100]);
+  const volumes=prices.map(([t],i)=>[t,i+100]);
+  globalThis.fetch=async()=>Response.json({prices,total_volumes:volumes});
+  try {
+    const d=await getCryptoDailyHistory('test',100,now,100);
+    assert.equal(d.closes.length,101);
+    assert.equal(d.priceTimes.at(-1),now);
+    assert.equal(d.volumes.at(-1),201);
+    volumes[10][0]+=1;
+    assert.equal((await getCryptoDailyHistory('test',100,now,100)).volumes,null);
+    prices.push([now+3600000,100]);
+    await assert.rejects(getCryptoDailyHistory('test',100,now,100),/invalid price time/);
+  } finally {globalThis.fetch=real;}
+});

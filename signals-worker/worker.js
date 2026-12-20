@@ -5196,7 +5196,57 @@ export async function getCryptoMarkets() {
 // of ~100 per-coin calls is more likely to get rate-limited here than the
 // same calls from an arbitrary residential IP — worth one or two retries
 // before giving up and falling back to the 7-day sparkline for that coin.
-export async function getCryptoDailyHistory(id, days = CRYPTO_HISTORY_DAYS) {
+// The forecast ledger keys crypto by symbol. Distinct IDs sharing a ticker
+// cannot safely share one return, calibration or forecast. Keep known primary
+// IDs for the tracked universe and surface other collisions for review.
+const FORECAST_IDS = new Map(Object.entries({
+  BTC:'bitcoin', ETH:'ethereum', SOL:'solana', XRP:'ripple', XLM:'stellar',
+  HYPE:'hyperliquid', HBAR:'hedera-hashgraph', ARB:'arbitrum', NEAR:'near',
+  BNB:'binancecoin', TRX:'tron', DOGE:'dogecoin', ZEC:'zcash', LINK:'chainlink'
+}));
+export function uniqueForecastCoins(rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    const sym = String(row.symbol || '').toUpperCase();
+    if (!sym || !row.id) continue;
+    if (!groups.has(sym)) groups.set(sym,new Map());
+    const group = groups.get(sym);
+    if (!group.has(row.id)) group.set(row.id,row);
+  }
+  const coins=[], ambiguous=[];
+  for (const [sym, group] of groups) {
+    const primary = FORECAST_IDS.get(sym);
+    if (group.size>1 || (primary && !group.has(primary))) ambiguous.push(sym);
+    const chosen = primary ? group.get(primary) : group.size===1 ? group.values().next().value : null;
+    if (chosen) coins.push(chosen);
+  }
+  return {coins,ambiguous};
+}
+
+// Ticker-identified series must agree with the coin-specific market price.
+// A missing day in the latest 30 would silently turn a multi-day move into
+// a single daily return. Reject that source and let the next supplier try.
+export function validateCryptoSeries(bars, ref, nowMs, source) {
+  const day=86400000;
+  if (bars.length<60) throw Error('thin daily history for '+source);
+  if (!Number.isFinite(ref)||ref<=0) throw Error('no reference price for '+source);
+  const recent = Math.floor(nowMs/day)-Date.parse(bars.at(-1).date)/day;
+  if (!(recent>=0 && recent<BINANCE_DAILY_MAX_STALE_DAYS)) throw Error('stale or future series for '+source);
+  const ratio=bars.at(-1).close/ref;
+  if (!(ratio>=1/1.5 && ratio<=1.5)) throw Error('different asset or price disagreement for '+source);
+  let prev;
+  for (let i=0;i<bars.length;i++) {
+    const {date,close,high,low}=bars[i], t=Date.parse(date);
+    if (!Number.isFinite(t) || t%day!==0 || t<=prev) throw Error('invalid or duplicate date for '+source);
+    if (i>bars.length-30 && t-prev!==day) throw Error('recent history gap for '+source);
+    if (!Number.isFinite(close)||close<=0||
+        (high!=null && (!Number.isFinite(high)||high<close))||
+        (low!=null && (!Number.isFinite(low)||low<=0||low>close))) throw Error('invalid daily prices for '+source);
+    prev=t;
+  }
+}
+
+export async function getCryptoDailyHistory(id, days = CRYPTO_HISTORY_DAYS, nowMs = Date.now(), refPrice = undefined) {
   const url = `https://api.coingecko.com/api/v3/coins/${encodeURIComponent(id)}/market_chart`
     + `?vs_currency=usd&days=${days}&interval=daily`;
   const backoffsMs = [3000, 6000];
@@ -5204,17 +5254,25 @@ export async function getCryptoDailyHistory(id, days = CRYPTO_HISTORY_DAYS) {
   for (let attempt = 0; attempt <= backoffsMs.length; attempt++) {
     try {
       const j = await fetchJson(url);
-      const closes = ((j && j.prices) || []).map((p) => p[1]).filter((v) => v != null);
-      const vols = ((j && j.total_volumes) || []).map((v) => v[1]).filter((v) => v != null);
-      if (closes.length < 60) throw new Error(`thin daily history for ${id}`);
-      const prices = (j && j.prices) || [];
-      return {
-        closes,
-        volumes: vols.length === closes.length ? vols : null,
-        priceTimes: prices.filter(p => p[1] != null).map(p => p[0]),
-        volumeTimes: ((j && j.total_volumes) || []).filter(v => v[1] != null).map(v => v[0]),
-        bars: prices.filter((p) => p[1] != null).map((p) => ({ date: new Date(p[0]).toISOString().slice(0, 10), close: p[1] }))
-      };
+      const points = [], volumesByTime = new Map(j?.total_volumes || []);
+      for (const [t, close] of j?.prices || []) {
+        const last=points.at(-1);
+        if (!Number.isSafeInteger(t) || t>nowMs+60000 || (last&&t<=last.t)) throw Error('invalid price time for '+id);
+        const date=new Date(t).toISOString().slice(0,10);
+        // CoinGecko appends the latest quote to its midnight samples.
+        // Count a UTC date once and match volume by timestamp, never position.
+        if (last?.date===date) {
+          if (date!==new Date(nowMs).toISOString().slice(0,10)) throw Error('duplicate daily history for '+id);
+          points.pop();
+        }
+        points.push({t,date,close});
+      }
+      const bars=points.map(({date,close})=>({date,close}));
+      validateCryptoSeries(bars,refPrice===undefined?bars.at(-1)?.close:refPrice,nowMs,id);
+      const vols=points.map(p=>volumesByTime.get(p.t)), times=points.map(p=>p.t);
+      const aligned=vols.every(v=>Number.isFinite(v)&&v>=0);
+      return {bars,closes:points.map(p=>p.close),priceTimes:times,
+        volumes:aligned?vols:null,volumeTimes:aligned?times:[]};
     } catch (e) {
       lastErr = e;
       const is429 = /^HTTP 429/.test(String(e && e.message));
@@ -5349,9 +5407,9 @@ export async function binanceGlobalKlines(baseSymbol, interval = '1h', limit = 2
 // for, where a venue's same-named series belonged to a different token
 // entirely. Rather than import that (worker.js is what every script imports
 // FROM, never the reverse), the same two tests are applied here — the newest
-// bar must be recent, and within an order of magnitude of the price we already
+// bar must be recent, and within 1.5 times the price we already
 // hold — so a collision is rejected instead of quietly entering the model.
-export const BINANCE_DAILY_MAX_STALE_DAYS = 3;
+export const BINANCE_DAILY_MAX_STALE_DAYS = 2; // exclusive UTC day distance
 export async function binanceGlobalDailyHistory(baseSymbol, refPrice, days = CRYPTO_HISTORY_DAYS, nowMs = Date.now()) {
   const rows = await binanceGlobalKlines(baseSymbol, '1d', days);
   const bars = rows.map((b) => ({
@@ -5366,13 +5424,9 @@ export async function binanceGlobalDailyHistory(baseSymbol, refPrice, days = CRY
     low: b.low
   })).filter((b) => Number.isFinite(b.close) && b.close > 0);
   if (bars.length < 60) throw new Error(`thin daily history for ${baseSymbol} (binance)`);
-  const last = bars[bars.length - 1];
-  if (refPrice == null || !(refPrice > 0)) throw new Error(`no reference price to verify ${baseSymbol} against (binance)`);
-  const staleDays = (nowMs - new Date(last.date + 'T00:00:00Z').getTime()) / 86400000;
-  if (!(staleDays <= BINANCE_DAILY_MAX_STALE_DAYS)) throw new Error(`stale binance series for ${baseSymbol} (${Math.round(staleDays)}d)`);
-  const ratio = last.close / refPrice;
-  if (!(ratio >= 0.1 && ratio <= 10)) throw new Error(`binance ${baseSymbol} series is a different asset (last ${last.close} vs reference ${refPrice})`);
-  const volumes = rows.map((b) => b.volume).filter((v) => Number.isFinite(v));
+  validateCryptoSeries(bars,refPrice,nowMs,baseSymbol+' (binance)');
+  if (rows.some(b=>!(b.open>0 && b.open<=b.high && b.open>=b.low))) throw Error('invalid daily open for '+baseSymbol);
+  const volumes = rows.map(b => b.volume).filter(v => Number.isFinite(v) && v>=0);
   return {
     closes: bars.map((b) => b.close),
     volumes: volumes.length === bars.length ? volumes : null,
@@ -5425,17 +5479,12 @@ export async function yahooCryptoDailyHistory(baseSymbol, refPrice, days = CRYPT
   }
   const trimmed = bars.slice(-days);
   if (trimmed.length < 60) throw new Error(`thin daily history for ${sym} (yahoo)`);
-  const last = trimmed[trimmed.length - 1];
-  if (refPrice == null || !(refPrice > 0)) throw new Error(`no reference price to verify ${sym} against (yahoo)`);
-  const staleDays = (nowMs - new Date(last.date + 'T00:00:00Z').getTime()) / 86400000;
-  if (!(staleDays <= BINANCE_DAILY_MAX_STALE_DAYS)) throw new Error(`stale yahoo series for ${sym} (${Math.round(staleDays)}d)`);
-  const ratio = last.close / refPrice;
-  if (!(ratio >= 0.1 && ratio <= 10)) throw new Error(`yahoo ${sym} series is a different asset (last ${last.close} vs reference ${refPrice})`);
+  validateCryptoSeries(trimmed,refPrice,nowMs,sym+' (yahoo)');
   const volumes = r.volumes.slice(-trimmed.length);
   return {
     closes: trimmed.map((b) => b.close),
     volumes: volumes.length === trimmed.length ? volumes : null,
-    bars
+    bars: trimmed
   };
 }
 
@@ -5523,7 +5572,7 @@ export async function fetchCryptoDailyHistories(qualifying, binanceGlobalPairs, 
   const t3 = [];
   for (let i = 0; i < qualifying.length; i++) if (!out[i] || out[i]._error) t3.push(i);
   if (t3.length) {
-    const res = await paced(t3, CRYPTO_HISTORY_BATCH, CRYPTO_HISTORY_DELAY_MS, (i) => getCryptoDailyHistory(qualifying[i].id));
+    const res = await paced(t3, CRYPTO_HISTORY_BATCH, CRYPTO_HISTORY_DELAY_MS, (i) => getCryptoDailyHistory(qualifying[i].id, CRYPTO_HISTORY_DAYS, opts.nowMs ?? Date.now(), qualifying[i].current_price ?? null));
     for (let k = 0; k < t3.length; k++) {
       const r = res[k];
       if (r && !r._error) { out[t3[k]] = r; sources[t3[k]] = 'coingecko'; }
@@ -6462,7 +6511,7 @@ export async function buildPayload(env, reliability, reliabilityByHorizon, moveS
   let cryptoStableValue = [];
   const trackedRangeInputs = {};
   let btc = null, eth = null;
-  let cryptoDailyOk = 0, cryptoDailyTotal = 0;
+  let cryptoDailyOk = 0, cryptoDailyTotal = 0, ambiguousCrypto = [];
   // Per-supplier provenance for the health block. A tier silently going dark
   // (Binance geo-blocking the runner, Yahoo changing its crypto ticker shape)
   // otherwise shows up only as an unexplained coverage drop; this names which
@@ -6535,8 +6584,9 @@ export async function buildPayload(env, reliability, reliabilityByHorizon, moveS
     // Favorites bypass this exactly as they bypass the floors: "always tracked"
     // has to mean always, and the rescue pass below exists for precisely the
     // favorite whose venue lookup fails.
-    const qualifying = directional
-      .filter(c => admitsCryptoCandidate(c, { favorite: isFavorite(c), binancePairs: binanceGlobalPairs, binancePerps }));
+    const admitted = directional.filter(c => admitsCryptoCandidate(c, { favorite: isFavorite(c), binancePairs: binanceGlobalPairs, binancePerps }));
+    const {coins: qualifying, ambiguous} = uniqueForecastCoins(admitted);
+    ambiguousCrypto = ambiguous;
     // Favorites first, before anything else spends the per-IP rate-limit
     // budget. "Always tracked" has to mean always, and until now the pinned
     // assets queued in whatever order CoinGecko's market-cap page returned and
@@ -6589,7 +6639,7 @@ export async function buildPayload(env, reliability, reliabilityByHorizon, moveS
       }
       if (!isRetryableHistoryFailure(histories[i])) continue;
       await new Promise((r) => setTimeout(r, CRYPTO_HISTORY_DELAY_MS));
-      histories[i] = await getCryptoDailyHistory(coin.id)
+      histories[i] = await getCryptoDailyHistory(coin.id, CRYPTO_HISTORY_DAYS, Date.now(), coin.current_price ?? null)
         .catch((err) => ({ _error: String((err && err.message) || err), _item: coin }));
       if (histories[i] && !histories[i]._error) historySources[i] = 'coingecko';
     }
@@ -6752,6 +6802,7 @@ export async function buildPayload(env, reliability, reliabilityByHorizon, moveS
       stocks_ok: STOCK_WATCHLIST.length - stockFailures.length,
       stocks_total: STOCK_WATCHLIST.length,
       crypto_daily_ok: cryptoDailyOk,
+      ambiguous_crypto_symbols: ambiguousCrypto,
       crypto_daily_total: cryptoDailyTotal,
       // Which supplier answered for how many coins — see cryptoDailyBySource.
       crypto_daily_by_source: cryptoDailyBySource,

@@ -280,8 +280,8 @@ function stubbedFetch(url) {
       return Promise.resolve({ ok: false, status: 404, json: async () => ({}), text: async () => '' });
     }
     return ok({
-      prices: cryptoDailyClose.map((c, i) => [1600000000000 + i * 86400000, c]),
-      total_volumes: cryptoDailyVol.map((v, i) => [1600000000000 + i * 86400000, v])
+      prices: cryptoDailyClose.map((c, i) => [Math.floor(Date.now()/86400000)*86400000 - (209-i)*86400000, c]),
+      total_volumes: cryptoDailyVol.map((v, i) => [Math.floor(Date.now()/86400000)*86400000 - (209-i)*86400000, v])
     });
   }
   // Binance.US live-price split (/api/prices) — BTC/ETH resolve here
@@ -807,8 +807,8 @@ global.fetch = async (url) => {
       return {
         ok: true, status: 200,
         json: async () => ({
-          prices: cryptoDailyClose.map((c, i) => [1600000000000 + i * 86400000, c]),
-          total_volumes: cryptoDailyVol.map((v, i) => [1600000000000 + i * 86400000, v])
+          prices: cryptoDailyClose.map((c, i) => [Math.floor(Date.now()/86400000)*86400000 - (209-i)*86400000, c]),
+          total_volumes: cryptoDailyVol.map((v, i) => [Math.floor(Date.now()/86400000)*86400000 - (209-i)*86400000, v])
         }),
         headers: { get: () => null }
       };
@@ -3207,8 +3207,8 @@ global.fetch = (url) => {
   }
   if (u.includes('/market_chart')) {
     return Promise.resolve({ ok: true, status: 200, json: async () => ({
-      prices: cryptoDailyClose.map((c, i) => [1600000000000 + i * 86400000, c]),
-      total_volumes: cryptoDailyVol.map((v, i) => [1600000000000 + i * 86400000, v])
+      prices: cryptoDailyClose.map((c, i) => [NOW_MS - (209-i)*86400000, c]),
+      total_volumes: cryptoDailyVol.map((v, i) => [NOW_MS - (209-i)*86400000, v])
     }), headers: { get: () => null } });
   }
   return stubbedFetch(url);
