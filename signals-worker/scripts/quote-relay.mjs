@@ -4,9 +4,10 @@
 // looks a day had failed on every day checked, back to 12-13, so the near-low "Buy watch" push had no prices at all and the
 // site's live prices fell back to Binance.US last trades, up to 11% off. This host reaches Binance, and the Worker reaches D1.
 //
-// Three rows in live_quotes (migration 0067), each with the time just before its data was asked for:
+// Four rows in live_quotes (migration 0067), each with the time just before its data was asked for:
 //   spot-quotes  { quotes: { SYM: [price, 24h change %, time of the quote] } } for every USDT pair that trades often enough
 //   spot-bars    { bars: { SYM: [[open time, low, last, quote volume, trades], ...] } } 5-minute bars since 00:00 UTC, Buy watch coins
+//   coingecko-quotes { quotes: { id: [price, 24h change %, time] } } every fifth minute, for the coins /api/prices says Binance lacks
 //   spot-days    { days: { SYM: [[open time, low, close], ...] } } completed days, twice an hour, to score past Buy watch pushes
 //
 // It also sends the phone pushes ntfy.sh refused from the Worker's shared addresses (push_outbox, migration 0068).
@@ -31,10 +32,24 @@ export function packQuotes(tickers) {
 export const packBars = (rows) => rows.map((k) => [k[0], Number(k[3]), Number(k[4]), Math.round(Number(k[7])), k[8]]);
 export const packDays = (rows, now) => rows.filter((k) => k[0] + DAY <= now).map((k) => [k[0], Number(k[3]), Number(k[4])]);
 
+const SITE_PRICES = 'https://frontiercapitalsignals.com/signals/api/prices';
+// CoinGecko refuses Cloudflare too (HTTP 429). The site lists the ids it could not get from Binance.
+export async function geckoQuotes(fetchJson) {
+  const ids = ((await fetchJson(SITE_PRICES))?.feed?.gecko || []).filter((id) => /^[a-z0-9._-]{1,80}$/i.test(id)).slice(0, 60);
+  if (!ids.length) return null;
+  const j = await fetchJson(`https://api.coingecko.com/api/v3/simple/price?ids=${ids.map(encodeURIComponent).join(',')}&vs_currencies=usd&include_24hr_change=true&include_last_updated_at=true`);
+  const out = {};
+  for (const id of ids) {
+    const v = j?.[id];
+    if (v?.usd > 0 && v.last_updated_at > 0) out[id] = [v.usd, Number.isFinite(v.usd_24h_change) ? v.usd_24h_change : null, v.last_updated_at * 1000];
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 const UPSERT = `INSERT INTO live_quotes (name, observed_at, body) VALUES (?, ?, ?)
   ON CONFLICT(name) DO UPDATE SET observed_at = excluded.observed_at, body = excluded.body WHERE excluded.observed_at > live_quotes.observed_at`;
 
-export async function runRelay({ fetchJson, write, now = Date.now(), withDays = new Date(now).getUTCMinutes() % 30 === 3, log = console.log }) {
+export async function runRelay({ fetchJson, write, now = Date.now(), withDays = new Date(now).getUTCMinutes() % 30 === 3, withGecko = new Date(now).getUTCMinutes() % 5 === 4, log = console.log }) {
   const at = new Date(now).toISOString(), start = Math.floor(now / DAY) * DAY, failed = [];
   const each = async (url, pack) => Object.fromEntries((await Promise.all(RELAY_COINS.map(async (coin) => {
     try {
@@ -43,10 +58,11 @@ export async function runRelay({ fetchJson, write, now = Date.now(), withDays = 
       return [coin, pack(rows)];
     } catch (e) { failed.push(`${coin}: ${String(e?.message || e).slice(0, 60)}`); return null; }
   }))).filter(Boolean));
-  const [tickers, bars, days] = await Promise.all([
+  const [tickers, bars, days, gecko] = await Promise.all([
     fetchJson(`${BASE}/ticker/24hr?type=MINI`),
     each((c) => `${BASE}/klines?symbol=${c}USDT&interval=5m&startTime=${start}&limit=288`, packBars),
-    withDays ? each((c) => `${BASE}/klines?symbol=${c}USDT&interval=1d&limit=31`, (r) => packDays(r, now)) : null
+    withDays ? each((c) => `${BASE}/klines?symbol=${c}USDT&interval=1d&limit=31`, (r) => packDays(r, now)) : null,
+    withGecko ? geckoQuotes(fetchJson).catch((e) => { failed.push(`CoinGecko: ${String(e?.message || e).slice(0, 60)}`); return null; }) : null
   ]);
   const quotes = packQuotes(tickers), n = Object.keys(quotes).length;
   // A thin or odd answer must not replace a good one: the old row simply ages and is refused by its time.
@@ -54,9 +70,10 @@ export async function runRelay({ fetchJson, write, now = Date.now(), withDays = 
   const rows = [['spot-quotes', { quotes }]];
   if (Object.keys(bars).length) rows.push(['spot-bars', { bars }]);
   if (days && Object.keys(days).length) rows.push(['spot-days', { days }]);
+  if (gecko) rows.push(['coingecko-quotes', { quotes: gecko }]);
   await write(rows.map(([name, body]) => ({ sql: UPSERT, params: [name, at, JSON.stringify(body)] })));
-  log(`quote-relay ${at}: ${n} quotes, bars for ${Object.keys(bars).length} coins${days ? `, days for ${Object.keys(days).length}` : ''}${failed.length ? `, failed ${failed.join('; ')}` : ''}`);
-  return { quotes, bars, days, failed };
+  log(`quote-relay ${at}: ${n} quotes, bars for ${Object.keys(bars).length} coins${days ? `, days for ${Object.keys(days).length}` : ''}${gecko ? `, ${Object.keys(gecko).length} from CoinGecko` : ''}${failed.length ? `, failed ${failed.join('; ')}` : ''}`);
+  return { quotes, bars, days, gecko, failed };
 }
 
 // At least once: an attempt is counted before it is made, so a lost "sent" note repeats a push at most four times.

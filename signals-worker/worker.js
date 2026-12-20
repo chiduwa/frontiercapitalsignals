@@ -11265,10 +11265,15 @@ export async function buildLivePrices(env, cached) {
   const spot = relay ? Object.fromEntries(wanted.filter(s => Array.isArray(relay[s])).map(s => [s, { price: relay[s][0], chg24h: relay[s][1], at: relay[s][2] }]))
     : await binanceGlobalTicker24hr(wanted).catch((error) => { console.error('Binance live prices failed, asking CoinGecko:', error.message); return {}; });
   const geckoIds = [...cryptoIdToSymbol.entries()].filter(([, s]) => !accepted(spot[s], s)).map(([id]) => id);
-  const [gecko, stockResults] = await Promise.all([
-    coingeckoSimplePrice(geckoIds).catch((error) => { console.error('CoinGecko live prices failed, keeping the hourly ones:', error.message); return {}; }),
+  // CoinGecko answers 429 to Cloudflare's shared addresses, so the host asks for
+  // the ids listed in feed.gecko and this tick reads its last answer.
+  const geckoRelay = geckoIds.length ? (await relayed(env, 'coingecko-quotes', Date.now(), 2 * RELAY_MAX_AGE_MS))?.quotes || {} : {};
+  const [geckoDirect, stockResults] = await Promise.all([
+    coingeckoSimplePrice(geckoIds.filter(id => !geckoRelay[id])).catch((error) => { console.error('CoinGecko live prices failed, keeping the hourly ones:', error.message); return {}; }),
     pool(stockSymbols, 10, (s) => yahooQuote(s))
   ]);
+
+  const gecko = { ...geckoDirect, ...Object.fromEntries(geckoIds.filter(id => geckoRelay[id]).map(id => [id, { price: geckoRelay[id][0], chg24h: geckoRelay[id][1], at: geckoRelay[id][2] }])) };
 
   const crypto = {};
   let fromBinance = 0;
@@ -11295,7 +11300,7 @@ export async function buildLivePrices(env, cached) {
   // is the build's time: before this, a full outage of both sources still said
   // "just now" (measured 2026-12-20 17:52 UTC, all 37 prices an hour old).
   return { crypto, stocks, generated_at: total && live < total / 2 && builtAt ? builtAt : now, fetched_at: now,
-    feed: { live, total, binance: fromBinance, copied } };
+    feed: { live, total, binance: fromBinance, copied, gecko: geckoIds } };
 }
 
 // ----------------------------- SCALPING VIEW --------------------------------

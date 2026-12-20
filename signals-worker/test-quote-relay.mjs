@@ -142,3 +142,20 @@ test('a refused Buy watch push is queued once and not raised again, and a lost b
   const lost = due(); assert.equal(await withFetch(refused, () => notifyBestHours({ NTFY_TOPIC: 't' }, lost, iso)), 0); assert.equal(lost[0].delivered, false);
   const kept = due(); assert.equal(await withFetch(refused, () => notifyBestHours(env, kept, iso)), 1); assert.equal(kept[0].delivered, true);
 });
+
+test('coins Binance lacks come from CoinGecko through the host, and its failure costs nothing else', async () => {
+  const now = Date.now(), { db, env, write } = d1(), real = globalThis.fetch, asked = [];
+  const payload = { generated_at: new Date(now - 30 * MIN).toISOString(), binanceSpotSymbols: ['BTC'], crypto: { favorites: [{ symbol: 'BTC', id: 'bitcoin', price: 95 }, { symbol: 'KAS', id: 'kaspa', price: 0.021 }, { symbol: 'SOON', id: 'soon-2', price: 0.2 }] } };
+  const gecko = { kaspa: { usd: 0.0215, usd_24h_change: -3.5, last_updated_at: Math.floor(now / 1000) - 60 }, 'soon-2': { usd: 0, last_updated_at: Math.floor(now / 1000) } };
+  const host = (list) => async (url) => (url.includes('/api/prices') ? { feed: { gecko: list } } : url.includes('coingecko') ? (asked.push(url), gecko) : exchange(now)(url));
+  await runRelay({ fetchJson: host(['kaspa', 'soon-2', 'bad id?&x=1']), write, now, withGecko: true, ...quiet });
+  assert.match(asked[0], /ids=kaspa,soon-2&/);
+  const direct = [];
+  const p = await withFetch(async (u) => { direct.push(String(u)); return new Response('limit', { status: 429 }); }, () => buildLivePrices(env, payload));
+  assert.deepEqual(p.feed, { live: 2, total: 3, binance: 1, copied: ['SOON'], gecko: ['kaspa', 'soon-2'] });
+  assert.equal(p.crypto.KAS.price, 0.0215); assert.match(direct[0], /ids=soon-2&/, 'only what the host could not get is asked for here');
+  const r = await runRelay({ fetchJson: async (u) => { if (u.includes('/api/prices')) throw new Error('HTTP 500'); return exchange(now)(u); }, write, now: now + MIN, withGecko: true, ...quiet });
+  assert.match(r.failed[0], /CoinGecko: HTTP 500/); assert.equal(Object.keys(r.bars).length, RELAY_COINS.length);
+  assert.equal(db.prepare("SELECT observed_at FROM live_quotes WHERE name = 'coingecko-quotes'").get().observed_at, new Date(now).toISOString());
+  assert.equal(globalThis.fetch, real);
+});
