@@ -798,8 +798,8 @@ async function main() {
   if (wantData && payload) {
     checks.push(...checkPayload(payload, now));
     try {
-      const { checkTiming } = await import('./timing-health.mjs');
-      checks.push(...checkTiming(payload, now));
+      const { checkTiming, checkFavorites } = await import('./timing-health.mjs');
+      checks.push(...checkTiming(payload, now), ...await checkFavorites(payload, now));
     } catch (e) {
       checks.push(result('timing-probe', 'fail', false, 'Could not verify the Timing panels. ' + e.message));
     }

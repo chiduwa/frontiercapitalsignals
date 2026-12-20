@@ -33,3 +33,21 @@ assert.deepEqual(probe(()=>{},t+day+hour),['timing-hourly fail']);
 assert.deepEqual(probe(()=>{},t+day+3*hour),['timing-hourly fail','timing-daily fail']);
 assert.ok(checkTiming({},t).every(c=>!c.ok && c.level==='fail'));
 console.log('TIMING HEALTH OK');
+const { checkFavorites } = await import('./scripts/timing-health.mjs');
+const ids = {BTC:'bitcoin', ETH:'ethereum', SOL:'solana', XRP:'ripple', XLM:'stellar',
+  HYPE:'hyperliquid', HBAR:'hedera-hashgraph', ARB:'arbitrum'};
+const favorites = Object.entries(ids).map(([symbol,id])=>({symbol,id,price:10,price_at:iso(t),analysis:{
+  data_quality:'model-ready',observations:90,reference_price:10,input_interval:'1d',analyzed_at:iso(t-hour)
+}}));
+const sample = {crypto:{favorites}};
+assert.ok((await checkFavorites(sample,t)).every(x=>x.ok));
+assert.equal((await checkFavorites({...sample,prices_feed:{expired:['ETH']}},t))[1].ok,false);
+assert.equal((await checkFavorites({...sample,prices_feed:{copied:['XLM']}},t))[1].ok,false);
+favorites[0].id='other-bitcoin';
+favorites[1].analysis.input_interval='about-1h';
+favorites[2].price_at=iso(t-hour);
+favorites.pop();
+const [model,price] = await checkFavorites(sample,t);
+assert.match(model.detail,/BTC, ETH, ARB/);
+assert.match(price.detail,/SOL/);
+console.log('TRACKED INPUTS OK');

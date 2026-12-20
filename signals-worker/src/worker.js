@@ -7723,16 +7723,41 @@ async function getCachedLivePrices(env) {
   if (!env || !env.FCS_CACHE) return null;
   try {
     const raw = await env.FCS_CACHE.get(LIVE_PRICE_CACHE_KEY);
-    return raw ? JSON.parse(raw) : null;
+    return raw ? checkedPriceCache(JSON.parse(raw)) : null;
   } catch { return null; }
 }
 
 export function isLivePriceFresh(payload, nowMs = Date.now()) {
   // fetched_at, not generated_at: a failed fetch carries the build's older time,
   // and reading that as "expired" would hit a struggling source on every request.
-  const at = payload && (payload.fetched_at || payload.generated_at);
-  if (!at) return false;
-  return (nowMs - new Date(at).getTime()) < LIVE_PRICE_CACHE_SECONDS * 1000;
+  const age = nowMs - Date.parse(payload?.fetched_at ?? payload?.generated_at);
+  return age >= 0 && age < LIVE_PRICE_CACHE_SECONDS * 1000 &&
+    (payload?.generated_at == null || Date.parse(payload.generated_at) <= nowMs);
+}
+
+// The KV entry can outlive a quote that was already 14 minutes old on arrival.
+// Recheck the provider time at read time for all three API routes. Never let a
+// single expired coin discard the other symbols or change a model reference.
+export function checkedPriceCache(layer, nowMs = Date.now()) {
+  const age = nowMs - Date.parse(layer?.fetched_at ?? layer?.generated_at);
+  if (!(age >= 0 && age <= LIVE_PRICE_KV_TTL_SECONDS * 1000 &&
+        Date.parse(layer?.generated_at) <= nowMs)) return null;
+  const crypto = {}, expired = [];
+  for (const [symbol, tick] of Object.entries(layer.crypto || {})) {
+    const copied = tick?.copied_from !== undefined;
+    const valid = Number.isFinite(tick?.price) && tick.price > 0 &&
+      (copied ? Date.parse(tick.copied_from) <= nowMs :
+        Number.isSafeInteger(tick.at) && nowMs-tick.at <= LIVE_QUOTE_MAX_AGE_MS &&
+        tick.at-nowMs <= LIVE_QUOTE_MAX_AHEAD_MS);
+    if (valid) crypto[symbol] = tick;
+    else expired.push(symbol);
+  }
+  if (!expired.length) return layer;
+  const copied = Object.keys(crypto).filter(s=>crypto[s].copied_from !== undefined);
+  const live = Object.keys(crypto).length - copied.length;
+  // With no usable crypto observation left, let the price endpoint refetch.
+  if (!live) return null;
+  return { ...layer, crypto, feed: { total: Object.keys(layer.crypto).length, live, copied, expired } };
 }
 
 async function putCachedLivePrices(env, body) {

@@ -49,3 +49,31 @@ export function checkTiming(payload, now = Date.now()) {
   if (missing.length) d.push('Check daily data for '+missing.join(', '));
   return [check('timing-hourly',fatalHour,h),check('timing-daily',fatalDay,d)];
 }
+
+// A healthy aggregate percentage can conceal a missing favorite. Verify the
+// forecast record separately from the price overlay so neither can mask the other.
+export async function checkFavorites(payload, now = Date.now()) {
+  const { FAVORITE_SYMBOLS, uniqueForecastCoins } = await import('../worker.js');
+  const rows = Array.isArray(payload.crypto?.favorites) ? payload.crypto.favorites : [];
+  const models = [], prices = [];
+  for (const symbol of FAVORITE_SYMBOLS) {
+    const matches = rows.filter(r=>r?.symbol===symbol);
+    if (matches.length!==1 || uniqueForecastCoins(matches).coins.length!==1) {
+      models.push(symbol);
+      continue;
+    }
+    const row = matches[0], a = row.analysis;
+    const age = now-Date.parse(a?.analyzed_at);
+    if (a?.input_interval!=='1d' || a?.data_quality!=='model-ready' ||
+        !Number.isInteger(a?.observations) || a.observations<60 || !positive(a.reference_price) ||
+        !(age>=0 && age<3*HOUR)) models.push(symbol);
+    const quoteAge = now-Date.parse(row.price_at);
+    if (!positive(row.price) || !(quoteAge>=-120000 && quoteAge<20*60000) ||
+        payload.prices_feed?.copied?.includes(symbol) || payload.prices_feed?.expired?.includes(symbol))
+      prices.push(symbol);
+  }
+  return [check('favorite-model-inputs',models.length===FAVORITE_SYMBOLS.size,
+                models.length?['Missing or invalid daily analysis for '+models.join(', ')]:[]),
+          check('favorite-price-inputs',prices.length===FAVORITE_SYMBOLS.size,
+                prices.length?['Missing live quote or invalid source time for '+prices.join(', ')]:[])];
+}

@@ -3298,6 +3298,18 @@ check('a 90-second-old layer is no longer fresh, so the request path refetches',
 check('but it still EXISTS to be merged — staleness is not the same as absence', mod.mergeLivePrices(basePayload, { crypto: { BTC: { price: 120 } }, generated_at: new Date(Date.now() - 90 * 1000).toISOString() }).crypto.breakout[0].price === 120);
 check('a layer with no timestamp is never treated as fresh', !mod.isLivePriceFresh({ crypto: {} }));
 check('a missing layer is not fresh', !mod.isLivePriceFresh(null));
+{
+  const time = Date.now(), stamp = new Date(time).toISOString(), future = new Date(time + 3600000).toISOString();
+  const layer = { fetched_at: stamp, generated_at: stamp, crypto: {
+    BTC:{ price:100, at:time-1000 }, XRP:{ price:1, at:time-899000 }, ETH:{ price:22 }, SOL:{ price:1, at:time+3600000 }
+  }};
+  check('future fetch or generated time is never fresh', !mod.isLivePriceFresh({...layer,fetched_at:future},time) && !mod.isLivePriceFresh({...layer,generated_at:future},time));
+  check('cache reader also refuses a future fetch on the model and scalp routes', !mod.checkedPriceCache({...layer,fetched_at:future},time));
+  const read = mod.checkedPriceCache(layer,time+2000);
+  check('quotes can expire in cache while the fetch remains fresh', mod.isLivePriceFresh(layer,time+2000) && Object.keys(read.crypto).join() === 'BTC' && read.feed.live===1 && read.feed.total===4);
+  check('cache check preserves original values', layer.crypto.XRP && !layer.feed);
+  check('expired cache cannot provide live prices', !mod.checkedPriceCache(layer,time+3600000));
+}
 
 console.log('\n== assetClassSkill / abstainBoards: publish a class only while it earns it ==');
 const skillBaselines = { 'crypto|all': { n_up: 405, n_flat: 169, n_down: 425 }, 'stock|all': { n_up: 521, n_flat: 52, n_down: 427 } };
@@ -3432,7 +3444,7 @@ check('stale response body still has real data', (await stale.json()).crypto.bre
 console.log('\n== api: /api/scalp — current measurement-only contract ==');
 const scalpApiEnv = { FCS_CACHE: new MockKV() };
 await scalpApiEnv.FCS_CACHE.put(mod.CACHE_KEY, JSON.stringify(scalpPayload));
-await scalpApiEnv.FCS_CACHE.put(mod.LIVE_PRICE_CACHE_KEY, JSON.stringify({ ...scalpLive, generated_at: new Date().toISOString() }));
+await scalpApiEnv.FCS_CACHE.put(mod.LIVE_PRICE_CACHE_KEY, JSON.stringify({ ...scalpLive, crypto: { BTC: { price: 107, at: Date.now() } }, generated_at: new Date().toISOString() }));
 await scalpApiEnv.FCS_CACHE.put('signals:session-extremes', JSON.stringify(scalpSession));
 const scalpApi = await worker.fetch(new Request('https://x.com/signals/api/scalp'), scalpApiEnv, ctx);
 const scalpApiBody = await scalpApi.json();
