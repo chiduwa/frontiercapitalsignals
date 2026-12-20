@@ -43,6 +43,7 @@ export const DW = Object.freeze({
   sitePricePct: 2,        // a site price further than this from the exchanges is wrong
   siteShare: 0.15,        // ...and this share of them wrong is a feed problem, not one odd coin
   otherCoinPct: 40,       // further than this is another coin sharing the ticker
+  pushMinutes: 4,         // a push the site could not send itself goes out within a minute
   relayMinutes: 5,        // the Worker refuses relayed prices older than this
   historyPct: 1,
   historyDays: 10,
@@ -324,6 +325,7 @@ export async function runDataWatch({ fetchJson, readUnits, query, post, dataDir,
     return t - (a + b) / 2;
   };
   const relaySince = query ? attempt('price feed', () => query("SELECT name, observed_at FROM live_quotes WHERE name IN ('spot-quotes', 'spot-bars')")) : null;
+  const stuck = query ? attempt('phone pushes', () => query('SELECT COUNT(*) AS n FROM push_outbox WHERE sent_at IS NULL AND queued_at < ? AND queued_at > ?', [new Date(clock() - DW.pushMinutes * MIN).toISOString(), new Date(clock() - DAY).toISOString()])) : null;
   const oiSince = query ? attempt('open interest', async () => Number((await query("SELECT MAX(ts) AS ts FROM oi_tick WHERE symbol = 'BTC'"))[0]?.ts)) : null;
   const [perp, spot, okx, bybit, skew] = await Promise.all([
     attempt('Binance futures', async () => table(await fetchJson('https://fapi.binance.com/fapi/v2/ticker/price'), (r) => usdt(r.symbol), (r) => r.price)),
@@ -410,6 +412,11 @@ export async function runDataWatch({ fetchJson, readUnits, query, post, dataDir,
       const ages = ['spot-quotes', 'spot-bars'].map((n) => (clock() - Date.parse(feed.find((r) => r.name === n)?.observed_at)) / MIN), worst = ages.some((a) => !finite(a)) ? NaN : Math.max(...ages);
       checks.relay = { minutes: finite(worst) ? Math.round(worst * 10) / 10 : null };
       judge('site:feed', !ages.every((a) => recentAge(a, DW.relayMinutes)), `The server's price feed to the site is ${finite(worst) ? `${span(worst)} old` : 'empty'}. Live prices and the Buy watch push depend on it.`, { important: true });
+    }
+    const waiting = (await stuck)?.[0]?.n;
+    if (finite(waiting)) {
+      checks.pushes = { stuck: waiting };
+      judge('site:pushes', waiting > 0, `${waiting} alert${waiting === 1 ? '' : 's'} from the site did not reach your phone in the last 24 hours.`, { important: true });
     }
     const at = await oiSince, age = (now - at) / MIN;
     judge('recorder:open-interest-unread', at == null, 'The store of open interest could not be read.');

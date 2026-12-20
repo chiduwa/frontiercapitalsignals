@@ -9,7 +9,9 @@
 //   spot-bars    { bars: { SYM: [[open time, low, last, quote volume, trades], ...] } } 5-minute bars since 00:00 UTC, Buy watch coins
 //   spot-days    { days: { SYM: [[open time, low, close], ...] } } completed days, twice an hour, to score past Buy watch pushes
 //
-// It reads public prices and writes those rows. No orders, no pushes; data-watch.mjs reports it when it stops.
+// It also sends the phone pushes ntfy.sh refused from the Worker's shared addresses (push_outbox, migration 0068).
+//
+// No orders and no alerts of its own; data-watch.mjs reports it when it stops.
 import { pathToFileURL } from 'node:url';
 
 // Must equal DAY_ZONE_SYMBOLS and BINANCE_LIVE_MIN_TRADES_24H in worker.js (test-quote-relay.mjs), which is too large to load every minute.
@@ -57,6 +59,33 @@ export async function runRelay({ fetchJson, write, now = Date.now(), withDays = 
   return { quotes, bars, days, failed };
 }
 
+// At least once: an attempt is counted before it is made, so a lost "sent" note repeats a push at most four times.
+export async function deliverPushes({ query, post, now = Date.now(), log = console.log }) {
+  const at = new Date(now).toISOString();
+  const rows = await query('SELECT id, queued_at, body FROM push_outbox WHERE sent_at IS NULL AND expires_at > ? AND attempts < 5 ORDER BY id LIMIT 5', [at]);
+  let sent = 0, failure = null;
+  for (const r of rows) {
+    try {
+      await query('UPDATE push_outbox SET attempts = attempts + 1 WHERE id = ?', [r.id]);
+      await post(JSON.parse(r.body));
+      sent++;
+      log(`quote-relay: sent a push queued at ${r.queued_at}`);
+      await query('UPDATE push_outbox SET sent_at = ? WHERE id = ?', [at, r.id]);
+    } catch (e) { failure = e; } // one bad push, or a busy database, must not hold up the next
+  }
+  if (sent) await query('DELETE FROM push_outbox WHERE queued_at < ?', [new Date(now - 7 * DAY).toISOString()]);
+  if (failure) throw new Error(`push not sent or not noted as sent: ${failure.message}`);
+  return sent;
+}
+
+// JSON, not headers: a title may hold characters Node refuses in a header.
+const PRIORITY = { min: 1, low: 2, default: 3, high: 4, urgent: 5 };
+const poster = (topic) => async ({ title, message, priority, tags, click }) => {
+  const res = await fetch('https://ntfy.sh/', { method: 'POST', signal: AbortSignal.timeout(8000),
+    body: JSON.stringify({ topic, title, message, priority: PRIORITY[priority] || 3, tags, ...(click ? { click } : {}) }) });
+  if (!res.ok) throw new Error(`ntfy HTTP ${res.status}`);
+};
+
 async function fetchJsonLive(url, tries = 2) {
   for (let i = 0; i < tries; i++) {
     try {
@@ -69,7 +98,15 @@ async function fetchJsonLive(url, tries = 2) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
-  const { d1Batch } = await import('./d1-client.mjs');
-  runRelay({ fetchJson: fetchJsonLive, write: (s) => d1Batch(process.env, s, { retryDelaysMs: [2000, 5000], overloadDelaysMs: [3000, 8000] }) })
-    .then(() => process.exit(0), (e) => { console.error(`quote-relay failed: ${e?.message || e}`); process.exit(1); });
+  const { d1, d1Batch } = await import('./d1-client.mjs');
+  const env = process.env, retry = { retryDelaysMs: [2000, 5000], overloadDelaysMs: [3000, 8000] };
+  const post = env.NTFY_TOPIC ? poster(env.NTFY_TOPIC) : async () => { throw new Error('NTFY_TOPIC is not set'); };
+  // Side by side: neither may hold up or stop the other.
+  const done = await Promise.allSettled([
+    runRelay({ fetchJson: fetchJsonLive, write: (s) => d1Batch(env, s, retry) }),
+    deliverPushes({ query: (sql, params) => d1(env, sql, params, retry), post })
+  ]);
+  const failed = done.filter((r) => r.status === 'rejected');
+  for (const r of failed) console.error(`quote-relay failed: ${r.reason?.message || r.reason}`);
+  process.exit(failed.length ? 1 : 0);
 }

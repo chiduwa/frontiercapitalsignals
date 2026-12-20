@@ -7199,7 +7199,34 @@ export function dueBestHourAlerts(bestHours, nowIso, alreadyFired) {
   return due;
 }
 
-export async function notifyBestHours(env, due) {
+// ntfy.sh answers 429 to Cloudflare's shared addresses: 49 refusals and 16
+// timeouts in the week to 2026-12-20, every try from 18:00 to 19:35 on 12-14.
+// A push it does not take is left in D1, and the trading host sends it within a
+// minute (scripts/quote-relay.mjs). Returns 'sent', 'queued', or null when
+// neither worked and the caller must not count it as delivered.
+const PUSH_QUEUE_TTL_MS = 10 * 60_000;
+export async function sendPush(env, { title, message, priority = 'default', tags = [], click }, nowIso = new Date().toISOString()) {
+  let why;
+  try {
+    const res = await fetchWithTimeout(`https://ntfy.sh/${env.NTFY_TOPIC}`, { method: 'POST',
+      headers: { Title: title, Priority: priority, Tags: tags.join(','), ...(click ? { Click: click } : {}) }, body: message });
+    if (res.ok) return 'sent';
+    why = `HTTP ${res.status}`;
+  } catch (error) { why = error.message; }
+  try {
+    if (!env.FCS_DB) throw new Error('no database');
+    await env.FCS_DB.prepare('INSERT INTO push_outbox (queued_at, expires_at, body) VALUES (?, ?, ?)')
+      .bind(nowIso, new Date(Date.parse(nowIso) + PUSH_QUEUE_TTL_MS).toISOString(), JSON.stringify({ title, message, priority, tags, click })).run();
+    console.warn(`Push not taken (${why}), left for the host: ${title}`);
+    return 'queued';
+  } catch (error) {
+    console.error(`Push not taken (${why}) and not queued (${error.message}): ${title}`);
+    return null;
+  }
+}
+
+// Marks each delivered entry, so that only those count as fired.
+export async function notifyBestHours(env, due, nowIso) {
   if (!env || !env.NTFY_TOPIC || !due || !due.length) return 0;
   let sent = 0;
   for (const d of due) {
@@ -7213,20 +7240,13 @@ export async function notifyBestHours(env, due) {
         ? 'This edge is larger than a typical round trip.'
         : 'NOTE: this edge is SMALLER than a typical retail round trip (~0.12%), so it does not pay for its own fees — use it to time an entry you already wanted, not as a trade on its own.'
     ].join(' ');
-    try {
-      const res = await fetch(`https://ntfy.sh/${env.NTFY_TOPIC}`, {
-        method: 'POST',
-        headers: {
-          Title: `${d.symbol} ${d.kind === 'buy' ? 'up' : 'down'} hour opens in ${d.minutesUntil}m`,
-          Priority: 'low',
-          Tags: d.kind === 'buy' ? 'clock3,chart_with_upwards_trend' : 'clock3,chart_with_downwards_trend'
-        },
-        body
-      });
-      if (res.ok) sent++;
-    } catch (error) {
-      console.error('Best-hour alert failed for', d.symbol, error.message);
-    }
+    d.delivered = Boolean(await sendPush(env, {
+      title: `${d.symbol} ${d.kind === 'buy' ? 'up' : 'down'} hour opens in ${d.minutesUntil}m`,
+      message: body,
+      priority: 'low',
+      tags: d.kind === 'buy' ? ['clock3', 'chart_with_upwards_trend'] : ['clock3', 'chart_with_downwards_trend']
+    }, nowIso));
+    if (d.delivered) sent++;
   }
   return sent;
 }
@@ -7243,8 +7263,9 @@ export async function dispatchBestHourAlerts(env, cached, nowIso) {
   } catch { /* a lost state key costs at most one duplicate alert */ }
   const due = dueBestHourAlerts(withHours.bestHours, nowIso, state);
   if (!due.length) return 0;
-  const sent = await notifyBestHours(env, due);
-  for (const d of due) state[d.stateKey] = nowSeconds();
+  const sent = await notifyBestHours(env, due, nowIso);
+  if (!sent) return 0;
+  for (const d of due) if (d.delivered) state[d.stateKey] = nowSeconds();
   try {
     await env.FCS_CACHE.put(BEST_HOUR_ALERT_STATE_KEY, JSON.stringify({ fired: state }), { expirationTtl: BEST_HOUR_ALERT_TTL_SECONDS });
   } catch (error) {
@@ -7656,17 +7677,7 @@ export async function dispatchDayZoneAlerts(env, cached, live, nowIso, loadQuote
     } catch (error) { console.error('Day-low record unavailable:', error.message); }
   }
   const n = dayZoneNotification(due, record);
-  try {
-    const res = await fetchWithTimeout(`https://ntfy.sh/${env.NTFY_TOPIC}`, { method: 'POST',
-      headers: { Title: n.title, Priority: n.priority, Tags: n.tags.join(','), Click: 'https://frontiercapitalsignals.com/signals/' }, body: n.message });
-    if (!res.ok) {
-      console.error('Day-zone push rejected:', res.status);
-      return 0;
-    }
-  } catch (error) {
-    console.error('Day-zone push failed:', error.message);
-    return 0;
-  }
+  if (!await sendPush(env, { ...n, click: 'https://frontiercapitalsignals.com/signals/' }, nowIso)) return 0;
   // Retry only while the *current* quote still qualifies. If the receiver
   // accepted but the acknowledgement or KV write was lost, a duplicate is possible.
   for (const d of due) for (const k of d.claims) fired[k] = { price: d.price, at: nowIso };

@@ -2,16 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { RELAY_COINS, RELAY_MIN_TRADES_24H, packQuotes, runRelay } from './scripts/quote-relay.mjs';
-import { BINANCE_LIVE_MIN_TRADES_24H, DAY_ZONE_SYMBOLS, buildLivePrices, fetchDayZoneLowQuotes, relayed, relayedDayZoneQuotes, scoreDayLowAlerts } from './worker.js';
+import { RELAY_COINS, RELAY_MIN_TRADES_24H, deliverPushes, packQuotes, runRelay } from './scripts/quote-relay.mjs';
+import { BINANCE_LIVE_MIN_TRADES_24H, DAY_ZONE_SYMBOLS, buildLivePrices, fetchDayZoneLowQuotes, relayed, relayedDayZoneQuotes, dispatchDayZoneAlerts, notifyBestHours, scoreDayLowAlerts, sendPush } from './worker.js';
 
 const MIN = 60_000, DAY = 86_400_000;
 // D1 as the Worker sees it, over real SQLite with the production migrations.
 function d1() {
   const db = new DatabaseSync(':memory:');
-  for (const f of ['0065_day_low_alerts', '0067_live_quotes']) db.exec(readFileSync(new URL(`./migrations/${f}.sql`, import.meta.url), 'utf8'));
+  for (const f of ['0065_day_low_alerts', '0067_live_quotes', '0068_push_outbox']) db.exec(readFileSync(new URL(`./migrations/${f}.sql`, import.meta.url), 'utf8'));
   const prepare = (sql) => { const bound = (args) => ({ bind: (...a) => bound(a), first: async () => db.prepare(sql).get(...args) ?? null, all: async () => ({ results: db.prepare(sql).all(...args) }), run: async () => db.prepare(sql).run(...args) }); return bound([]); };
-  return { db, env: { FCS_DB: { prepare, batch: async (xs) => Promise.all(xs.map((x) => x.run())) } }, write: async (st) => { for (const s of st) db.prepare(s.sql).run(...s.params); } };
+  const query = async (sql, params = []) => (/^\s*SELECT/.test(sql) ? db.prepare(sql).all(...params) : (db.prepare(sql).run(...params), []));
+  return { db, query, env: { FCS_DB: { prepare, batch: async (xs) => Promise.all(xs.map((x) => x.run())) } }, write: async (st) => { for (const s of st) db.prepare(s.sql).run(...s.params); } };
 }
 const ticker = (s, price, at, over = {}) => ({ symbol: `${s}USDT`, lastPrice: String(price), openPrice: String(price / 1.02), closeTime: at, count: 5000, ...over });
 // Today down 6% with a busy tape, so a Buy watch coin is in its band.
@@ -95,4 +96,49 @@ test('a missing table, an unreadable row or a future time is no feed, not an err
     assert.equal(await relayed(env, 'spot-quotes', now), null);
     db.exec('DROP TABLE live_quotes'); assert.equal(await relayed(env, 'spot-quotes', now), null); assert.equal(await relayed({}, 'spot-quotes'), null);
   } finally { console.error = real; }
+});
+
+const withFetch = async (fake, f) => { const real = [globalThis.fetch, console.warn, console.error]; globalThis.fetch = fake; console.warn = console.error = () => {}; try { return await f(); } finally { [globalThis.fetch, console.warn, console.error] = real; } };
+const refused = async () => new Response('limit', { status: 429 });
+
+test('a push the phone service refuses is left for the host, which sends it once', async () => {
+  const { db, query, env } = d1(), now = Date.parse('2026-12-20T18:00:05Z'), iso = new Date(now).toISOString(); env.NTFY_TOPIC = 't';
+  const note = { title: 'Buy watch: XLM', message: 'near the low', priority: 'high', tags: ['a', 'b'], click: 'https://x' };
+  assert.equal(await withFetch(async () => new Response('ok'), () => sendPush(env, note, iso)), 'sent');
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM push_outbox').get().n, 0);
+  for (const bad of [refused, async () => { throw new Error('The operation was aborted'); }]) assert.equal(await withFetch(bad, () => sendPush(env, note, iso)), 'queued');
+  const got = [], post = async (x) => { got.push(x); };
+  assert.equal(await deliverPushes({ query, post, now: now + 37_000, ...quiet }), 2); assert.deepEqual(got, [note, note]);
+  assert.equal(await deliverPushes({ query, post, now: now + 97_000, ...quiet }), 0);
+  assert.equal(await withFetch(refused, () => sendPush({ NTFY_TOPIC: 't' }, note, iso)), null, 'no database: the caller must try again');
+});
+
+test('a failed send is tried again, a late one is never sent, and one bad push does not hold up the next', async () => {
+  const { db, query, env } = d1(), now = Date.parse('2026-12-20T18:00:05Z'); env.NTFY_TOPIC = 't';
+  for (const title of ['first', 'second']) await withFetch(refused, () => sendPush(env, { title, message: 'm' }, new Date(now).toISOString()));
+  const got = [], post = async (x) => { if (x.title === 'first' && !got.includes('second')) throw new Error('ntfy HTTP 429'); got.push(x.title); };
+  await assert.rejects(deliverPushes({ query, post, now: now + 37_000, ...quiet }), /ntfy HTTP 429/); assert.deepEqual(got, ['second']);
+  await deliverPushes({ query, post, now: now + 97_000, ...quiet }); assert.deepEqual(got, ['second', 'first']);
+  await withFetch(refused, () => sendPush(env, { title: 'old', message: 'm' }, new Date(now).toISOString()));
+  assert.equal(await deliverPushes({ query, post, now: now + 11 * MIN, ...quiet }), 0); assert.deepEqual(got, ['second', 'first']);
+  // A lost "sent" note repeats a push a few times, not for ever.
+  await withFetch(refused, () => sendPush(env, { title: 'again', message: 'm' }, new Date(now).toISOString()));
+  const forgetful = async (sql, p) => { if (/SET sent_at/.test(sql)) throw new Error('database busy'); return query(sql, p); };
+  for (let i = 1; i < 9; i++) await deliverPushes({ query: forgetful, post, now: now + i * MIN, ...quiet }).catch(() => {});
+  assert.equal(got.filter((t) => t === 'again').length, 5);
+  assert.equal(db.prepare("SELECT attempts FROM push_outbox WHERE json_extract(body, '$.title') = 'again'").get().attempts, 5);
+});
+
+test('a refused Buy watch push is queued once and not raised again, and a lost best-hour push is not counted as sent', async () => {
+  const { db, env } = d1(), iso = '2026-12-20T18:05:05.000Z', kv = new Map(); env.NTFY_TOPIC = 't';
+  env.FCS_CACHE = { get: async (k) => kv.get(k) ?? null, put: async (k, v) => { kv.set(k, v); } };
+  const zones = { date: '2026-12-20', bySymbol: { XLM: { open: 100, top: 106, bottom: 95, medianUpPct: 3, upLog: 0.05, medianDownPct: 3, downLog: 0.05, source: 'binance-spot' } } };
+  const quote = async () => ({ XLM: { price: 94, dayLow: 93.9, dayRatio: 3, hourRatio: 3, source: 'binance-spot' } });
+  const run = () => withFetch(refused, () => dispatchDayZoneAlerts(env, { dayZones: zones }, { crypto: {} }, iso, quote));
+  assert.equal(await run(), 1); assert.equal(await run(), 0);
+  const rows = db.prepare('SELECT body FROM push_outbox').all().map((r) => JSON.parse(r.body));
+  assert.equal(rows.length, 1); assert.match(rows[0].title, /XLM/);
+  const due = () => [{ symbol: 'XLM', assetClass: 'crypto', kind: 'buy', minutesUntil: 9, stateKey: 'k', window: { label: 'x', meanPct: 1, n: 9, t: 3, winRate: 60, beatsCosts: true } }];
+  const lost = due(); assert.equal(await withFetch(refused, () => notifyBestHours({ NTFY_TOPIC: 't' }, lost, iso)), 0); assert.equal(lost[0].delivered, false);
+  const kept = due(); assert.equal(await withFetch(refused, () => notifyBestHours(env, kept, iso)), 1); assert.equal(kept[0].delivered, true);
 });

@@ -81,4 +81,5 @@ INSERT OR IGNORE INTO d1_migrations (name) VALUES
   ('0064_exhaustion_strength.sql'),
   ('0065_day_low_alerts.sql'),
   ('0066_data_health.sql'),
-  ('0067_live_quotes.sql');
+  ('0067_live_quotes.sql'),
+  ('0068_push_outbox.sql');

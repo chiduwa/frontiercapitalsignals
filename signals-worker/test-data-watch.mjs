@@ -159,6 +159,7 @@ function database(close = 100) {
   db.exec('CREATE TABLE asset_daily_bars (symbol TEXT, date TEXT, close REAL, PRIMARY KEY (symbol, date))');
   db.exec('CREATE TABLE oi_tick (symbol TEXT, ts INTEGER)');
   db.exec(readFileSync(new URL('./migrations/0067_live_quotes.sql', import.meta.url), 'utf8'));
+  db.exec(readFileSync(new URL('./migrations/0068_push_outbox.sql', import.meta.url), 'utf8'));
   for (const c of COINS) for (let i = 1; i <= 14; i++) db.prepare('INSERT INTO asset_daily_bars VALUES (?,?,?)').run(c, new Date(NOW + DAY - i * DAY).toISOString().slice(0, 10), close);
   return { db, query: async (sql, params = []) => db.prepare(sql).all(...params) };
 }
@@ -168,6 +169,8 @@ async function series(opts, looks, step = 10 * MIN) {
   for (let i = 0; i < looks; i++, now += step) {
     const o = typeof opts.at === 'function' ? { ...opts, ...opts.at(i, d.db) } : opts;
     for (const n of o.noRelay ? [] : ['spot-quotes', 'spot-bars']) d.db.prepare("INSERT OR REPLACE INTO live_quotes VALUES (?, ?, '{}')").run(n, new Date(now - (o.relayAge || 30_000)).toISOString());
+    d.db.exec('DELETE FROM push_outbox');
+    for (const m of o.pushes || []) d.db.prepare("INSERT INTO push_outbox (queued_at, expires_at, body) VALUES (?, '', '{}')").run(new Date(now - m * MIN).toISOString());
     d.db.exec('DELETE FROM oi_tick'); d.db.prepare('INSERT INTO oi_tick VALUES (?,?)').run('BTC', now - (o.oiAge || MIN));
     const units = Object.fromEntries(Object.keys(JOBS).map((j) => [j, unit({ ExecMainExitTimestamp: stamp(now - MIN), ...(o.units?.[j] || {}) })]));
     const at = now;
@@ -213,6 +216,8 @@ test('an exchange outage, a drifting clock, old site prices and a bad stored clo
   assert.match(await text({ recorderQuiet: 45 * MIN }), /liquidation recorder has saved no liquidation for 45 minutes/);
   assert.match(await text({ oiAge: 70 * MIN }), /No open interest has been stored for 70 minutes/);
   assert.match(await text({ relayAge: 25 * MIN }), /price feed to the site is 25 minutes old. Live prices and the Buy watch push depend on it/);
+  assert.match(await text({ pushes: [9, 30] }), /2 alerts from the site did not reach your phone/);
+  assert.doesNotMatch(await text({ pushes: [1, 1500], relayAge: 25 * MIN }), /did not reach your phone/);
   assert.match(await text({ noRelay: true }), /price feed to the site is empty/);
   assert.match(await text({ noUnits: true }), /cannot say whether its jobs are running/);
   assert.match(await text({ down: (u) => /fapi.*klines/.test(u) }), /Hourly candles could not be read for BTC futures/);
