@@ -41,7 +41,7 @@ Asked for by Kwame on 2026-12-20: "put systems/measures in place to ensure that 
 
 - It does not switch off a model, an alert or an order. It tells a person.
 - It does not check equities or CoinMarketCap totals against a second source.
-- The page shows one time for all prices. A single copied price carries its own time in `price_at`, which the page does not show yet.
+- The feed clock records an update attempt. Crypto board rows show individual observation times in UTC and mark an older retained value with “Last”. Stock quotes still use the feed clock.
 
 ## Switching it on
 

@@ -8079,6 +8079,8 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
   @keyframes rise{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
   tbody tr.in{animation:rise .35s ease both}
   @keyframes flashtick{0%{background:rgba(255,178,36,.4)}100%{background:transparent}}
+  .quote-time{display:block;font:10px/1.45 var(--mono);color:var(--muted);white-space:nowrap;margin-top:3px}
+  .quote-time.delayed{color:var(--amber)}
   .live-price-cell.flash, .live-chg-cell.flash{animation:flashtick 1s ease}
   @media (prefers-reduced-motion:reduce){tbody tr.in{animation:none}.dot.live{animation:none}.live-price-cell.flash,.live-chg-cell.flash{animation:none}}
 
@@ -8829,6 +8831,18 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
   function localStamp(t){
     try{ return t.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',timeZoneName:'short'}); }catch(e){ return ''; }
   }
+  function quoteLabel(at,delayed){
+    if(!isFinite(at)) return 'Time unavailable';
+    var date=new Date(at);
+    var day=date.toISOString().slice(0,10);
+    return (delayed?'Last · ':'')+(day===new Date().toISOString().slice(0,10)?'':day+' ')+utcStamp(date,false);
+  }
+  function quoteTime(r){
+    var d=state.data||{},feed=d.prices_feed||{};
+    var at=Date.parse(r.price_at);
+    var delayed=!isFinite(at)||Date.now()-at>900000||(feed.copied||[]).indexOf(r.symbol)>=0||(feed.expired||[]).indexOf(r.symbol)>=0;
+    return '<small class="quote-time'+(delayed?' delayed':'')+'" data-at="'+(isFinite(at)?at:'')+'">'+quoteLabel(at,delayed)+'</small>';
+  }
   function renderFreshness(){
     var now=Date.now();
     var m=state.stamps.model, p=state.stamps.prices;
@@ -8846,7 +8860,7 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
     if(p){
       var priceAge=now-p.getTime();
       $('frPrice').textContent=relAge(priceAge);
-      $('frPriceSub').textContent=utcStamp(p,true)+' · live tick, about every 20s';
+      $('frPriceSub').textContent=utcStamp(p,true)+' · feed check · coin times on rows';
       $('frPriceItem').classList.toggle('fr-warn', priceAge>15*6e4);
       $('liveStamp').textContent=utcStamp(p,true);
     }
@@ -8856,6 +8870,10 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
 
   setInterval(function(){
     var d=new Date();
+    if(d.getUTCSeconds()===0) document.querySelectorAll('.quote-time[data-at]').forEach(function(label){
+      var at=Number(label.getAttribute('data-at'));
+      if(at>0 && d.getTime()-at>900000){label.classList.add('delayed');label.textContent=quoteLabel(at,true);}
+    });
     $('clock').textContent = pad(d.getUTCHours())+':'+pad(d.getUTCMinutes())+':'+pad(d.getUTCSeconds());
     var ms=Math.max(0,nextCheckAt-Date.now());
     var m=Math.floor(ms/60000), s=Math.floor((ms%60000)/1000);
@@ -10018,7 +10036,7 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
         h+='<tr class="in" style="animation-delay:'+(i*30)+'ms" data-symbol="'+esc(r.symbol)+'" data-name="'+esc(String(r.name||'').toLowerCase())+'" data-tags="'+esc(tagText)+'" data-class="'+cfg.assetClass+'">'
           +'<td class="rk">#'+(i+1)+'</td>'
           +'<td class="asset">'+symHtml+name+utags+flipNote+'<details class="asset-details"><summary>Asset details</summary><div>'+why+topInd+coil+quality+rotation+ltpNote+profitNote+moveNote+'</div></details></td>'
-          +'<td class="live-price-cell" data-label="Price"><span class="live-price">'+fmtPrice(r.price)+'</span></td>'
+          +'<td class="live-price-cell" data-label="Price"><span class="live-price">'+fmtPrice(r.price)+'</span>'+(cfg.assetClass==='crypto'?quoteTime(r):'')+'</td>'
           +'<td class="live-chg-cell '+pctCls(r.chg24h)+'" data-label="24h"><span class="live-chg">'+fmtPct(r.chg24h)+'</span></td>'
           +'<td class="'+pctCls(r.chg7d)+'" data-label="7d">'+fmtPct(r.chg7d)+'</td>'
           +'<td class="'+rsiCls(r.rsi)+'" data-label="RSI">'+(r.rsi!=null?r.rsi.toFixed(0):'—')+'</td>'
@@ -10893,6 +10911,20 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
       var map = cls==='crypto' ? d.crypto : cls==='stock' ? d.stocks : null;
       var v = map && map[sym];
       // A copy is an earlier build's price, not a tick; the board's own stands.
+      var label=row.querySelector('.quote-time');
+      if(label){
+        var at=v&&measuredNumber(v.at)?v.at:!d.feed?Date.parse(d.generated_at):NaN;
+        var last=Number(label.getAttribute('data-at'));
+        if(!v || v.copied_from!==undefined || !measuredNumber(v.price) || v.price<=0 ||
+            !isFinite(at) || at-Date.now()>120000 || Date.now()-at>900000){
+          if(last>0){label.classList.add('delayed');label.textContent=quoteLabel(last,true);}
+          return;
+        }
+        if(last>at) return;
+        label.setAttribute('data-at',String(at));
+        label.classList.remove('delayed');
+        label.textContent=quoteLabel(at,false);
+      }
       if(!v || v.copied_from!==undefined) return;
       var priceEl = row.querySelector('.live-price');
       if(priceEl && v.price!=null){

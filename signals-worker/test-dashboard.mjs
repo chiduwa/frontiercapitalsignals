@@ -169,6 +169,13 @@ check('no renderer left its loading placeholder behind', !withheld.doc.querySele
 const copiedTick = await render(payload(), { tick: { ...LIVE_TICK, crypto: { BTC: { price: 59999.99, chg24h: 9.9, copied_from: iso(60 * 60000) } } } });
 check('a copied price never replaces the one on the page', !copiedTick.doc.body.textContent.includes('59,999.99') && copiedTick.pageErrors.length === 0, copiedTick.pageErrors.join(' | '));
 copiedTick.dom.window.close();
+const pricedBoard=payload();
+pricedBoard.crypto.breakout.find(r=>r.symbol==='BTC').price_at=iso(3600000);
+const aged=await render(pricedBoard,{tick:{...LIVE_TICK,crypto:{BTC:{price:10,copied_from:iso(7200000)}}}});
+check('a fallback keeps the displayed observation time on its own row', aged.doc.querySelector('tr[data-symbol="BTC"] .quote-time.delayed')?.textContent.includes('Last · '));
+const verified=await render(pricedBoard,{tick:{...LIVE_TICK,feed:{live:1},crypto:{BTC:{price:64999.99,at:NOW-45000}}}});
+check('a live tick shows the provider time, independently of the feed time',verified.doc.querySelector('tr[data-symbol="BTC"] .quote-time')?.getAttribute('data-at')===String(NOW-45000));
+aged.dom.window.close(); verified.dom.window.close();
 check('while a live one does', withheld.doc.body.textContent.includes('64,999.99') || withheld.doc.body.textContent.includes('65,000'));
 
 // ===================== the withholding gate, at runtime ====================
