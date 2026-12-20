@@ -8,13 +8,15 @@ Asked for by Kwame on 2026-12-20: "put systems/measures in place to ensure that 
 |---|---|
 | Stored daily history | Sound. 14 coins, 90 of 90 days, closes within 0.6% of Binance |
 | Ticker mix-ups | None in 187 coins. The daily-history match already checks price |
+| Buy watch push | Had no spot prices. Binance refuses Cloudflare's network (HTTP 403), so about 280 of 288 scheduled looks a day failed, every day from 12-13 (the oldest day checked) to 12-20, and nothing reported it |
 | Site live prices | Wrong or old. Binance.US last trades up to 11% off, one price of zero, and at 17:52 UTC all 37 were an hour old but stamped "now" |
 | Host jobs | Nobody watched them. The account journal failed 1,403 times in two weeks in silence |
 | Database | 200 to 340 refused requests a day on the host, most of them around the microstructure job's full re-read every 15 minutes |
 
 ## What is in place
 
-1. **Live prices** (`worker.js`, `buildLivePrices`). Binance's global book first, CoinGecko by coin id for the rest. A zero price, a quote over 15 minutes old by its source's own clock, with no time or with one in the future, or one more than 1.5 times from the build's price is refused; a real jump that large shows once both sources agree on it. Two coins that share a ticker get no live price and keep their hourly one. A price nobody answered keeps `copied_from`, and when most are copies `/api/prices` reports the build's time. Copies never set the day's high or low, never place a coin in its day range, never fire a push and never replace a newer hourly price, on the server or on the page.
+0. **Quote relay** (`scripts/quote-relay.mjs`, `fcs-quote-relay.timer`, every minute on the host at :42). The host can reach Binance and the Worker cannot, so the host stores Binance's spot prices in D1 (`live_quotes`): every USDT pair with 500 trades a day, the 5-minute bars since midnight UTC for the nine Buy watch coins, and twice an hour their completed days for scoring past pushes. The Worker refuses a stored price over 5 minutes old or from the future, and then asks the exchange and CoinGecko itself. A bad answer from Binance never overwrites a good row.
+1. **Live prices** (`worker.js`, `buildLivePrices`). Binance's global book (relayed) first, CoinGecko by coin id for the rest. A zero price, a quote over 15 minutes old by its source's own clock, with no time or with one in the future, or one more than 1.5 times from the build's price is refused; a real jump that large shows once both sources agree on it. Two coins that share a ticker get no live price and keep their hourly one. A price nobody answered keeps `copied_from`, and when most are copies `/api/prices` reports the build's time. Copies never set the day's high or low, never place a coin in its day range, never fire a push and never replace a newer hourly price, on the server or on the page.
 2. **Data watch** (`scripts/data-watch.mjs`, `fcs-data-watch.timer`, every 10 minutes on the host).
 
    | Group | Checks | Limit |
@@ -22,7 +24,7 @@ Asked for by Kwame on 2026-12-20: "put systems/measures in place to ensure that 
    | jobs | every scheduled job finished a good run recently; one in progress only delays an alarm | per job, `JOBS` |
    | exchanges | Binance futures, Binance spot, OKX, Bybit agree on 14 coins; server clock | 1.5%; 2 s |
    | candles | 24 hourly candles closed, complete, in order, possible, and close to OKX | 1.5% |
-   | site | build and price age, prices against the exchanges | 3 h, 20 min, 2% |
+   | site | build and price age, prices against the exchanges, age of the relayed prices | 3 h, 20 min, 2%, 5 min |
    | history | 10 days of stored daily closes against Binance, once a day | 1%, stored by 12:00 UTC |
    | recorder | liquidation recorder connected, saving and losing nothing; open interest still stored | 30 min |
 
@@ -41,7 +43,7 @@ Asked for by Kwame on 2026-12-20: "put systems/measures in place to ensure that 
 
 ## Switching it on
 
-The host's updater installs the timer but does not enable new ones. Once, on the host: `sudo systemctl enable --now fcs-data-watch.timer`, then check that `/var/lib/fcs-data-watch` has a look and that the next build carries `dataHealth.checkedAt`.
+The host's updater installs timers but does not enable new ones. Once, on the host, the relay first: `sudo systemctl enable --now fcs-quote-relay.timer`, then `sudo systemctl enable --now fcs-data-watch.timer`, then check that `/var/lib/fcs-data-watch` has a look and that the next build carries `dataHealth.checkedAt`.
 
 - Limits are first settings, not fitted ones. Every look is kept in `/var/lib/fcs-data-watch/looks-YYYY-MM.ndjson` so they can be tuned on real false alarms.
 

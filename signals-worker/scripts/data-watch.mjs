@@ -43,6 +43,7 @@ export const DW = Object.freeze({
   sitePricePct: 2,        // a site price further than this from the exchanges is wrong
   siteShare: 0.15,        // ...and this share of them wrong is a feed problem, not one odd coin
   otherCoinPct: 40,       // further than this is another coin sharing the ticker
+  relayMinutes: 5,        // the Worker refuses relayed prices older than this
   historyPct: 1,
   historyDays: 10,
   historyDueHour: 12,     // yesterday's bars must be stored by 12:00 UTC
@@ -58,6 +59,7 @@ export const JOBS = Object.freeze({
   'fcs-trading-protection': [12, 'trade protection', true],
   'fcs-trading-bot': [25, 'the trading bot', true],
   'fcs-flush-exec': [25, 'the flush trader', true],
+  'fcs-quote-relay': [8, 'the price feed to the site', true],
   'fcs-account-journal': [60, 'the trade journal'],
   'fcs-burst-watch': [25, 'sudden-burst alerts'],
   'fcs-event-watch': [15, 'exchange-news alerts'],
@@ -321,6 +323,7 @@ export async function runDataWatch({ fetchJson, readUnits, query, post, dataDir,
     const a = clock(), t = (await fetchJson('https://fapi.binance.com/fapi/v1/time')).serverTime, b = clock();
     return t - (a + b) / 2;
   };
+  const relaySince = query ? attempt('price feed', () => query("SELECT name, observed_at FROM live_quotes WHERE name IN ('spot-quotes', 'spot-bars')")) : null;
   const oiSince = query ? attempt('open interest', async () => Number((await query("SELECT MAX(ts) AS ts FROM oi_tick WHERE symbol = 'BTC'"))[0]?.ts)) : null;
   const [perp, spot, okx, bybit, skew] = await Promise.all([
     attempt('Binance futures', async () => table(await fetchJson('https://fapi.binance.com/fapi/v2/ticker/price'), (r) => usdt(r.symbol), (r) => r.price)),
@@ -402,6 +405,12 @@ export async function runDataWatch({ fetchJson, readUnits, query, post, dataDir,
   }
 
   if (query) {
+    const feed = await relaySince;
+    if (feed) {
+      const ages = ['spot-quotes', 'spot-bars'].map((n) => (clock() - Date.parse(feed.find((r) => r.name === n)?.observed_at)) / MIN), worst = ages.some((a) => !finite(a)) ? NaN : Math.max(...ages);
+      checks.relay = { minutes: finite(worst) ? Math.round(worst * 10) / 10 : null };
+      judge('site:feed', !ages.every((a) => recentAge(a, DW.relayMinutes)), `The server's price feed to the site is ${finite(worst) ? `${span(worst)} old` : 'empty'}. Live prices and the Buy watch push depend on it.`, { important: true });
+    }
     const at = await oiSince, age = (now - at) / MIN;
     judge('recorder:open-interest-unread', at == null, 'The store of open interest could not be read.');
     if (at != null) {

@@ -5320,6 +5320,10 @@ export async function coingeckoSimplePrice(ids) {
 // from here: data-api.binance.vision. Same klines/exchangeInfo/ticker
 // endpoints, same global order book behind them, no key, no account.
 //
+// "From here" is GitHub Actions and the trading host. The Worker itself gets
+// HTTP 403 for every request to it (measured 2026-12-20, at least 12-13 on):
+// Worker code must read the host's relayed copy, see relayed().
+//
 // Worth the addition because the difference in what the two venues can
 // see is not marginal. Checked on ARB during the 2026-08-31 move that
 // prompted this work, hour by hour:
@@ -5357,7 +5361,27 @@ export async function binanceGlobalTradablePairs() {
 // closeTime moves on without a trade in a thin pair (measured 2026-12-20: 41 s
 // against a last trade 17 minutes back), so a pair must trade often enough for
 // its last price to be recent. The thinnest coin on the boards did 1,957 a day.
-const BINANCE_LIVE_MIN_TRADES_24H = 500;
+export const BINANCE_LIVE_MIN_TRADES_24H = 500;
+
+// Binance refuses Cloudflare's network (HTTP 403, every day checked up to
+// 2026-12-20), so the trading host stores its prices in D1 each minute
+// (scripts/quote-relay.mjs). A row that is missing, old or from the future is
+// null here, and the caller falls back.
+const RELAY_MAX_AGE_MS = 5 * 60_000;
+export async function relayed(env, name, nowMs = Date.now(), maxAgeMs = RELAY_MAX_AGE_MS) {
+  if (!env?.FCS_DB) return null;
+  try {
+    const row = await env.FCS_DB.prepare('SELECT observed_at, body FROM live_quotes WHERE name = ?').bind(name).first();
+    const age = nowMs - Date.parse(row?.observed_at);
+    if (!(age >= -LIVE_QUOTE_MAX_AHEAD_MS && age <= maxAgeMs)) throw new Error(row ? `stored at ${row.observed_at}` : 'no row');
+    return JSON.parse(row.body);
+  } catch (error) {
+    console.error(`Relayed ${name} not usable:`, error.message);
+    return null;
+  }
+}
+
+// Direct call, for code that runs where Binance answers (Node) and as a last try.
 export async function binanceGlobalTicker24hr(baseSymbols) {
   if (!baseSymbols.length) return {};
   const pairs = [...new Set(baseSymbols.map((s) => `${s.toUpperCase()}USDT`))]; // a repeated pair is refused too (two AERO listings, 2026-12-20)
@@ -7304,7 +7328,8 @@ export function dayZoneQuoteFromBars(z, bars, nowMs) {
   return { price, dayLow, source: z.source, ...dayZoneActivity(z, volumes, Math.floor((nowMs - start) / 3600_000)) };
 }
 
-export async function fetchDayZoneLowQuotes(zones, nowIso, getJson = fetchJson) {
+// relay: { quotes, bars } from the trading host. Without it the venue is asked directly.
+export async function fetchDayZoneLowQuotes(zones, nowIso, getJson = fetchJson, relay = null) {
   if (!zones?.bySymbol || zones.date !== nowIso.slice(0, 10)) return {};
   const symbols = Object.keys(zones.bySymbol).filter(s => DAY_ZONE_SYMBOLS.has(s));
   const candidates = symbols.filter(s => zones.bySymbol[s].source === 'hyperliquid-perp');
@@ -7314,7 +7339,8 @@ export async function fetchDayZoneLowQuotes(zones, nowIso, getJson = fetchJson) 
   if (spot.length) {
     const pairs = encodeURIComponent(JSON.stringify(spot.map(s => s + 'USDT')));
     try {
-      const tickers = await getJson(`${BINANCE_GLOBAL_BASE}/ticker/price?symbols=${pairs}`);
+      const tickers = relay ? spot.filter(s => relay.quotes?.[s]).map(s => ({ symbol: s + 'USDT', price: relay.quotes[s][0] }))
+        : await getJson(`${BINANCE_GLOBAL_BASE}/ticker/price?symbols=${pairs}`);
       for (const ticker of tickers) {
         const symbol = ticker.symbol?.slice(0, -4);
         if (spot.includes(symbol) && inForecastLowBand(zones.bySymbol[symbol], Number(ticker.price))) candidates.push(symbol);
@@ -7327,7 +7353,10 @@ export async function fetchDayZoneLowQuotes(zones, nowIso, getJson = fetchJson) 
     const z = zones.bySymbol[symbol];
     try {
       let bars;
-      if (z.source === 'binance-spot') {
+      if (z.source === 'binance-spot' && relay) {
+        bars = relay.bars?.[symbol];
+        if (!Array.isArray(bars)) throw new Error('not in the relayed bars');
+      } else if (z.source === 'binance-spot') {
         const rows = await getJson(`${BINANCE_GLOBAL_BASE}/klines?symbol=${symbol}USDT&interval=5m&startTime=${start}&endTime=${nowMs}&limit=288`);
         bars = rows.map(r => [r[0], Number(r[3]), Number(r[4]), Number(r[7]), r[8]]);
       } else {
@@ -7340,6 +7369,12 @@ export async function fetchDayZoneLowQuotes(zones, nowIso, getJson = fetchJson) 
     } catch (error) { console.error('Day-zone candles failed:', symbol, error.message); }
   });
   return quotes;
+}
+export async function relayedDayZoneQuotes(env, zones, nowIso) {
+  if (!zones?.bySymbol || zones.date !== nowIso.slice(0, 10)) return {};
+  const nowMs = Date.parse(nowIso);
+  const [q, b] = await Promise.all([relayed(env, 'spot-quotes', nowMs), relayed(env, 'spot-bars', nowMs)]);
+  return fetchDayZoneLowQuotes(zones, nowIso, fetchJson, q && b ? { quotes: q.quotes, bars: b.bars } : null);
 }
 const DAY_ZONE_ALERT_STATE_KEY = 'signals:day-zone-alert-state';
 const DAY_ZONE_ALERT_TTL_SECONDS = 30 * 3600;
@@ -7546,7 +7581,7 @@ export function summarizeDayLowRecord(rows) {
 }
 
 // The completed UTC day's [low, close] on the venue that supplied the alert.
-export async function dayLowFinalBar(row, getJson = fetchJson) {
+export async function dayLowFinalBar(row, getJson = fetchJson, days = null) {
   const start = Date.parse(`${row.alert_date}T00:00:00Z`);
   if (!Number.isFinite(start)) return null;
   if (row.source === 'hyperliquid-perp') {
@@ -7555,12 +7590,14 @@ export async function dayLowFinalBar(row, getJson = fetchJson) {
     const bar = (rows || []).find(r => r.t === start && r.s === row.symbol);
     return bar && Number(bar.l) > 0 ? { low: Number(bar.l), close: Number(bar.c) } : null;
   }
+  const stored = days?.[row.symbol]?.find(d => d[0] === start);
+  if (stored) return stored[1] > 0 ? { low: stored[1], close: stored[2] } : null;
   const rows = await getJson(`${BINANCE_GLOBAL_BASE}/klines?symbol=${row.symbol}USDT&interval=1d&startTime=${start}&endTime=${start + ZONE_DAY_MS - 1}&limit=1`);
   const bar = (rows || []).find(r => r[0] === start);
   return bar && Number(bar[3]) > 0 ? { low: Number(bar[3]), close: Number(bar[4]) } : null;
 }
 
-export async function scoreDayLowAlerts(db, nowIso, getJson = fetchJson) {
+export async function scoreDayLowAlerts(db, nowIso, getJson = fetchJson, days = null) {
   const today = nowIso.slice(0, 10);
   const { results = [] } = await db.prepare('SELECT alert_date, symbol, stage, source FROM day_low_alerts WHERE final_low IS NULL AND alert_date < ? ORDER BY alert_date LIMIT ?')
     .bind(today, DAY_LOW_SCORE_BATCH).all();
@@ -7568,7 +7605,7 @@ export async function scoreDayLowAlerts(db, nowIso, getJson = fetchJson) {
   for (const row of results) {
     const key = `${row.alert_date}|${row.symbol}|${row.source}`;
     if (!bars.has(key)) {
-      try { bars.set(key, await dayLowFinalBar(row, getJson)); } catch (error) { console.error('Day-low scoring failed:', row.symbol, error.message); bars.set(key, null); }
+      try { bars.set(key, await dayLowFinalBar(row, getJson, days)); } catch (error) { console.error('Day-low scoring failed:', row.symbol, error.message); bars.set(key, null); }
     }
     const bar = bars.get(key);
     if (bar) updates.push(db.prepare('UPDATE day_low_alerts SET final_low = ?, day_close = ?, scored_at = ? WHERE alert_date = ? AND symbol = ? AND stage = ?')
@@ -7593,7 +7630,7 @@ export async function logDayLowAlerts(db, due, nowIso) {
   return rows.length;
 }
 
-export async function dispatchDayZoneAlerts(env, cached, live, nowIso, loadQuotes = fetchDayZoneLowQuotes) {
+export async function dispatchDayZoneAlerts(env, cached, live, nowIso, loadQuotes = (zones, iso) => relayedDayZoneQuotes(env, zones, iso)) {
   if (!env?.NTFY_TOPIC || !env.FCS_CACHE) return 0;
   const zones = cached?.dayZones;
   const lowQuotes = await loadQuotes(zones, nowIso);
@@ -7613,7 +7650,8 @@ export async function dispatchDayZoneAlerts(env, cached, live, nowIso, loadQuote
   let record = null;
   if (env.FCS_DB && due.some(d => d.side === 'bottom')) {
     try {
-      await scoreDayLowAlerts(env.FCS_DB, nowIso);
+      const days = (await relayed(env, 'spot-days', Date.parse(nowIso), 2 * ZONE_DAY_MS))?.days;
+      await scoreDayLowAlerts(env.FCS_DB, nowIso, fetchJson, days);
       record = await loadDayLowRecord(env.FCS_DB);
     } catch (error) { console.error('Day-low record unavailable:', error.message); }
   }
@@ -11211,11 +11249,13 @@ export async function buildLivePrices(env, cached) {
   const apart = (x, y) => (x > 0 && y > 0 ? Math.abs(Math.log(x / y)) : 0);
   const accepted = (t, symbol) => recent(t) && apart(t.price, buildPrice.get(symbol)) <= LIVE_PRICE_MAX_LOG_GAP;
   const spotSet = new Set(cached.binanceSpotSymbols || []);
-  const spot = await binanceGlobalTicker24hr([...cryptoIdToSymbol.values()].filter(s => spotSet.has(s)))
-    .catch((error) => { console.error('Binance live prices failed, asking CoinGecko:', error.message); return {}; });
+  const wanted = [...cryptoIdToSymbol.values()].filter(s => spotSet.has(s));
+  const relay = wanted.length ? (await relayed(env, 'spot-quotes'))?.quotes : null;
+  const spot = relay ? Object.fromEntries(wanted.filter(s => Array.isArray(relay[s])).map(s => [s, { price: relay[s][0], chg24h: relay[s][1], at: relay[s][2] }]))
+    : await binanceGlobalTicker24hr(wanted).catch((error) => { console.error('Binance live prices failed, asking CoinGecko:', error.message); return {}; });
   const geckoIds = [...cryptoIdToSymbol.entries()].filter(([, s]) => !accepted(spot[s], s)).map(([id]) => id);
   const [gecko, stockResults] = await Promise.all([
-    coingeckoSimplePrice(geckoIds).catch(() => ({})),
+    coingeckoSimplePrice(geckoIds).catch((error) => { console.error('CoinGecko live prices failed, keeping the hourly ones:', error.message); return {}; }),
     pool(stockSymbols, 10, (s) => yahooQuote(s))
   ]);
 

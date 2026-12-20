@@ -220,7 +220,7 @@ Anchor distance is measured against the asset's **own 7-day median**, not an ass
 
 ### Binance global, after all
 
-`api.binance.com` is geo-blocked from this project's infrastructure (HTTP 451 on every host, re-confirmed 2026-08-31). What had been missed is that Binance publishes the identical read-only `/api/v3` market-data surface on **`data-api.binance.vision`**, which is not geo-blocked and answers 200. Same klines/exchangeInfo/ticker endpoints, global order book, no key.
+`api.binance.com` is geo-blocked from this project's infrastructure (HTTP 451 on every host, re-confirmed 2026-08-31). What had been missed is that Binance publishes the identical read-only `/api/v3` market-data surface on **`data-api.binance.vision`**, which is not geo-blocked and answers 200 from GitHub Actions and the trading host. Same klines/exchangeInfo/ticker endpoints, global order book, no key. **It answers HTTP 403 to the Cloudflare Worker** (measured 2026-12-20), so the Worker reads the host's minute-by-minute copy in D1 (`scripts/quote-relay.mjs`, `docs/DATA_WATCH.md`).
 
 The difference is not marginal. On ARB during the move that prompted this work:
 
