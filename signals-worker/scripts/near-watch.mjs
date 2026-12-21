@@ -127,7 +127,7 @@ export function advance(prev, f, bars, now) {
       if (s.notify) {
         sent.push(key);
         title = s.kind;
-        detail = describe(s) + ' Crossed the hourly close band. Broad replay: only 16% reached midpoint. Watch only.';
+        detail = describe(s) + ' Crossed the hourly close band. Replay: 79/527 alerts reached midpoint. Average move in that direction was -0.073% before costs. Watch only.';
       }
     }
   }
@@ -154,7 +154,7 @@ export function advance(prev, f, bars, now) {
   const [four, day] = f.levels;
   const message = [
     'Binance perpetual · ' + hm(at) + ' UTC · ' + price(last.c) + ' USDT',
-    (title && detail) || (active ? describe(active) : 'Wait for a green 5m reclaim below ' + price(ref.low) + ' or a red rejection above ' + price(ref.high) + ', closing back inside.'),
+    (title && detail) || (active ? describe(active) : 'Wait for a dip below ' + price(ref.low) + ' and a green 5m reclaim, or a red 5m rejection from above ' + price(ref.high) + ', closing back inside.'),
     hm(f.at+H) + ' UTC close band ' + price(f.lo) + '–' + price(f.hi) + '.',
     'Outer levels from ' + hm(f.at) + ' UTC · 4h ' + price(four.low) + '–' + price(four.high) + ' · 24h ' + price(day.low) + '–' + price(day.high) + '.',
     '24h ' + f.day.toFixed(1) + '% · 7d ' + f.week.toFixed(1) + '%. Research only. No proven direction.'

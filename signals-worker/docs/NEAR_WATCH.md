@@ -26,4 +26,6 @@ Replay using the E041 NEAR one-minute perpetual archive, 2025-01-01 through 2026
 
 These 470 midpoint closes out of 2,902 are a check on all setups, before the phone filter. There is no profitability claim, modeled fill, or separate validation of the alert subset. The phone filter was added after the replay to limit noise. The midpoint is only a checkpoint.
 
+Running `node scripts/replay-near-watch.mjs bars.json` on the same history with the additional extreme and frequency filters gives 527 setup alerts. Of these, 79 reached the midpoint, 278 were invalidated and 170 expired. Mean signed price change to the ending close was -0.0728% before costs. Replaying all 16,776 hourly bands over this period gave 13,422 closes inside. This is a retrospective, not independent forward validation. Input is an array of [open timestamp in milliseconds, open, high, low, close] arrays starting by 2024-12-25 UTC and covering November 2026. Use the first open, maximum high, minimum low and last close per complete UTC five minutes and round the float32 archive to five decimals.
+
 Run `node --test test-near-watch.mjs test-expected-move.mjs test-quote-relay.mjs test-data-watch.mjs` from signals-worker.
