@@ -1,0 +1,118 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync } from 'node:fs';
+import { advance, checked, hourlyBand, signal, settle, run, statements } from './scripts/near-watch.mjs';
+import { nearPage } from './near-page.js';
+const H=3600000, S=300000, t=Date.parse('2026-12-21T00:00Z');
+const rows=(end,n=96,step=S)=>Array.from({length:n},(_,i)=>({t:end-(n-i)*step,
+  o:100,c:100,h:105,l:95}));
+const make=(end=t)=>({at:end,ref:100,width:.02,lo:96,hi:104,onTime:true,day:1,week:-1,trend:'Mixed',
+  levels:[4,24].map(n=>({n,low:93,high:107,lower:98,upper:102}))});
+const init=()=>advance(null,make(),rows(t),t+12000).state;
+const next=(state,bar,end=state.at+S,f=state.forecast)=>{
+  const bars=rows(end);
+  Object.assign(bars.at(-1),bar);
+  return advance(state,f,bars,end+12000);
+};
+const green={o:94,l:94,c:96,h:97}, red={o:106,l:103,c:104,h:106};
+
+test('rejects gaps, bad prices, unfinished candles and conflicting hourly reads',()=>{
+  const row=[t-S,99,102,98,100,2,t-1,200,2];
+  assert.equal(checked([row],t,S,1)[0].c,100);
+  for(const [i,v] of [[0,t],[1,0],[2,90],[3,101],[4,NaN],[5,0],[6,t],[8,0]]) {
+    assert.throws(()=>checked([row.with(i,v)],t,S,1));
+  }
+  assert.throws(()=>checked([],t,S,1));
+  assert.throws(()=>advance(null,{...make(),ref:99},rows(t),t),/conflict/);
+  assert.throws(()=>advance(null,make(),rows(t-S),t),/stale/);
+});
+
+test('frozen coefficient order, cutoff, hour and weekend',()=>{
+  const a=hourlyBand(rows(t,168,H),t);
+  const x=Math.log(Math.log(105/95));
+  assert.ok(Math.abs(a.width-Math.exp(.12971905038159268 + x*(.3258749596348832+.48129304858243904+.1529151201493289))) < 1e-12);
+  const sun=t-23*H;
+  assert.ok(Math.abs(hourlyBand(rows(sun,168,H),sun).width/a.width-Math.exp(-.23303299548279047-.0655197073007758))<1e-12);
+  assert.throws(()=>hourlyBand(rows(t,167,H),t));
+});
+
+test('wait for a reclaim or rejection, then track the frozen midpoint and invalidation',()=>{
+  const before=init();
+  assert.equal(before.active,null);
+  for (const bar of [{...green,l:95},{...green,c:99},{...green,h:106},{...red,c:106}]) {
+    assert.equal(next(before,bar).state.active,null);
+  }
+  for(const [bar,sign] of [[green,1],[red,-1]]) {
+    const {state,push}=next(before,bar);
+    assert.equal(state.active.sign,sign);
+    assert.match(push.message,/Invalid on a 5m close/);
+    const failed=next(state,{c:state.active.invalid});
+    assert.match(failed.push.title,/Invalidated/);
+    assert.equal(failed.state.active,null);
+    assert.equal(next(failed.state,bar).state.active,null);
+    assert.match(next(state,{c:100}).push.title,/Midpoint reached/);
+    const later=rows(state.at+H,12).map(b=>({...b,c:bar.c}));
+    assert.equal(settle(state.active,later,state.at+H).status,'Expired');
+    assert.equal(settle(state.active,[],state.at+H).status,'History gap');
+  }
+  assert.equal(signal({...green,t:t-S},before.ref,t),null);
+});
+
+test('non-extreme setups stay quiet, separate daily limits for price and setup pushes',()=>{
+  const before=init();
+  before.forecast.lo=90;
+  const quiet=next(before,green);
+  assert.ok(quiet.state.active);
+  assert.equal(quiet.push,undefined);
+  assert.equal(next(quiet.state,{c:100}).push,undefined);
+  const hit=next(before,{l:92});
+  assert.match(hit.push.title,/level touched/);
+  assert.equal(next(hit.state,{l:92}).push,undefined);
+  before.sent=['setup1'];
+  assert.equal(next(before,green).push,undefined);
+});
+
+test('duplicate runs cannot double-count. Skipped and partial hours earn no credit',()=>{
+  const before=init();
+  assert.equal(advance(before,make(),rows(t),t),null);
+  const hour=next(before,{},t+H,make(t+H));
+  assert.deepEqual(hour.state.stats,{n:1,inside:1});
+  assert.equal(next(before,{},t+2*H,make(t+2*H)).state.stats.n,0);
+  before.forecast.onTime=false;
+  assert.equal(next(before,{},t+H,make(t+H)).state.stats.n,0);
+});
+
+test('D1 statements are idempotent and hide stale readings from the page', async()=>{
+  const db=new DatabaseSync(':memory:');
+  for(const n of ['0067_live_quotes','0068_push_outbox']) db.exec(readFileSync(new URL('./migrations/'+n+'.sql',import.meta.url),'utf8'));
+  db.exec('ALTER TABLE push_outbox ADD COLUMN dedupe_key TEXT; CREATE UNIQUE INDEX uq ON push_outbox(dedupe_key)');
+  const output=next(init(),green), initial=advance(null,make(),rows(t),t);
+  for(const x of [output,output,initial]) {
+    for(const stmt of statements(x,x.state.at+12000)) db.prepare(stmt.sql).run(...stmt.params);
+  }
+  const pushes=db.prepare('SELECT * FROM push_outbox').all();
+  assert.equal(pushes.length,1);
+  assert.equal(Date.parse(pushes[0].expires_at),t+2*S);
+  const wrapper={prepare:sql=>({first:()=>db.prepare(sql).get()})};
+  const page=await nearPage(wrapper,t+S+30000);
+  assert.match(page,/Low reclaimed/);
+  assert.match(page,/96.000/);
+  assert.doesNotMatch(page,/dedupe_key/);
+  assert.doesNotMatch(await nearPage(wrapper,t+3*S),/Low reclaimed/);
+  assert.match(await nearPage(wrapper,t),/Waiting for fresh/);
+  db.close();
+});
+
+test('automated scanner caches the same forecast across five-minute ticks and refuses late output',async()=>{
+  let now=t+12000, state, loads=[];
+  const opts={clock:()=>now, read:async()=>state,
+    write:async q=>{state=JSON.parse(q[0].params[1])},
+    load:async(step,end,n)=>{loads.push(n);return rows(end,n,step).map((b,i)=>({...b,c:step===H && (n-i)%2===0 ? 99 : 100}))}};
+  assert.match((await run(opts)).push.title,/Daily watch/);
+  now+=S;
+  await run(opts);
+  assert.deepEqual(loads,[8761,96,96]);
+  now+=S+92000;
+  await assert.rejects(run(opts),/too late/);
+});
