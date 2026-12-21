@@ -1168,6 +1168,46 @@ console.log('\n== the expected-move panel gives distances and chances, not a dir
   }
 }
 
+console.log("\n== today's map: one line per coin, setup stage and next step, nothing guessed ==");
+{
+  const { STAGES } = await import('./scripts/setups.mjs'), { reachChance, levelAt } = await import('./scripts/expected-move.mjs');
+  const H = MOVE.horizons, hour = (ago) => new Date(Math.floor(NOW / 3.6e6) * 3.6e6 - ago * 3.6e6).toISOString(), closed = new Date(NOW - 864e5).toISOString().slice(0, 10);
+  const coin = (ref, scale24, ago = 0) => ({ asOf: hour(ago), ref, scale24, scale4: null, day: null });
+  const em = { version: 'expected-move-v1', source: 'Binance spot, hourly', coins: ['BTC', 'XLM', 'DOGE', 'TRX', 'LINK'], missing: [], hourFactors: {}, evidence: {},
+    bySymbol: { BTC: coin(45075, 0.03), XLM: coin(0.111, 0.04), DOGE: coin(0.0479, 0.05), TRX: coin(0.28, 0.01), LINK: coin(12, 0.04, 9), BNB: coin(600, 0.02) },
+    curves: { 24: { low: H['24'].low_cdf, high: H['24'].high_cdf } } };
+  const su = { version: 'setups-block-v1', asOf: closed, coins: ['BTC', 'XLM', 'DOGE', 'HBAR', 'TRX'], missing: ['ARB'], rows: [
+    { coin: 'DOGE', stage: 'complete', kind: 'double bottom', isNew: false, day: '2026-12-19', steps: [{ name: 'measured move', price: 0.0547 }], ends: null },
+    { coin: 'BTC', stage: 'early', kind: 'double bottom', isNew: true, day: closed, steps: [{ name: 'low confirmed', price: 48442 }, { name: 'complete', price: 50433 }], ends: 43079 },
+    { coin: 'BTC', stage: 'base', kind: 'tight base', isNew: false, day: null, steps: [{ name: 'complete', price: 45000 }], ends: null, turnover: 1e9 },
+    { coin: 'TRX', stage: 'base', kind: 'tight base', isNew: false, day: null, steps: [{ name: 'complete', price: 0.28 }], ends: null, turnover: 1e8 }, null, { coin: 'XRP', stage: 'early' },
+    { coin: 'HBAR', stage: 'ended', kind: 'higher low', isNew: true, day: closed, steps: [], ends: 0.044, why: 'failed' }] };
+  const v = await render({ ...payload(), expectedMove: em, setups: su }), el = v.doc.getElementById('panel-todaysMap'), row = (c) => el?.querySelector(`[data-tm="${c}"]`), txt = (c) => row(c)?.textContent || '';
+  check('the map sits on the Overview, open, above the market cards', v.pageErrors.length === 0 && el?.open && Boolean(el.closest('[data-dashboard-view="overview"]'))
+    && Boolean(el.compareDocumentPosition(v.doc.getElementById('dashboardInsights')) & 4), JSON.stringify(v.pageErrors));
+  const lo = levelAt(0.111, 0.04, 0.2, 'low', 24), hi = levelAt(0.111, 0.04, 0.2, 'high', 24);
+  check('a coin with no setup is one line: price and the 1-in-5 low and high', txt('XLM').includes(`${lo.toPrecision(4)} to ${hi.toPrecision(4)}`) && txt('XLM').includes('none') && row('XLM').querySelector('.tm-next').textContent === '', txt('XLM'));
+  const p = Math.round(100 * reachChance(Math.log(48442 / 45075) / 0.03, H['24'].high_cdf));
+  check('a setup shows its stage, both steps with the chance to trade there, and what ends it', /Early/.test(txt('BTC')) && txt('BTC').includes('NEW')
+    && row('BTC').querySelectorAll('.tm-pips i.on').length === 2 && txt('BTC').includes(`Low confirmed at 48,442 ${p}% chance`) && /Completes above 50,433 (under )?\d+% chance/.test(txt('BTC')) && txt('BTC').includes('Ends below 43,079'), txt('BTC'));
+  check('a step price is already above says so instead of giving a chance', txt('BTC').includes('Tight base completes above 45,000 trading above it') && txt('TRX').includes('Completes above 0.2800 at it now'), txt('BTC') + txt('TRX'));
+  check('a completed setup gives its date and the next mark; an ended one says why', /Complete.*Since Dec 19.*Next measured move 0\.05470$/.test(txt('DOGE')) && /Ended.*Closed below 0\.04400/.test(txt('HBAR')), txt('DOGE') + txt('HBAR'));
+  check('coins outside the tracked nine wait behind a button unless a setup is on, and a stale price is not used',
+    row('BNB')?.hasAttribute('data-tm-more') && !row('DOGE').hasAttribute('data-tm-more') && !row('LINK'), el?.textContent.slice(0, 300));
+  const more = v.doc.getElementById('tmMore'); more.click();
+  check('the button shows them', el.querySelector('.tm-table').classList.contains('tm-all') && more.getAttribute('aria-expanded') === 'true' && /fewer/.test(more.textContent));
+  const dl = [...el.querySelectorAll('.tm-stages dt')].map((x) => [x.textContent, x.nextElementSibling.textContent]);
+  check('the stages are explained in the same words as on the phone', JSON.stringify(dl) === JSON.stringify(STAGES), JSON.stringify(dl));
+  check('it says a chance is not a close, a setup is not a forecast, and it gives no advice', /not that it closes there/.test(el.textContent) && /a map, not a forecast/.test(el.textContent) && !/\b(buy|sell|bullish|bearish)\b|NaN|undefined|null/i.test(el.textContent));
+  v.dom.window.close();
+  const views = await Promise.all([[{ ...su, asOf: '2020-01-01' }, em], [undefined, em], [su, undefined], [undefined, undefined]].map(([setups, expectedMove]) => render({ ...payload(), expectedMove, setups }, { settleMs: 1200 })));
+  const [old, none, noMove, nothing] = views.map((x) => x.doc.getElementById('panel-todaysMap'));
+  check('setups from an older close, or none, are withheld and said so', [old, none].every((e) => /SETUPS NOT UPDATED/.test(e.textContent) && !e.querySelector('[data-tm-stage]') && /no reading/.test(e.querySelector('[data-tm="BTC"]').textContent)));
+  check('setups without a price range keep the stages and drop every chance', noMove.querySelectorAll('[data-tm-stage]').length === 5 && !/% chance/.test(noMove.textContent) && /no fresh price/.test(noMove.textContent));
+  check('neither renders as unavailable', Boolean(nothing.querySelector('[data-tm-empty]')) && !nothing.querySelector('table') && views.every((x) => x.pageErrors.length === 0));
+  views.forEach((x) => x.dom.window.close());
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);
 console.log('DASHBOARD OK');

@@ -2798,11 +2798,10 @@ console.log('\n== day zones: today\'s forecast top/bottom for the always-tracked
     !/than its 60-day median move/.test(mod.dayZoneNotification(mod.dueDayZoneAlerts(v2, { BTC: { price: 86000 } }, '2026-10-02T18:05:00Z')).message));
   const many = mod.dayZoneNotification(due);
   check('several coins on one tick share one push, the buy side named first as the low for the day', many.title === 'Buy watch: XLM $0.2150 near the low for the day | Forecast top: BTC, ETH', many.title);
-  check('the push gives the actual traded low and distance', /UTC low so far.*0.23% above it/.test(many.message));
+  check('the push gives the actual traded low beside the forecast low', /Low so far \$0\.2145, forecast low \$0\.2156\./.test(many.message));
   check('a low push names the forecast low, says why it is busy, and never calls a bottom',
-    /XLM \$0\.2150, 0\.28% below today's forecast low \$0\.2156 \(-2\.27% from the 00:00 UTC open\)\./.test(many.message)
-    && /Busy: volume today 1\.8x normal for the time of day\./.test(many.message)
-    && /not a bottom call\. Not financial advice\./.test(many.message), many.message);
+    /XLM \$0\.2150, -2\.27% today on 1\.8x normal volume\./.test(many.message)
+    && /Not a bottom call, not financial advice\./.test(many.message), many.message);
   check('the low side is listed before the tops in the body', many.message.indexOf('XLM') < many.message.indexOf('BTC'));
   const all8 = {}; const big = {};
   for (const s of ['BTC', 'ETH', 'SOL', 'XLM', 'XRP', 'HYPE', 'HBAR', 'ARB']) { all8[s] = { ...zone(100, 1, 1), volumeSoFar: { ratio: 2.5, throughHourUtc: 17 }, lastHour: { ratio: 3.4, throughHourUtc: 17 }, medianDownPct: 0.75, vsMedian: { up: 3.7, down: 4 } }; big[s] = { price: 150 }; }
@@ -2817,8 +2816,8 @@ console.log('\n== day zones: today\'s forecast top/bottom for the always-tracked
   check('eight coins across all three kinds still fit one ntfy message', new TextEncoder().encode(worstLow.message).length < 4096, String(worstLow.message.length));
   check('...with every coin named in the title', worstLow.title === 'Buy watch: BTC, ETH, SOL, HYPE, XLM, XRP near the low for the day | Forecast top: ARB, HBAR', worstLow.title);
   check('replay coins get a reference based on the median gap; HYPE (not replayed) does not',
-    /BTC \$98\.900[^\n]*Typical low \$97\.969 \(2025 replay, 0\.9% below alert\)\./.test(worstLow.message)
-    && !/HYPE[^\n]*Typical low/.test(worstLow.message), worstLow.message);
+    /BTC \$98\.900[^\n]*Typical final low today \$97\.969 \(2025 tests\)\./.test(worstLow.message)
+    && !/HYPE[^\n]*Typical final low/.test(worstLow.message), worstLow.message);
 
   console.log('  -- NEAR (Kwame 2026-12-07: "add NEAR to the alerts too")');
   check('NEAR gets day zones and pushes without joining the favorites board list',
@@ -2828,12 +2827,12 @@ console.log('\n== day zones: today\'s forecast top/bottom for the always-tracked
   const worst9 = mod.dayZoneNotification(mod.dueDayZoneAlerts({ date: '2026-10-02', bySymbol: all9 }, mixed9, '2026-10-02T18:05:00Z', {}, confirmed9));
   check('nine coins, NEAR included, still fit one ntfy message', new TextEncoder().encode(worst9.message).length < 4096, String(worst9.message.length));
   check('NEAR quotes its own 2025 replay with n, beside the seven-coin line',
-    /NEAR alone in the same 2025 replay \(from 18:00 UTC\): At\/below forecast low 61% \(14\/23\) within 1% of the final UTC low\./.test(worst9.message)
-    && /7 Binance spot coins excluding HYPE, from 18:00 UTC\):.*At\/below forecast low 52% \(81\/155\)/.test(worst9.message), worst9.message);
+    /; NEAR alone At\/below forecast low 61% \(14\/23\)\./.test(worst9.message)
+    && /Within 1% of the day's final low in 2025 tests \(from 18:00 UTC\): .*At\/below forecast low 52% \(81\/155\)/.test(worst9.message), worst9.message);
   const nearOnly = mod.dayZoneNotification(mod.dueDayZoneAlerts({ date: '2026-10-02', bySymbol: { NEAR: all8.BTC } }, {}, '2026-10-02T09:05:00Z', {},
     { NEAR: { price: 98.9, dayLow: 98.9, dayRatio: 2, hourRatio: 1, source: 'binance-spot' } }));
   check('a NEAR-only push does not borrow the seven-coin figures',
-    /NEAR alone in the same 2025 replay \(before 18:00 UTC\): At\/below forecast low 17% \(14\/81\)/.test(nearOnly.message) && !/7 Binance spot coins/.test(nearOnly.message), nearOnly.message);
+    /2025 tests \(before 18:00 UTC\): NEAR alone At\/below forecast low 17% \(14\/81\)\./.test(nearOnly.message) && !/513/.test(nearOnly.message), nearOnly.message);
   const nearReads = [];
   await mod.fetchDayZoneLowQuotes({ date: '2026-10-02', bySymbol: { NEAR: { ...all8.BTC, source: 'binance-spot' } } }, '2026-10-02T09:05:00Z',
     async (url) => { nearReads.push(url); return url.includes('/ticker/price') ? [] : []; });
@@ -2914,7 +2913,7 @@ console.log('\n== day zones: a long watch at the forecast and traded lows ==');
   check('a further small dip stays quiet and a materially lower price on the same day gets one follow-up',
     await dispatch(q(96.2)) === 0 && await dispatch(q(96)) === 1 && await dispatch(q(93)) === 0);
   check('the follow-up names the earlier quoted price and the observed UTC low',
-    /Previous alert \$98.000/.test(posts.at(-1).body) && /UTC low so far \$96.000/.test(posts.at(-1).body));
+    /Previous alert \$98.000/.test(posts.at(-1).body) && /Low so far \$96.000/.test(posts.at(-1).body));
   const direct = { NTFY_TOPIC: 'topic', FCS_CACHE: new MockKV() };
   let transportAttempts = 0;
   global.fetch = async () => { if (!transportAttempts++) throw new Error('transport failed'); return new Response('ok'); };
@@ -2929,7 +2928,7 @@ console.log('\n== day zones: a long watch at the forecast and traded lows ==');
   };
   check('normal dispatch reads the forecast venues and sends one grouped alert without dashboard quotes',
     await mod.dispatchDayZoneAlerts(integrated, { dayZones: sources }, { crypto: {} }, iso) === 2
-    && notices.length === 1 && notices[0].body.includes('Binance spot') && notices[0].body.includes('Hyperliquid perp') && notices[0].body.includes('Checked 2026-10-02 01:05 UTC'));
+    && notices.length === 1 && notices[0].body.includes('(Hyperliquid)') && notices[0].body.includes('Checked 01:05 UTC'));
 
   console.log('  -- buy watch: the low for the day, logged and scored (L46 (a), Kwame 2026-12-19)');
   check('a single buy push names the coin, price and the low for the day; a follow-up compares to the earlier alert',
@@ -2939,17 +2938,44 @@ console.log('\n== day zones: a long watch at the forecast and traded lows ==');
   const heldAboveLow = mod.dayZoneNotification(follow);
   check('a lower alert can be above an earlier low and must not claim a fresh low',
     follow[0]?.stage === 'lower' && heldAboveLow.title.includes('lower than the last alert')
-    && !heldAboveLow.title.includes('new low') && heldAboveLow.message.includes('0.10% above it'));
+    && !heldAboveLow.title.includes('new low') && heldAboveLow.message.includes('Low so far $95.900'));
   const perp = { ...follow[0], symbol: 'NEAR', source: 'hyperliquid-perp' };
   const combined = mod.dayZoneNotification([...follow, perp]);
   check('single and grouped NEAR perp alerts never use the Binance median',
-    !mod.dayZoneNotification([perp]).message.includes('Typical low')
-    && !combined.title.includes('new low') && (combined.message.match(/Typical low/g) || []).length === 1
-    && mod.dayZoneNotification([{ ...perp, source: 'binance-spot' }]).message.includes('Typical low'));
+    !mod.dayZoneNotification([perp]).message.includes('Typical final low')
+    && !combined.title.includes('new low') && (combined.message.match(/Typical final low/g) || []).length === 1
+    && mod.dayZoneNotification([{ ...perp, source: 'binance-spot' }]).message.includes('Typical final low'));
   check('before 18:00 UTC the typical low uses the early median (at: 2.61% above the final low)',
-    /Typical low \$95\.507 \(2025 replay, 2\.5% below alert/.test(mod.dayZoneNotification(due(q(98))).message));
-  check('the closing line says the low may come after or before the alert',
-    /The day can still go lower, or the low may already be in\. This is not a bottom call\. Not financial advice\./.test(mod.dayZoneNotification(due(q(98))).message));
+    /Typical final low today \$95\.507 \(2025 tests\)/.test(mod.dayZoneNotification(due(q(98))).message));
+  check('the closing line says it can still go lower',
+    /It can still go lower\. Not a bottom call, not financial advice\./.test(mod.dayZoneNotification(due(q(98))).message));
+  console.log('  -- buy watch: how much lower it could go (L52, lab E066)');
+  {
+    const now = '2026-12-21T09:20:00Z', em = (asOf, scale24 = 0.04) => ({ bySymbol: { BTC: { asOf, scale24, ref: 100 } } });
+    const setups = { asOf: '2026-12-20', rows: [{ coin: 'BTC', stage: 'early', ends: 91.5 }, { coin: 'ETH', stage: 'complete', ends: null }] };
+    const out = mod.dayLowOutlook({ expectedMove: em('2026-12-21T09:00:00Z'), setups }, ['BTC', 'ETH', 'XLM'], now);
+    check('a fresh reading gives the two lower prices after a busy fall and the setup that would end', Object.keys(out).join() === 'BTC'
+      && Math.abs(out.BTC.p20 - 0.0596) < 1e-9 && Math.abs(out.BTC.p05 - 0.1244) < 1e-9 && out.BTC.setup.stage === 'early' && out.BTC.setup.ends === 91.5, JSON.stringify(out));
+    check('an old, future or missing reading and setups from an older close are left out',
+      ['2026-12-21T06:20:00Z', '2026-12-21T10:00:00Z', 'bad'].every(t => !Object.keys(mod.dayLowOutlook({ expectedMove: em(t), setups: { ...setups, asOf: '2026-12-19' } }, ['BTC'], now)).length)
+      && !Object.keys(mod.dayLowOutlook(null, ['BTC'], now)).length && !Object.keys(mod.dayLowOutlook({ expectedMove: em('2026-12-21T09:00:00Z', 0) }, ['BTC'], now)).length);
+    const text = mod.dayZoneNotification(due(q(98)), null, out).message;
+    check('the push says how much lower price could trade, one fact per line, and stays short',
+      text.includes(`\nNext 24 hours: below $${(98 * Math.exp(-0.0596)).toFixed(3)} about 1 time in 5, below $${(98 * Math.exp(-0.1244)).toFixed(3)} about 1 in 20.\nSetup: early, ends on a daily close below $91.500.\n`) && text.length < 620, `${text.length} ${text}`);
+    check('a follow-up at a lower price does not carry the two chances, which failed there',
+      !/Next 24 hours/.test(mod.dayZoneNotification([{ ...due(q(96))[0], stage: 'lower', previousPrice: 98 }], null, out).message));
+    check('damaged setup rows are skipped', mod.dayLowOutlook({ setups: { ...setups, rows: [null, 7, ...setups.rows] } }, ['BTC'], now).BTC.setup.ends === 91.5
+      && !Object.keys(mod.dayLowOutlook({ setups: { ...setups, rows: 'x' } }, ['BTC'], now)).length);
+    const sent = [], keep = global.fetch; global.fetch = async (url, opts) => { sent.push(opts.body); return new Response('ok'); };
+    const broken = { dayZones: zones, get expectedMove() { throw new Error('damaged block'); } };
+    const count = await mod.dispatchDayZoneAlerts({ NTFY_TOPIC: 'topic', FCS_CACHE: new MockKV() }, broken, {}, iso, async () => ({ BTC: q(98) }));
+    global.fetch = keep;
+    check('a damaged block cannot cost the alert', count === 1 && sent.length === 1 && /BTC \$98\.000/.test(sent[0]) && !/Next 24 hours/.test(sent[0]), JSON.stringify(sent));
+    check('without a reading the push goes out as before', !/Next 24 hours|Setup:|undefined|NaN/.test(mod.dayZoneNotification(due(q(98))).message));
+    const nine = Object.fromEntries(['BTC', 'ETH', 'SOL', 'HYPE', 'XLM', 'XRP', 'NEAR', 'HBAR', 'ARB'].map(s => [s, { p20: 0.06, p05: 0.12, setup: { stage: 'low confirmed', ends: 0.01234 } }]));
+    const big = mod.dayZoneNotification(Object.keys(nine).map(symbol => ({ ...due(q(98))[0], symbol })), { n: 10, hits: 3, early: { n: 5, hits: 1 }, late: { n: 5, hits: 2 }, medianLowerPct: 1.2 }, nine);
+    check('nine coins falling at once, with everything said, still fit one ntfy message', new TextEncoder().encode(big.message).length < 4096, String(new TextEncoder().encode(big.message).length));
+  }
   const { DatabaseSync } = await import('node:sqlite');
   const sqlite = new DatabaseSync(':memory:');
   for (const f of ['0065_day_low_alerts', '0068_push_outbox', '0069_push_dedupe_record']) sqlite.exec(readFileSync(new URL(`./migrations/${f}.sql`, import.meta.url), 'utf8'));
@@ -2966,7 +2992,7 @@ console.log('\n== day zones: a long watch at the forecast and traded lows ==');
   };
   check('the first logged push has no record yet and says logging has started',
     await mod.dispatchDayZoneAlerts(logged, { dayZones: zones }, {}, iso, async () => ({ BTC: q(98) })) === 1
-    && /Live record of these buy pushes: logging since 2026-12-19/.test(bodies[0]) && !klineCalls.length, bodies[0]);
+    && /Live record since 2026-12-19: no day scored yet/.test(bodies[0]) && !klineCalls.length, bodies[0]);
   const row = sqlite.prepare('SELECT * FROM day_low_alerts').all();
   check('the accepted push is stored once with the price, the low so far, the forecast low and the open, delivered as it was sent',
     row.length === 2 - 1 && row[0].stage === 'at' && row[0].delivered_at === iso && row[0].outbox_id === null && row[0].price === 98 && row[0].day_low_so_far === 98 && row[0].forecast_low === 98
@@ -2983,7 +3009,7 @@ console.log('\n== day zones: a long watch at the forecast and traded lows ==');
   check('the next push scores the finished day from the venue daily candle', scored.final_low === 97 && scored.day_close === 99 && scored.scored_at === nextIso
     && klineCalls.length === 1 && /interval=1d/.test(klineCalls[0]) && /symbol=BTCUSDT/.test(klineCalls[0]), JSON.stringify(scored));
   check('and quotes the live record since the start date with the early/late split',
-    /Live record of these buy pushes since 2026-12-19: 1 of 1 within 1% of the day's final low \(from 18:00 1 of 1\); the low ended a median 0\.5% below the alert\./.test(bodies.at(-1)), bodies.at(-1));
+    /Live since 2026-12-19: 1 of 1 within 1% of the day's final low \(from 18:00 1 of 1\)\. The low typically ended 0\.5% below the alert\./.test(bodies.at(-1)), bodies.at(-1));
   const summary = mod.summarizeDayLowRecord([{ sent_at: '2026-12-20T09:00:00Z', price: 100, final_low: 99.5 }, { sent_at: '2026-12-20T10:00:00Z', price: 100, final_low: 95 },
     { sent_at: '2026-12-20T20:00:00Z', price: 100, final_low: 100 }]);
   check('the record counts within 1% of the final low and splits at 18:00 UTC',

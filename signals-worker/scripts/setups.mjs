@@ -8,6 +8,11 @@
 // 8 setup targets turned price more often than nearby prices. A setup here is a map (what confirms it, completes it, ends
 // it), never a forecast. The chance by distance alone is kept in the research ledger and is not shown.
 //
+// Kwame, 2026-12-21: "for the setups, create it like how you did with the first time ... gave me the stage, next, etc, with a
+// brief explanation of the stages. put that on the site and in the alerts." setupRows() is that table, one source for both. The
+// chance beside a step is the chance price TRADES there in 24 hours (the expected move), checked beside open setups in lab E066 on the
+// curves in use. Not the chance it closes there.
+//
 // Rules are E063's, on UTC daily closes only:
 //  - swings: a low is confirmed by the first close 10% above it, a high by the first close 10% below it;
 //  - double bottom: two lows within 3%, 10+ days apart. higher low: the second low at least 1% above the first;
@@ -95,7 +100,7 @@ export function endedToday(c) {
   const y = structureAt(c.slice(0, -1)); if (!y || y.stage === 'complete') return null;
   const now = structureAt(c), last = c.at(-1);
   if (last < y.fail) return { ...y, why: 'failed' };
-  if (now && now.first.i === y.first.i && now.neckI === y.neckI) return null;
+  if (now && sameSetup(y, now)) return null;
   return { ...y, why: y.confirmed != null && c.length - 1 - y.confirmed > SETUPS.window ? 'expired' : 'replaced' };
 }
 
@@ -131,6 +136,8 @@ export function highsAbove(c, price) {
   return swingPivots(c).piv.filter((x) => x.kind === 'H' && n - 1 - x.i <= SETUPS.highDays && x.p > price).sort((a, b) => a.p - b.p);
 }
 
+const sameSetup = (a, b) => !!b && a.first.i === b.first.i && a.neckI === b.neckI;
+
 // bars: [{ t, c, qv }] closed UTC days, oldest first, no gaps.
 export function readCoin(coin, bars) {
   const c = bars.map((b) => b.c), qv = bars.map((b) => b.qv), day = (i) => (i == null ? null : isoDay(bars[i].t));
@@ -139,7 +146,7 @@ export function readCoin(coin, bars) {
     early: day(x.early), confirmed: day(x.confirmed), complete: day(x.complete) };
   const next = (from) => { const h = highsAbove(c, Math.max(close, from))[0]; return h ? { p: h.p, day: day(h.i) } : null; };
   return { coin, source: sourceOf(coin), lastClose: isoDay(bars.at(-1).t), close, swingHigh: next(0),
-    structure: s && { ...dated(s), next: next(s.neck), distance: s.stage === 'complete' ? 1 : Math.log(close / s.fail) / Math.log(s.neck / s.fail) },
+    structure: s && { ...dated(s), isNew: s.stage === 'shape' && !sameSetup(s, structureAt(c.slice(0, -1))), next: next(s.neck), distance: s.stage === 'complete' ? 1 : Math.log(close / s.fail) / Math.log(s.neck / s.fail) },
     ended: dated(e), base: b && { ...b, broke: day(b.broke), next: next(b.hi) } };
 }
 
@@ -163,44 +170,60 @@ export function setupRecord(barsBy) {
 
 // ---- wording ----------------------------------------------------------------------------------------
 
-const md = (d) => d.slice(5);
 const usd = (x) => (x >= 1e9 ? `$${(x / 1e9).toFixed(1)}B` : x >= 1e6 ? `$${(x / 1e6).toFixed(1)}M` : `$${Math.round(x / 1e3)}K`);
 
-export function setupLines(reads, record, fmt, missing = []) {
-  const lines = [], rank = { complete: 0, 'low confirmed': 1, early: 2, shape: 3 };
-  const after = (x, floor) => {
-    const t = [`${fmt(x.measured)} (measured)`]; if (x.next && x.next.p > floor) t.push(`${fmt(x.next.p)} (${md(x.next.day)} high)`);
-    return t.join(', ');
-  };
-  for (const r of [...reads].filter((x) => x.structure).sort((a, b) => rank[a.structure.stage] - rank[b.structure.stage])) {
-    const s = r.structure, name = `${r.coin} ${s.kind}`;
-    const lows = `lows ${fmt(s.first.p)} (${md(s.first.day)}), ${fmt(s.second.p)} (${md(s.second.day)})`;
-    if (s.stage === 'complete') { lines.push(`${name}: COMPLETE ${md(s.complete)} above ${fmt(s.neck)}. Checkpoints ${after(s, s.neck)}.`); continue; }
-    const steps = [];
-    if (s.stage === 'shape') steps.push(`early ${fmt(s.earlyAt)}`);
-    if (s.stage !== 'low confirmed') steps.push(`low confirmed ${fmt(s.confirmAt)}`);
-    steps.push(`complete above ${fmt(s.neck)}`, `ends below ${fmt(s.fail)}`);
-    lines.push(`${name}: ${s.stage.toUpperCase()}${s.stage === 'shape' ? ' ONLY' : ''}, ${lows}. Next: ${steps.join(', ')}. Then ${after(s, s.neck)}.`);
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+export const shortDay = (d) => `${MON[+d.slice(5, 7) - 1]} ${+d.slice(8, 10)}`;
+const RANK = { complete: 0, 'low confirmed': 1, early: 2, shape: 3, base: 4, ended: 5 };
+
+// One row per thing in progress: { coin, stage, kind, isNew, day, steps: [{ name, price }], ends, turnover, why }.
+// `steps` are daily closes still to come. isNew = the stage was reached at the last close.
+export function setupRows(reads) {
+  const rows = [];
+  for (const r of reads) {
+    const s = r.structure, b = r.base, e = r.ended;
+    if (s) {
+      const steps = [], done = s.stage === 'complete', past = done && [s.next, { p: s.measured, target: true }].filter((x) => x && x.p > r.close).sort((x, y) => x.p - y.p)[0];
+      if (s.stage === 'shape') steps.push({ name: 'early', price: s.earlyAt });
+      // a neckline under the 10% price is passed by the same close that confirms the low
+      if (s.stage === 'shape' || (s.stage === 'early' && s.confirmAt < s.neck)) steps.push({ name: 'low confirmed', price: s.confirmAt });
+      if (s.stage === 'low confirmed') steps.push({ name: 'complete', price: s.neck });
+      else if (!done && !(s.stage === 'shape' && s.neck <= s.confirmAt)) steps.push({ name: 'complete', price: Math.max(s.neck, s.confirmAt) });
+      if (past) steps.push({ name: past.target ? 'measured move' : 'past high', price: past.p });
+      const day = { early: s.early, 'low confirmed': s.confirmed, complete: s.complete }[s.stage] || null;
+      rows.push({ coin: r.coin, stage: s.stage, kind: s.kind, isNew: s.stage === 'shape' ? s.isNew === true : day === r.lastClose, day, steps, ends: done ? null : s.fail });
+    }
+    if (b) rows.push(b.broke ? { coin: r.coin, stage: 'complete', kind: 'tight base', isNew: b.broke === r.lastClose, day: b.broke, steps: b.next ? [{ name: 'past high', price: b.next.p }] : [], ends: null }
+      : { coin: r.coin, stage: 'base', kind: 'tight base', isNew: false, day: null, steps: [{ name: 'complete', price: b.hi }], ends: null, turnover: b.turnover });
+    if (e) rows.push({ coin: r.coin, stage: 'ended', kind: e.kind, isNew: true, day: r.lastClose, steps: [], ends: e.fail, why: e.why });
   }
-  for (const r of reads.filter((x) => x.base)) {
-    const b = r.base;
-    lines.push(b.broke ? `${r.coin} tight base: BROKE OUT ${md(b.broke)} above ${fmt(b.hi)}. Checkpoints ${after(b, b.hi)}.`
-      : `${r.coin} tight base: completes above ${fmt(b.hi)} on ${usd(b.turnover)}+ turnover. Then ${after(b, b.hi)}.`);
-  }
-  for (const r of reads.filter((x) => x.ended)) {
-    const e = r.ended;
-    lines.push(`${r.coin} ${e.kind} ended: ${e.why === 'failed' ? `closed below ${fmt(e.fail)}` : e.why === 'expired' ? 'not completed in 60 days' : 'a new swing formed first'}.`);
-  }
-  const asOf = reads[0]?.lastClose;
-  const out = [`SETUPS (daily closes to ${asOf || 'n/a'}, Binance spot${reads.some((r) => r.coin === 'HYPE' && (r.structure || r.base || r.ended)) ? ', HYPE perpetual' : ''})`];
-  out.push(...(lines.length ? lines : [reads.length ? 'None building.' : 'No reading today.']));
-  if (missing.length && reads.length) out.push(`No reading for ${missing.join(', ')}.`);
-  if (record && record.confirmed) {
-    out.push(`Double bottoms since ${record.since}: ${record.confirmed} confirmed lows, ${record.complete} completed, ${record.ended} ended, ${record.open} open.` +
-      (record.scored7 ? ` Price 7 days after completing: higher in ${record.up7} of ${record.scored7}.` : ''));
-  }
-  out.push('A setup is a map, not a forecast: 0 of 11 tested setups beat similar coins, and targets did not stop price (E063).');
-  return out;
+  return rows.sort((x, y) => RANK[x.stage] - RANK[y.stage]);
+}
+
+// The stages, in the words used on the phone and the site (worker.js TM_STAGES repeats them; test-dashboard.mjs compares the two).
+export const STAGES = Object.freeze([
+  ['Shape', 'a second low is forming near or above the first.'],
+  ['Early', 'a daily close 5% above that low.'],
+  ['Low confirmed', 'a daily close 10% above it.'],
+  ['Complete', 'a daily close above the high between the two lows.'],
+  ['Tight base', '30 quiet days in a narrow range. Completes on a close above it with heavy volume.'],
+  ['Ends', 'a daily close below the lows, or no finish in 60 days.']
+].map(Object.freeze));
+export const sayChance = (p) => (!finite(p) ? '' : p < 0.01 ? 'under 1%' : p > 0.99 ? 'about 99%' : `${Math.round(100 * p)}%`);
+
+// chanceOf(coin, price) -> chance price trades there in the next 24 hours, or NaN when unknown (then no number is shown).
+export function setupLines(rows, fmt, chanceOf = () => NaN) {
+  // no number on a mark beyond a completed setup: those were reached more often than the curve says (lab E066, 14 and 19% over)
+  const at = (r, x) => { const p = r.stage === 'complete' ? '' : sayChance(chanceOf(r.coin, x.price)); return `${fmt(x.price)}${p ? ` (${p})` : ''}`; };
+  return rows.map((r) => {
+    if (r.stage === 'ended') return `${r.coin} ended: ${r.why === 'failed' ? `closed below ${fmt(r.ends)}` : r.why === 'expired' ? 'not finished in 60 days' : 'a new swing formed first'}.`;
+    if (r.stage === 'base') return `${r.coin} tight base. Completes above ${at(r, r.steps[0])} with ${usd(r.turnover)}+ traded that day.`;
+    if (r.stage === 'complete') return `${r.coin} ${r.kind === 'tight base' ? 'tight base ' : ''}complete ${r.isNew ? '(new)' : `since ${shortDay(r.day)}`}.` +
+      (r.steps[0] ? ` Next ${r.steps[0].name} ${at(r, r.steps[0])}.` : '');
+    const say = { early: 'early at', 'low confirmed': 'low confirmed at', complete: 'completes above' };
+    const t = r.steps.map((x) => `${say[x.name]} ${at(r, x)}`).join(', ');
+    return `${r.coin} ${r.stage}${r.isNew ? ' (new)' : ''}. ${t[0].toUpperCase()}${t.slice(1)}. Ends below ${fmt(r.ends)}.`;
+  });
 }
 
 // ---- data -------------------------------------------------------------------------------------------
@@ -208,27 +231,41 @@ export function setupLines(reads, record, fmt, missing = []) {
 const kl = (x) => ({ t: +x[0], c: +x[4], qv: +x[7], T: +x[6] });
 
 // Every closed daily bar since listing: the tight-base rule compares against the coin's whole history.
-export async function loadBars(coin, fetchJson, now) {
-  const base = sourceOf(coin) === 'binance-perp' ? 'https://fapi.binance.com/fapi/v1/klines' : 'https://data-api.binance.vision/api/v3/klines';
+// hyperliquid: used for a perpetual when Binance futures refuses the caller (GitHub's runners), over the same dates.
+export async function loadBars(coin, fetchJson, now, { hyperliquid = null } = {}) {
+  const perp = sourceOf(coin) === 'binance-perp', base = perp ? 'https://fapi.binance.com/fapi/v1/klines' : 'https://data-api.binance.vision/api/v3/klines';
   let all = [], end = '';
-  for (let page = 0; page < 8; page++) {
-    const k = (await fetchJson(`${base}?symbol=${coin}USDT&interval=1d&limit=1000${end}`)).map(kl);
-    all = [...k, ...all];
-    if (k.length < 1000) break;
-    end = `&endTime=${k[0].t - 1}`;
-  }
+  try {
+    for (let page = 0; page < 8; page++) {
+      const k = (await fetchJson(`${base}?symbol=${coin}USDT&interval=1d&limit=1000${end}`)).map(kl);
+      all = [...k, ...all];
+      if (k.length < 1000) break;
+      end = `&endTime=${k[0].t - 1}`;
+    }
+  } catch (e) { if (!perp || !hyperliquid) throw e; all = await hyperliquid(coin, PERP_SINCE[coin] ?? 0, now); }
   const bars = all.filter((x) => x.T < now), today = isoDay(now);
   if (!bars.length || isoDay(bars.at(-1).t + DAY) !== today) throw new Error('daily bars not up to the close');
   if (bars.length < SETUPS.minBars || bars.some((x, i) => !(x.c > 0) || !(x.qv >= 0) || (i && x.t !== bars[i - 1].t + DAY))) throw new Error('incomplete daily history');
   return bars;
 }
+async function publicJson(url) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+const PERP_SINCE = { HYPE: Date.parse('2025-05-30T00:00:00Z') };         // first Binance perpetual day, so both venues judge the same history
+export async function hyperliquidDaily(coin, startMs, endMs, fetcher = fetch) {
+  const res = await fetcher('https://api.hyperliquid.xyz/info', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(15_000),
+    body: JSON.stringify({ type: 'candleSnapshot', req: { coin, interval: '1d', startTime: startMs, endTime: endMs } }) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()).map((k) => ({ t: +k.t, c: +k.c, qv: +k.v * +k.c, T: +k.t + DAY - 1 }));
+}
 
-// The whole section. Never throws and never takes longer than `budgetMs`: the levels card goes out with or without it.
-export async function setupSection({ fetchJson, fmt, now, log = () => {}, coins = SETUP_COINS, budgetMs = 60_000 }) {
+async function readAll({ fetchJson, now, log, coins, budgetMs, hyperliquid }) {
   const barsBy = {}, failed = {};
   let timer;
   const work = Promise.all(coins.map(async (coin) => {
-    try { barsBy[coin] = await loadBars(coin, fetchJson, now); } catch (e) { failed[coin] = e.message || String(e); }
+    try { barsBy[coin] = await loadBars(coin, fetchJson, now, { hyperliquid }); } catch (e) { failed[coin] = e.message || String(e); }
   }));
   await Promise.race([work, new Promise((r) => { timer = setTimeout(r, budgetMs); })]);
   clearTimeout(timer);
@@ -239,6 +276,27 @@ export async function setupSection({ fetchJson, fmt, now, log = () => {}, coins 
       reads.push(readCoin(coin, got[coin]));
     } catch (e) { missing.push(coin); log(`setups ${coin} failed: ${e.message || e}`); }
   }
-  const record = setupRecord(got);
-  return { reads, missing, record, lines: setupLines(reads, record, fmt, missing) };
+  return { got, reads, missing };
+}
+
+// The phone's setups. Never throws and never takes longer than `budgetMs`: the daily message goes out with or without them.
+// chanceFrom(closes) -> (price) => chance; the caller supplies the method, so this file has none of its own.
+export async function setupSection({ fetchJson, fmt, now, log = () => {}, coins = SETUP_COINS, budgetMs = 60_000, chanceFrom = null }) {
+  const { got, reads, missing } = await readAll({ fetchJson, now, log, coins, budgetMs });
+  const rows = setupRows(reads), by = {};
+  const chanceOf = (coin, price) => {
+    if (!chanceFrom || !got[coin]) return NaN;
+    try { return (by[coin] ||= chanceFrom(got[coin].map((b) => b.c)))(price); } catch { return NaN; }
+  };
+  return { reads, missing, record: setupRecord(got), rows, lines: setupLines(rows, fmt, chanceOf) };
+}
+
+// The site's block, built hourly. Stages change only at the daily close, so a coin already read for that close is kept.
+export const SETUPS_BLOCK = 'setups-block-v1';
+export async function buildSetups(now = Date.now(), { previous = null, fetchJson = publicJson, hyperliquid = hyperliquidDaily, coins = SETUP_COINS, log = console.warn, budgetMs = 40_000 } = {}) {
+  const asOf = isoDay(now - DAY), old = previous?.version === SETUPS_BLOCK && previous.asOf === asOf ? previous : null;
+  const have = new Set(old?.coins || []), need = coins.filter((c) => !have.has(c));
+  const { reads, missing } = need.length ? await readAll({ fetchJson, now, log, coins: need, budgetMs, hyperliquid }) : { reads: [], missing: [] };
+  const rows = [...(old?.rows || []).filter((r) => have.has(r.coin)), ...setupRows(reads)];
+  return { version: SETUPS_BLOCK, asOf, coins: coins.filter((c) => !missing.includes(c)), missing, rows: rows.sort((x, y) => RANK[x.stage] - RANK[y.stage]) };
 }

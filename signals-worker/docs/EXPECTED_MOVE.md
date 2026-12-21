@@ -5,6 +5,7 @@ How far a coin is likely to trade from here in the next 4 and 24 hours, and the 
 - Code: `scripts/expected-move.mjs`. Frozen numbers: `scripts/expected-move-evidence.json` (lab E064, fitted on data to 2023-12-31 only).
 - Payload: `expectedMove` on `/signals/api/signals`, rebuilt by every Signals Refresh run.
 - Phone: the daily levels card keeps its own method (E059). It scores this one silently beside it, in `shadow24-YYYY-MM.ndjson` on the host. Nothing is switched until this method wins on new days and Kwame decides. The card's "1 day in 20" move comes from the card's own method.
+- Where it is shown first: Today's map on the Overview, the daily phone message and the Buy watch push. See `TODAYS_MAP.md`.
 
 ## How it is worked out
 

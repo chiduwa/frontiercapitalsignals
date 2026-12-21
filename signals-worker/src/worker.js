@@ -7519,11 +7519,29 @@ const DAY_ZONE_PUSH_ORDER = { lower: 0, at: 1, near: 2, top: 3 };
 const DAY_ZONE_MEDIAN_GAP = { near: [3.1, 1.15], at: [2.61, 0.95], lower: [2.07, 1.37] };
 const DAY_ZONE_MEDIAN_GAP_BY_COIN = { NEAR: { near: [3.58, 0.58], at: [2.95, 0.77], lower: [3.4, 3.06] } };
 
+// How much lower from a busy fall (lab E066). The usual 1-in-20 price was reached 8.7% of the time after falls like these, so they have
+// their own two numbers, measured on 2020-23 with a scale two hours old, as here: on 2024-26 (4,210 falls, 14 coins) the prices were
+// reached 21.1% and 5.4% of the time within 24 hours. That test is the first fall of a day: after a second, lower alert they were reached
+// 29% and 8% of the time (Codex's replay, 189 cases), so a "lower" push does not carry them. In units of payload.expectedMove's one-day scale; unused once that is over 3 hours old.
+export const FALL_MOVE = Object.freeze({ p20: 1.49, p05: 3.11, maxAgeMs: 3 * 3600_000 });
+export function dayLowOutlook(payload, symbols, nowIso) {
+  const out = {}, now = Date.parse(nowIso), su = payload?.setups, closed = new Date(now - ZONE_DAY_MS).toISOString().slice(0, 10);
+  for (const symbol of symbols) {
+    const c = payload?.expectedMove?.bySymbol?.[symbol], age = now - Date.parse(c?.asOf), o = {};
+    if (c?.scale24 > 0 && age >= 0 && age < FALL_MOVE.maxAgeMs) { o.p20 = FALL_MOVE.p20 * c.scale24; o.p05 = FALL_MOVE.p05 * c.scale24; }
+    const r = su?.asOf === closed && Array.isArray(su.rows) ? su.rows.find(x => x?.coin === symbol && ['shape', 'early', 'low confirmed'].includes(x.stage) && x.ends > 0) : null;
+    if (r) o.setup = { stage: r.stage, ends: r.ends };
+    if (Object.keys(o).length) out[symbol] = o;
+  }
+  return out;
+}
+
 // The low-side wording (Kwame 2026-12-19: "basically alert to buy near lows.
 // say low for the day or something like that"). Every low push is near the
 // lowest price traded so far today, so the title says that; whether it stays
 // the day's low is what the replay odds and the live record answer.
-export function dayZoneNotification(due, record = null) {
+// `outlook` (dayLowOutlook) adds how much lower it could trade from here, on the site's expected move.
+export function dayZoneNotification(due, record = null, outlook = {}) {
   if (!due?.length) return null;
   const kind = d => d.side === 'top' ? 'top' : d.stage;
   due = due.slice().sort((a, b) => DAY_ZONE_PUSH_ORDER[kind(a)] - DAY_ZONE_PUSH_ORDER[kind(b)] || a.symbol.localeCompare(b.symbol));
@@ -7547,6 +7565,7 @@ export function dayZoneNotification(due, record = null) {
     title = `Buy watch: ${parts.join(' | ')}${tops.length ? ` | Forecast top: ${syms(tops)}` : ''}`;
   }
   const pct = x => `${x >= 0 ? '+' : ''}${x.toFixed(2)}%`;
+  const br = due.length <= 2 ? '\n' : ' ';                    // one fact per line while there is room on the phone
   // Both the pooled replay and NEAR's separate replay used Binance spot.
   const gapTable = d => d.source !== 'binance-spot' ? null
     : DAY_ZONE_MEDIAN_GAP_BY_COIN[d.symbol] || (DAY_ZONE_REPLAY_COINS.has(d.symbol) ? DAY_ZONE_MEDIAN_GAP : null);
@@ -7558,16 +7577,16 @@ export function dayZoneNotification(due, record = null) {
       const volume = d.volumeRatio != null ? ` Volume so far ${d.volumeRatio.toFixed(1)}x normal for the time of day (${d.volumeGroup}).` : '';
       return `${d.symbol} ${zonePrice(d.price)} at or above today's forecast top ${zonePrice(d.level)} (${pct(d.movePct)} from the 00:00 UTC open${widened}).${volume} Past cases like this went a median ${further(ev.furtherMedian)} further, 1 in 4 beyond ${further(ev.furtherP75)}, and closed the day back below the level ${Math.round(ev.backInside * 100)}% of the time.`;
     }
-    const gap = ((d.price / d.dayLow - 1) * 100).toFixed(2);
-    const delta = (d.price / d.level - 1) * 100;
-    const location = delta === 0 ? 'at' : `${Math.abs(delta).toFixed(2)}% ${delta > 0 ? 'above' : 'below'}`;
-    const earlier = d.previousPrice ? ` Previous alert ${zonePrice(d.previousPrice)}.` : '';
-    const activity = [d.dayRatio >= BUSY_DAY_VOLUME && `volume today ${d.dayRatio.toFixed(1)}x normal for the time of day`, d.hourRatio >= BUSY_HOUR_VOLUME && `hour volume ${d.hourRatio.toFixed(1)}x normal`].filter(Boolean).join(', ');
-    const venue = d.source === 'hyperliquid-perp' ? 'Hyperliquid perp' : 'Binance spot';
+    const earlier = d.previousPrice ? `${br}Previous alert ${zonePrice(d.previousPrice)}.` : '';
+    const busy = d.dayRatio >= BUSY_DAY_VOLUME ? `${d.dayRatio.toFixed(1)}x normal volume` : `${d.hourRatio.toFixed(1)}x normal volume this hour`;
+    const venue = d.source === 'hyperliquid-perp' ? ' (Hyperliquid)' : '';
     const table = gapTable(d);
     const g = table && table[d.stage] ? table[d.stage][w] : null;
-    const second = g ? ` Typical low ${zonePrice(d.price / (1 + g / 100))} (2025 replay, ${(100 - 100 / (1 + g / 100)).toFixed(1)}% below alert).` : '';
-    return `${d.symbol} ${zonePrice(d.price)}, ${location} today's forecast low ${zonePrice(d.level)} (${pct(d.movePct)} from the 00:00 UTC open). UTC low so far ${zonePrice(d.dayLow)}, price ${gap}% above it.${earlier} Busy: ${activity}. ${venue}.${second}`;
+    const typical = g ? `${br}Typical final low today ${zonePrice(d.price / (1 + g / 100))} (2025 tests).` : '';
+    const o = outlook[d.symbol];
+    const next = d.stage !== 'lower' && o && o.p20 > 0 && o.p05 > 0 ? `${br}Next 24 hours: below ${zonePrice(d.price * Math.exp(-o.p20))} about 1 time in 5, below ${zonePrice(d.price * Math.exp(-o.p05))} about 1 in 20.` : '';
+    const setup = o?.setup ? `${br}Setup: ${o.setup.stage}, ends on a daily close below ${zonePrice(o.setup.ends)}.` : '';
+    return `${d.symbol} ${zonePrice(d.price)}${venue}, ${pct(d.movePct)} today on ${busy}.${br}Low so far ${zonePrice(d.dayLow)}, forecast low ${zonePrice(d.level)}.${earlier}${typical}${next}${setup}`;
   });
   const lows = lowRows.length > 0;
   if (lows) {
@@ -7576,16 +7595,15 @@ export function dayZoneNotification(due, record = null) {
       const [hits, n] = table[k][w];
       return `${labels[k]} ${Math.round(100 * hits / n)}% (${hits}/${n})`;
     });
-    const when = `${late ? 'from' : 'before'} 18:00 UTC`;
     const pooled = history(DAY_ZONE_CLOSE_TO_LOW, spotLows.filter(d => DAY_ZONE_REPLAY_COINS.has(d.symbol)));
-    if (pooled.length) lines.push(`Within 1% of the final UTC low in the 2025 five-minute replay (7 Binance spot coins excluding HYPE, ${when}): ${pooled.join(', ')}.`);
+    const tested = [pooled.length && pooled.join(', ')];
     for (const [coin, table] of Object.entries(DAY_ZONE_CLOSE_TO_LOW_BY_COIN)) {
       const own = history(table, spotLows.filter(d => d.symbol === coin));
-      if (own.length) lines.push(`${coin} alone in the same 2025 replay (${when}): ${own.join(', ')} within 1% of the final UTC low.`);
+      if (own.length) tested.push(`${coin} alone ${own.join(', ')}`);
     }
+    if (tested.some(Boolean)) lines.push(`Within 1% of the day's final low in 2025 tests (${late ? 'from' : 'before'} 18:00 UTC): ${tested.filter(Boolean).join('; ')}.`);
     if (record) lines.push(dayLowRecordLine(record));
-    const observed = lowRows[0].checkedAt;
-    lines.push(`Checked ${observed.slice(0, 10)} ${observed.slice(11, 16)} UTC. The day can still go lower, or the low may already be in. This is not a bottom call. Not financial advice.`);
+    lines.push(`Checked ${lowRows[0].checkedAt.slice(11, 16)} UTC. It can still go lower. Not a bottom call, not financial advice.`);
   }
   if (tops.length) {
     const t = DAY_ZONE_EVIDENCE.top;
@@ -7609,10 +7627,10 @@ export const DAY_LOW_RECORD_SINCE = '2026-12-19';
 const DAY_LOW_SCORE_BATCH = 20;
 
 export function dayLowRecordLine(record) {
-  if (!record?.n) return `Live record of these buy pushes: logging since ${DAY_LOW_RECORD_SINCE}; each is scored after its UTC day ends.`;
+  if (!record?.n) return `Live record since ${DAY_LOW_RECORD_SINCE}: no day scored yet.`;
   const part = (r, label) => r.n ? `${label} ${r.hits} of ${r.n}` : null;
   const split = [part(record.early, 'before 18:00 UTC'), part(record.late, 'from 18:00')].filter(Boolean).join(', ');
-  return `Live record of these buy pushes since ${DAY_LOW_RECORD_SINCE}: ${record.hits} of ${record.n} within 1% of the day's final low (${split}); the low ended a median ${record.medianLowerPct.toFixed(1)}% below the alert.`;
+  return `Live since ${DAY_LOW_RECORD_SINCE}: ${record.hits} of ${record.n} within 1% of the day's final low (${split}). The low typically ended ${record.medianLowerPct.toFixed(1)}% below the alert.`;
 }
 
 export function summarizeDayLowRecord(rows) {
@@ -7726,7 +7744,10 @@ export async function dispatchDayZoneAlerts(env, cached, live, nowIso, loadQuote
       record = await loadDayLowRecord(env.FCS_DB);
     } catch (error) { console.error('Day-low record unavailable:', error.message); }
   }
-  const n = dayZoneNotification(due, record);
+  let outlook = {};                                             // extra context only: a bad block must never cost the alert
+  try { outlook = dayLowOutlook(cached, due.filter(d => d.side === 'bottom').map(d => d.symbol), nowIso); }
+  catch (error) { console.error('Buy watch outlook unavailable:', error.message); }
+  const n = dayZoneNotification(due, record, outlook);
   const pushed = await sendPush(env, { ...n, click: 'https://frontiercapitalsignals.com/signals/' }, nowIso,
     { key: `day-zone|${zones.date}|${due.flatMap(d => d.claims).sort().join(',')}` });
   if (!pushed) return 0;
@@ -8501,6 +8522,40 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
     .mt-xaxis .mt-x-end{display:none}
     .mt-plot{grid-template-columns:minmax(0,1fr) 54px}
   }
+  /* Today's map: one line per coin on a laptop, a small block per coin on a phone */
+  #todaysMap:not(:empty){margin:0 0 18px}
+  .tm-table{width:100%;border-collapse:collapse;font-family:var(--mono);font-size:12px}
+  .tm-table th,.tm-table td{padding:9px 14px 9px 0;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;white-space:nowrap}
+  .tm-table thead th{font:500 10.5px/1.4 var(--disp);color:var(--muted);letter-spacing:.02em}
+  .tm-table tbody th{font-weight:600;color:var(--paper);font-size:13px}
+  .tm-table tbody th span{font-weight:400;margin-left:8px;color:var(--muted);font-size:12px}
+  .tm-table tbody tr:last-child th,.tm-table tbody tr:last-child td{border-bottom:none}
+  .tm-table td.tm-next{white-space:normal;width:48%}
+  .tm-step{display:inline-block;margin-right:14px}.tm-step b{font-weight:600;color:var(--paper)}
+  .tm-step i{font-style:normal;color:#bad7ee}.tm-ends{display:inline-block}.tm-ends,.tm-none{color:var(--muted)}
+  .tm-stage{font:500 12px/1.4 var(--disp);color:var(--paper)}.tm-new{color:var(--amber);font-size:10px;margin-left:5px}
+  .tm-pips{display:inline-flex;gap:3px;margin-right:8px;vertical-align:1px}.tm-pips i{width:6px;height:6px;border-radius:50%;background:#2f3a52}.tm-pips i.on{background:var(--amber)}
+  .tm-body{padding:0 20px 16px}
+  .tm-cap{margin:0 0 8px;color:var(--muted);font:400 12px/1.6 var(--disp)}
+  .tm-foot{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center;margin-top:10px}
+  .tm-foot button{background:none;border:1px solid var(--line);border-radius:6px;color:#bad7ee;font:500 12px var(--disp);padding:8px 12px;min-height:36px;cursor:pointer}
+  .tm-foot a{color:#bad7ee;font:500 12px var(--disp);text-decoration:underline}
+  .tm-stages dl{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;margin:8px 0;font:400 12px/1.55 var(--disp);color:var(--muted)}
+  .tm-stages dt{color:var(--paper);font-weight:500}.tm-stages dd{margin:0}
+  .tm-table tr[data-tm-more]{display:none}.tm-table.tm-all tr[data-tm-more]{display:table-row}
+  @media(max-width:760px){
+    .tm-body{padding:0 14px 12px}
+    .tm-table{display:block}.tm-table thead{display:none}.tm-table tbody{display:block;padding:0}
+    .tm-table tbody tr,.tm-table.tm-all tbody tr[data-tm-more]{display:grid;grid-template-columns:1fr auto;gap:2px 10px;padding:9px 0;margin:0;border:0;border-bottom:1px solid var(--line);border-radius:0;background:none}
+    .tm-table tbody tr[data-tm-more]{display:none}
+    .tm-table tbody tr:last-child{border-bottom:0}
+    .tm-table tbody th,.tm-table tbody td{display:block;border:0;padding:0}
+    .tm-table tbody td::before{display:none}
+    .tm-table tbody td.tm-range{text-align:right;align-self:center}
+    .tm-table tbody td.tm-setup,.tm-table tbody td.tm-next{grid-column:1/-1;width:auto}
+    .tm-table tbody td.tm-idle{display:none}
+    .tm-step,.tm-ends{display:block;margin:0}
+  }
   .dashboard-empty,.dashboard-loading{border:1px dashed var(--line);border-radius:10px;padding:24px;color:var(--muted);font-size:13px;grid-column:1/-1}
   .boards{margin-bottom:0}.boards:empty{display:none}
   .zone{gap:14px;margin-bottom:26px}.zone-head{margin:10px 0 14px}.zone-head h2{font-size:10px;letter-spacing:.12em}.zone-head .zn{font-size:9px;letter-spacing:.06em}
@@ -8707,6 +8762,7 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
     </div>
     <section data-dashboard-view="overview" aria-label="Dashboard overview">
       <div class="overview" id="overview" aria-label="Market overview"></div>
+      <div id="todaysMap"></div>
       <div id="dashboardInsights" class="dashboard-insights"><div class="dashboard-loading" role="status">Loading market measurements…</div></div>
     </section>
     <section class="intraday" id="intraday" data-dashboard-view="intraday" aria-label="Measured scalp context" hidden></section>
@@ -9558,6 +9614,73 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
       +(r&&lo&&hi?'<p><b>Record.</b> Tested on available hourly perpetual prices for 14 coins from January 2024 through December 19, 2026. Live prices use spot data, so touch rates can differ. The 1 day in 5 prices were reached '+pct(r.low20)+' of the time below and '+pct(r.high20)+' above (coin by coin, '+pct(Math.min(lo.low20,lo.high20))+' to '+pct(Math.max(hi.low20,hi.high20))+'). The 1 day in 20 prices: '+pct(r.low05)+' and '+pct(r.high05)+'.</p>':'')
       +'<p><b>Why hourly prices?</b> No alternative daily close passed the test. The hourly model combines volatility over the last 24 hours, 7 days and 30 days. In hourly tests on 13 established coins it reduced average 24-hour range forecast loss by about 3% versus a model using midnight volatility. Research only. Live source is '+esc(em.source||'Binance spot')+'.</p></details>'
       +PANEL_END;
+  }
+  // Today's map (Kwame 2026-12-21): per coin the price, the low and high it
+  // reaches about 1 day in 5, the bullish setup in progress and what moves it on.
+  // The range and the chances are the expected move above; the stages come from
+  // payload.setups (scripts/setups.mjs) and change only at the 00:00 UTC close.
+  // Old or missing numbers are left out and said so, never guessed.
+  var TM_ORDER=['XLM','NEAR','BTC','ETH','SOL','XRP','HBAR','ARB','HYPE','BNB','TRX','ZEC','DOGE','LINK'],TM_MAIN=9,tmAll=false,tmTimer;
+  var TM_STEP={early:'Early at','low confirmed':'Low confirmed at',complete:'Completes above','past high':'Next past high','measured move':'Next measured move'};
+  var TM_STAGES=[
+    ['Shape','a second low is forming near or above the first.'],
+    ['Early','a daily close 5% above that low.'],
+    ['Low confirmed','a daily close 10% above it.'],
+    ['Complete','a daily close above the high between the two lows.'],
+    ['Tight base','30 quiet days in a narrow range. Completes on a close above it with heavy volume.'],
+    ['Ends','a daily close below the lows, or no finish in 60 days.']];
+  function tmDay(s){ return new Date(s+'T00:00:00Z').toLocaleDateString('en-US',{month:'short',day:'numeric',timeZone:'UTC'}); }
+  function renderTodaysMap(em,su){
+    clearTimeout(tmTimer);
+    var el=$('todaysMap'); if(!el) return;
+    var curve=em&&em.bySymbol&&em.curves&&emCurves(em.curves['24'])?em.curves['24']:null;
+    var closed=su&&Array.isArray(su.rows)?Date.now()-(Date.parse(su.asOf+'T00:00:00Z')+864e5):NaN,fresh=closed>=0&&closed<27*36e5,lastClose=closed<864e5;
+    var rowsOf={}; if(fresh) su.rows.forEach(function(r){ if(r&&typeof r.coin==='string'&&Array.isArray(r.steps)) (rowsOf[r.coin]=rowsOf[r.coin]||[]).push(r); });
+    function move(s){ var c=curve&&em.bySymbol[s]; return c&&num(c.ref)&&c.ref>0&&num(c.scale24)&&c.scale24>0&&!emStale(c)?c:null; }
+    var coins=TM_ORDER.filter(function(s){return move(s)||rowsOf[s];});
+    var head={id:'todaysMap',tone:'timing',open:true,eyebrow:'NEXT 24 HOURS',title:'Today\u2019s map'};
+    if(!coins.length){ head.meta='<span class="amber-t">UNAVAILABLE</span>'; el.innerHTML=panelStart(head)+'<div class="tm-body"><p class="tm-cap" data-tm-empty>Price levels and setups are unavailable in this update.</p></div>'+PANEL_END; wirePanels(el); return; }
+    var asOf=0,more=0,until=fresh?[(lastClose?864e5:27*36e5)-closed]:[];
+    var html=coins.map(function(s){
+      var c=move(s),list=rowsOf[s]||[],hide=TM_ORDER.indexOf(s)>=TM_MAIN&&!list.length; if(hide) more++;
+      if(c){ asOf=Math.max(asOf,Date.parse(c.asOf)); until.push(Date.parse(c.asOf)+EM_STALE_MS-Date.now()); }
+      var range=c?emPrice(c.ref*Math.exp(-emZ(curve.low,0.2)*c.scale24))+' to '+emPrice(c.ref*Math.exp(emZ(curve.high,0.2)*c.scale24)):'<span class="amber-t">no fresh price</span>';
+      // no chance on a mark beyond a completed setup: those were reached more often than the curve says (lab E066)
+      function step(x,base,done){
+        if(!x||!num(x.price)||!(x.price>0)) return '';
+        var tail=!c||(done&&x.price>c.ref)?'':x.price===c.ref?' <i>at it now</i>':x.price<c.ref?' <i>trading above it</i>':' <i>'+emSay(emChance(Math.log(x.price/c.ref)/c.scale24,curve.high))+' chance</i>';
+        return '<span class="tm-step">'+(base?'Tight base completes above':TM_STEP[x.name]||esc(x.name))+' <b>'+emPrice(x.price)+'</b>'+tail+'</span>';
+      }
+      var stage=list.map(function(r){
+        var n={shape:1,early:2,'low confirmed':3,complete:4}[r.stage]||0,pips='';
+        if(n&&r.kind!=='tight base'){ for(var i=1;i<=4;i++) pips+='<i'+(i<=n?' class="on"':'')+'></i>'; pips='<span class="tm-pips" aria-hidden="true">'+pips+'</span>'; }
+        var name=r.stage==='base'?'Tight base':r.kind==='tight base'?'Tight base complete':String(r.stage).charAt(0).toUpperCase()+String(r.stage).slice(1);
+        return '<div class="tm-stage" data-tm-stage="'+esc(r.stage)+'">'+pips+esc(name)+(r.isNew&&lastClose?'<span class="tm-new">NEW</span>':'')+'</div>';
+      }).join('');
+      var next=list.map(function(r){
+        var out=r.steps.map(function(x){return step(x,r.stage==='base'&&list.length>1,r.stage==='complete');}).join('');
+        if(r.stage==='ended') out='<span class="tm-ends">'+(r.why==='failed'?'Closed below '+emPrice(r.ends):r.why==='expired'?'Not finished in 60 days':'A new swing formed first')+'</span>';
+        else if(r.stage==='complete'&&r.day) out='<span class="tm-step tm-ends">Since '+tmDay(r.day)+'</span>'+out;
+        else if(num(r.ends)) out+='<span class="tm-ends">Ends below '+emPrice(r.ends)+(c&&c.ref<r.ends?' (trading below it)':'')+'</span>';
+        return '<div>'+out+'</div>';
+      }).join('');
+      return '<tr data-tm="'+esc(s)+'"'+(hide?' data-tm-more':'')+'><th scope="row">'+esc(s)+(c?'<span>'+emPrice(c.ref)+'</span>':'')+'</th>'
+        +'<td class="tm-range">'+range+'</td>'
+        +'<td class="tm-setup'+(list.length?'':' tm-idle')+'">'+(stage||'<span class="tm-none">'+(fresh&&(su.coins||[]).indexOf(s)>=0?'none':'no reading')+'</span>')+'</td>'
+        +'<td class="tm-next'+(list.length?'':' tm-idle')+'">'+next+'</td></tr>';
+    }).join('');
+    head.meta=(asOf?'PRICES AT '+utcStamp(new Date(asOf)):'<span class="amber-t">NO FRESH PRICES</span>')+(!fresh?' &middot; <span class="amber-t">SETUPS NOT UPDATED</span>':!lastClose?' &middot; <span class="amber-t">SETUPS AT THE '+esc(tmDay(su.asOf).toUpperCase())+' CLOSE</span>':'');
+    el.innerHTML=panelStart(head)
+      +'<div class="tm-body"><p class="tm-cap">Each low and each high is reached about 1 day in 5. A % is the chance price trades there in 24 hours, not that it closes there.</p>'
+      +'<table class="tm-table'+(tmAll?' tm-all':'')+'" aria-label="Today\u2019s map by coin"><thead><tr><th scope="col">Coin and price</th><th scope="col">Low and high, next 24 h</th><th scope="col">Setup stage</th><th scope="col">Next step</th></tr></thead><tbody>'+html+'</tbody></table>'
+      +'<div class="tm-foot">'+(more?'<button type="button" id="tmMore" aria-expanded="'+tmAll+'">'+(tmAll?'Show fewer coins':'Show '+more+' more coins')+'</button>':'')+'<a href="#panel-expectedMove">Check any price</a></div>'
+      +'<details class="rc-method tm-stages"'+(window.innerWidth>760?' open':'')+'><summary>What the stages mean</summary><dl>'+TM_STAGES.map(function(x){return '<dt>'+x[0]+'</dt><dd>'+x[1]+'</dd>';}).join('')+'</dl>'
+      +'<p>Only the 00:00 UTC close counts. A setup is a map, not a forecast: none of 11 tested setups beat similar coins. The size of the next move has been easiest to forecast on NEAR, by a small margin.</p></details></div>'
+      +PANEL_END;
+    wirePanels(el);
+    // a page left open, or refreshes that fail: draw again when the next price or setup goes out of date
+    if(until.length) tmTimer=setTimeout(function(){ renderTodaysMap(em,su); },Math.max(1000,Math.min.apply(null,until)+500));
+    var b=$('tmMore'); if(b) b.addEventListener('click',function(){ tmAll=!tmAll; el.querySelector('.tm-table').classList.toggle('tm-all',tmAll); b.setAttribute('aria-expanded',String(tmAll)); b.textContent=tmAll?'Show fewer coins':'Show '+more+' more coins'; });
   }
   function wireExpectedMove(em){
     clearTimeout(emExpiryTimer);
@@ -11078,7 +11201,7 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
         // mutation-testing test-dashboard.mjs, which is exactly the class of
         // bug that suite exists to make impossible to ship quietly.
         try{
-          var snapshot=Object.assign({},d,{overview:priceOverview(d)}); renderStatus(d); renderOverview(snapshot.overview); renderDashboard(snapshot); renderBoards(d); applyScreenFilters(); if(state.live) applyLivePrices(state.live,true); renderTrackRecord(d); renderMarketContext(d); renderQuantResearch(d); syncDashboardHash(false);
+          var snapshot=Object.assign({},d,{overview:priceOverview(d)}); renderStatus(d); renderOverview(snapshot.overview); renderTodaysMap(d.expectedMove,d.setups); renderDashboard(snapshot); renderBoards(d); applyScreenFilters(); if(state.live) applyLivePrices(state.live,true); renderTrackRecord(d); renderMarketContext(d); renderQuantResearch(d); syncDashboardHash(false);
         }catch(renderError){
           var detail=String((renderError&&renderError.message)||renderError).slice(0,200);
           pushEvent('signals_render_error',{error_detail:detail});

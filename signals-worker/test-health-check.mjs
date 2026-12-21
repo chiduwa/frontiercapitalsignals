@@ -29,6 +29,7 @@ function healthy(overrides = {}) {
     modelTournament: { asOf: '2026-09-13' },
     dayZones: { date: '2026-09-15', bySymbol: Object.fromEntries('ABCDEFGHI'.split('').map((s) => [s, {}])) },
     expectedMove: { missing: [], bySymbol: Object.fromEntries('ABCDEFGHIJKLMN'.split('').map((s) => [s, { asOf: ago(H) }])) },
+    setups: { asOf: new Date(Date.parse(ago(0.5 * H)) - 24 * H).toISOString().slice(0, 10), coins: 'ABCDEFGHIJKLMN'.split(''), missing: [], rows: [] },
     ...overrides
   };
 }
@@ -493,7 +494,9 @@ assert.deepEqual(notOk(healthy({ modelTournament: { asOf: '2026-09-10' } })), ['
 assert.deepEqual(notOk(healthy({ modelTournament: { status: 'unavailable' } })), ['tournament-inputs']);
 assert.deepEqual(notOk(healthy({ dayZones: { ...healthy().dayZones, date: '2026-09-14' } })), ['day-zones-today']);
 assert.deepEqual(notOk(healthy({ dayZones: { date: '2026-09-15', bySymbol: {} } })), ['day-zones-today'], "today's date on an empty table is not a table");
-assert.deepEqual(notOk(healthy({ dayZones: undefined, expectedMove: undefined })), ['day-zones-today', 'expected-move-inputs'], 'a block that failed to build is named');
+assert.deepEqual(notOk(healthy({ dayZones: undefined, expectedMove: undefined, setups: undefined })), ['day-zones-today', 'expected-move-inputs', 'setups-today'], 'a block that failed to build is named');
+assert.deepEqual(notOk(healthy({ setups: { ...healthy().setups, asOf: '2020-01-01' } })), ['setups-today'], 'setups from an older close');
+assert.deepEqual(notOk(healthy({ setups: { ...healthy().setups, coins: ['A'], missing: ['B'] } })), ['setups-today'], 'setups for too few coins');
 const old = healthy().expectedMove; for (const c of 'ABC') old.bySymbol[c] = { asOf: ago(9 * H) };
 assert.deepEqual(notOk(healthy({ expectedMove: old })), ['expected-move-inputs']);
 assert.match(checkPayload(healthy({ expectedMove: old }), NOW).find((c) => c.id === 'expected-move-inputs').detail, /current for 11 coins.*A, B, C/);

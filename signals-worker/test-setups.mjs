@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { SETUPS, SETUP_COINS, structureAt, endedToday, tightBase, readCoin, setupRecord, setupLines, setupSection, loadBars } from './scripts/setups.mjs';
+import { SETUPS, SETUP_COINS, structureAt, endedToday, tightBase, readCoin, setupRecord, setupRows, setupLines, setupSection, loadBars, buildSetups, STAGES, SETUPS_BLOCK } from './scripts/setups.mjs';
 
 const DAY = 86_400_000, T0 = Date.parse('2026-06-01T00:00:00Z');
 const near = (a, b, tol = 1e-9) => assert.ok(Math.abs(a / b - 1) < tol, `${a} vs ${b}`);
@@ -93,18 +93,35 @@ test('record counts confirmed double bottoms from the start date on, and prices 
   assert.deepEqual([r.confirmed, r.complete, r.ended, r.open, r.scored7, r.up7], [3, 1, 1, 1, 1, 1]);
 });
 
-test('wording: stages, next levels and the E063 result; no chances, no advice, no promise', () => {
+test('rows: each stage lists the closes still to come, in order, and what ends it', () => {
+  const rows = (extra) => setupRows([readCoin('BTC', bars([...STEM, ...extra]))]);
+  assert.deepEqual(rows([]).map((r) => [r.stage, r.kind, r.isNew, r.steps.map((x) => [x.name, +x.price.toFixed(2)]), r.ends]),
+    [['shape', 'double bottom', true, [['early', 106.05], ['low confirmed', 111.1], ['complete', 120]], 100]]);
+  const early = rows([106.1])[0];
+  assert.deepEqual([early.stage, early.isNew, early.steps.map((x) => x.name), early.ends], ['early', true, ['low confirmed', 'complete'], 100]);
+  assert.equal(rows([106.1, 106.2])[0].isNew, false);
+  const ok = rows([106.1, 112])[0]; assert.deepEqual([ok.stage, ok.isNew, ok.steps], ['low confirmed', true, [{ name: 'complete', price: 120 }]]);
+  const done = rows([112, 121])[0];                                              // the nearer of the past high (150) and the measured move (140)
+  assert.deepEqual([done.stage, done.isNew, done.steps, done.ends], ['complete', true, [{ name: 'measured move', price: 140 }], null]);
+  assert.deepEqual(rows([106.1, 99.9]).filter((r) => r.stage === 'ended').map((r) => [r.why, r.ends, r.steps.length]), [['failed', 100, 0]]);
+  // a high between the lows that sits under the 10% price is passed by the same close: one step, not two in the wrong order
+  const low = { coin: 'X', lastClose: '2026-12-20', close: 107, base: null, ended: null, structure: { stage: 'early', kind: 'higher low', earlyAt: 105, confirmAt: 110, neck: 109, fail: 100, early: '2026-12-19', measured: 118, next: null } };
+  assert.deepEqual(setupRows([low])[0].steps, [{ name: 'complete', price: 110 }]);
+  assert.deepEqual(setupRows([{ ...low, structure: { ...low.structure, stage: 'shape' } }])[0].steps.map((x) => x.name), ['early', 'low confirmed']);
+});
+
+test('wording: stage, next step, end; the chance only when the caller has one, and never a promise', () => {
   const reads = [readCoin('BTC', bars(STEM)), readCoin('XRP', bars([...STEM, 106.1])), readCoin('SOL', bars([...STEM, 112, 121])), readCoin('ETH', bars([...STEM, 106.1, 99.9]))];
-  const text = setupLines(reads, setupRecord({}), fmt, ['ZEC']).join('\n');
-  assert.match(text, /^BTC double bottom: SHAPE ONLY, lows 100 \(\d\d-\d\d\), 101 \(\d\d-\d\d\)\. Next: early 106\.05, low confirmed 111\.1, complete above 120, ends below 100\. Then 140 \(measured\), 150 \(\d\d-\d\d high\)\.$/m);
-  assert.match(text, /^XRP double bottom: EARLY, .* Next: low confirmed 111\.1, complete above 120, ends below 100\./m);
-  assert.match(text, /^SOL double bottom: COMPLETE \d\d-\d\d above 120\. Checkpoints 140 \(measured\), 150/m);
-  assert.match(text, /^ETH double bottom ended: closed below 100\.$/m);
-  assert.match(text, /No reading for ZEC\./); assert.match(text, /a map, not a forecast: 0 of 11/);
-  assert.doesNotMatch(text, /%|chance|probab|odds|bullish|buy|sell|will |resistance|—|undefined|null/i);
-  assert.doesNotMatch(text, /NaN/);
-  assert.match(setupLines([readCoin('BTC', bars(Array.from({ length: 200 }, (_, i) => 100 * Math.exp((i / 200) ** 2))))], null, fmt).join('\n'), /None building\./);
-  assert.match(setupLines([], null, fmt, SETUP_COINS).join('\n'), /No reading today\./);
+  const rows = setupRows(reads), text = setupLines(rows, fmt, (coin, price) => (coin === 'BTC' ? NaN : price > 115 ? 0.004 : 0.256)).join('\n');
+  assert.equal(text.split('\n')[0], 'SOL complete (new). Next measured move 140.');
+  assert.match(text, /^XRP early \(new\)\. Low confirmed at 111\.1 \(26%\), completes above 120 \(under 1%\)\. Ends below 100\.$/m);
+  assert.match(text, /^BTC shape \(new\)\. Early at 106\.05, low confirmed at 111\.1, completes above 120\. Ends below 100\.$/m);
+  assert.match(text, /^ETH ended: closed below 100\.$/m);
+  assert.doesNotMatch(text, /bullish|buy|sell|will |target|—|undefined|null|NaN/i);
+  const base = { coin: 'ARB', stage: 'base', kind: 'tight base', isNew: false, day: null, steps: [{ name: 'complete', price: 0.12 }], ends: null, turnover: 7.9e6 };
+  assert.deepEqual(setupLines([base, { ...base, stage: 'complete', day: '2026-12-19', steps: [] }], fmt), ['ARB tight base. Completes above 0.12 with $7.9M+ traded that day.', 'ARB tight base complete since Dec 19.']);
+  assert.deepEqual(setupLines([], fmt), []);
+  assert.deepEqual(STAGES.map((x) => x[0]), ['Shape', 'Early', 'Low confirmed', 'Complete', 'Tight base', 'Ends']);
 });
 
 test('data: pages back to listing, rejects gaps and stale bars, and a slow or broken coin never blocks the section', async () => {
@@ -118,5 +135,25 @@ test('data: pages back to listing, rejects gaps and stale bars, and a slow or br
   await assert.rejects(loadBars('BTC', async (u) => (await good(u)).filter((x) => x[0] !== last - 9 * DAY), now), /incomplete daily history/);
   await assert.rejects(loadBars('BTC', async (u) => (await good(u)).filter((x) => x[0] < last - DAY), now), /not up to the close/);
   const x = await setupSection({ now, fmt, budgetMs: 80, fetchJson: (u) => (u.includes('=SOL') ? new Promise(() => {}) : u.includes('=ETH') ? Promise.reject(new Error('HTTP 451')) : good(u)) });
-  assert.deepEqual(x.missing, ['ETH', 'SOL']); assert.equal(x.reads.length, SETUP_COINS.length - 2); assert.match(x.lines.join('\n'), /No reading for ETH, SOL\./);
+  assert.deepEqual(x.missing, ['ETH', 'SOL']); assert.equal(x.reads.length, SETUP_COINS.length - 2); assert.equal(x.lines.length, x.rows.length);
+  const seen = [], y = await setupSection({ now, fmt, coins: ['BTC'], fetchJson: good, chanceFrom: (closes) => { seen.push(closes.length); throw new Error('no scale'); } });
+  assert.deepEqual(y.missing, []); assert.ok(y.lines.every((l) => !/%|NaN/.test(l)));           // a chance that cannot be worked out is left out
+});
+
+test('site block: one read a day per coin, missing coins are retried, HYPE falls back to Hyperliquid over the same dates', async () => {
+  const now = Date.parse('2026-12-21T00:50:00Z'), day0 = Date.parse('2026-12-21T00:00:00Z'); let asked = [];
+  const bar = (t) => [t, 1, 1, 1, 100 + (t / DAY) % 5, 1, t + DAY - 1, 1e6];
+  const good = async (url) => { const u = new URL(url), coin = u.searchParams.get('symbol'); asked.push(coin); if (coin === 'HYPEUSDT') throw new Error('HTTP 451'); return Array.from({ length: 400 }, (_, i) => bar(day0 - (399 - i) * DAY)); };
+  const hl = async (coin, from) => { asked.push(`hl:${coin}:${new Date(from).toISOString().slice(0, 10)}`); return Array.from({ length: 300 }, (_, i) => day0 - (299 - i) * DAY).map((t) => ({ t, c: 100 + (t / DAY) % 5, qv: 1e6, T: t + DAY - 1 })); };
+  const coins = ['BTC', 'ETH', 'HYPE'], opt = { fetchJson: good, hyperliquid: hl, coins, log: () => {} };
+  const one = await buildSetups(now, { ...opt, fetchJson: (u) => (u.includes('ETH') ? Promise.reject(new Error('HTTP 500')) : good(u)) });
+  assert.deepEqual([one.version, one.asOf, one.coins, one.missing], [SETUPS_BLOCK, '2026-12-20', ['BTC', 'HYPE'], ['ETH']]);
+  assert.ok(asked.includes('hl:HYPE:2025-05-30'));
+  asked = []; const two = await buildSetups(now + 36e5, { ...opt, previous: one });
+  assert.deepEqual([asked, two.coins, two.missing], [['ETHUSDT'], coins, []]);
+  asked = []; const three = await buildSetups(now + 72e5, { ...opt, previous: two });
+  assert.deepEqual([asked, three], [[], two]);
+  asked = []; await buildSetups(now + DAY, { ...opt, previous: two, log: () => {} }); assert.ok(asked.includes('BTCUSDT'));     // a new close: read again
+  const kept = { ...one, rows: [{ coin: 'BTC', stage: 'early', steps: [] }, { coin: 'ETH', stage: 'early', steps: [] }] };       // ETH was missing, so its old row must not survive
+  assert.equal((await buildSetups(now, { ...opt, previous: kept })).rows.filter((r) => r.coin === 'ETH' && r.steps.length === 0 && r.stage === 'early').length, 0);
 });

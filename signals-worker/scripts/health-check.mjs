@@ -150,6 +150,7 @@ export const THRESHOLDS = Object.freeze({
   // Of 9 always-tracked coins and 14 coins.
   dayZoneCoins: 7,
   expectedMoveCoins: 12,
+  setupCoins: 12,
   // Measured live 2026-09-15: crypto 211, stocks 290. The pre-widening crypto
   // universe was 146, so dropping under 100 means the archive read is failing,
   // which is exactly how the D1 ceiling would show up here.
@@ -268,6 +269,9 @@ export function checkPayload(payload, now = Date.now()) {
     const late = coins.filter((s) => !(since(s) < THRESHOLDS.hourlyInputHours && since(s) * 60 >= -THRESHOLDS.clockSlackMinutes));
     push('expected-move-inputs', 'warn', coins.length - late.length >= THRESHOLDS.expectedMoveCoins,
       coins.length ? `hourly price levels are current for ${coins.length - late.length} coins of at least ${THRESHOLDS.expectedMoveCoins}; old or missing: ${[...late, ...(em.missing || [])].join(', ')}` : 'the last build has no hourly price levels');
+    const su = payload.setups, lastClose = new Date(built - 864e5).toISOString().slice(0, 10);
+    push('setups-today', 'warn', su?.asOf === lastClose && (su.coins || []).length >= THRESHOLDS.setupCoins,
+      su?.asOf ? `the setups cover ${(su.coins || []).length} coins at the close of ${su.asOf}, against at least ${THRESHOLDS.setupCoins} at the close of ${lastClose}; missing: ${(su.missing || []).join(', ') || 'none'}` : 'the last build has no setups; the map on the Overview shows prices only');
   }
 
   // --- coverage: the shape a silently-failing archive read takes ---

@@ -22,12 +22,14 @@
 // Runs every 10 minutes (:08). First run after 00:00 UTC sends the card and settles the previous cards' ladders, so the
 // card carries its own running record. No D1 writes, no orders.
 //
-// Second page (Kwame 2026-12-19, lab E063 / L48 a): the setups building on daily closes, sent once a day right after the card
-// as a quiet message (ntfy low priority: no sound). See setups.mjs. A problem there never holds back the card.
+// Kwame 2026-12-21 (lab L52): the card (3.6 KB) and the setups page (1.2 KB) became ONE short message, "Today's map": the 1-in-5 low
+// and high per coin, each setup's stage and next step with the chance price trades there today, and what the stages mean. The levels,
+// the settling and the silent forward test are unchanged. The other levels (1 in 2, 1 in 20, 7 days, support and resistance) are still
+// recorded with every card; LEVELS_STYLE=full sends the long card again. A setups problem never holds the message back.
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync, renameSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-import { setupSection } from './setups.mjs';
+import { setupSection, shortDay, STAGES } from './setups.mjs';
 import { hourlyScale, levelAt } from './expected-move.mjs';
 
 const DAY = 86_400_000, HOUR = 3_600_000;
@@ -227,24 +229,44 @@ export function formatCard(cards, record, ev, issueDay, missing = []) {
   return { title: `Price levels ${issueDay}`, message: [head, ...body, ...foot].join('\n') };
 }
 
-function nearbyLevels(price, watched = []) {
-  // Compare against the latest trade, even if a previous low is now above it.
-  const sorted = watched.filter((w) => finite(w.level)).sort((a, b) => a.level - b.level);
-  const describe = (w, where) => w && `${where} ${fmtP(w.level)} (${NAME[w.key]})`;
-  return [describe(sorted.filter((w) => w.level < price).at(-1), 'below'),
-    describe(sorted.find((w) => w.level > price), 'above')].filter(Boolean).join(', ');
+// The daily phone message (Kwame 2026-12-21, "not so cluttered so its not overwhelming"): one line per coin, then the setups, then what
+// the stages mean. formatCard above is the long version it replaces (LEVELS_STYLE=full brings it back); both show the same levels.
+export const MAP_ORDER = Object.freeze(['XLM', 'NEAR', 'BTC', 'ETH', 'SOL', 'XRP', 'HBAR', 'ARB', 'HYPE']);
+export function formatMap(cards, { day, record = null, missing = [], setups = null, update = false }) {
+  const by = Object.fromEntries(cards.map((c) => [c.coin, c])), out = [];
+  if (cards.length) {
+    out.push('LOW AND HIGH FOR TODAY', 'Each is reached about 1 day in 5.');
+    for (const coin of [...MAP_ORDER, ...cards.map((c) => c.coin).filter((x) => !MAP_ORDER.includes(x))]) {
+      const c = by[coin]; if (c) out.push(`${coin} ${fmtP(c.ref)}: ${fmtP(c.ladder['24h'].buy20)} to ${fmtP(c.ladder['24h'].sell80)}`);
+    }
+  }
+  if (missing.length) out.push(`Waiting for data on ${missing.join(', ')}.`);
+  if (record?.n24 > 0) out.push(`So far: lows reached ${record.b20} of ${record.n24} times, highs ${record.s80}. Expected about ${Math.round(record.n24 / 5)} each.`);
+  if (setups) {
+    out.push('', 'SETUPS', '% = chance price trades there today, not that it closes there.');
+    out.push(...(setups.lines.length ? setups.lines : [setups.reads?.length ? 'None building.' : 'No reading today.']));
+    if (setups.missing?.length && setups.reads?.length) out.push(`No reading for ${setups.missing.join(', ')}.`);
+    out.push('', 'STAGES', ...STAGES.map(([name, what]) => `${name}: ${what}`), 'Only the 00:00 UTC close counts. A setup is a map, not a forecast.');
+  }
+  const news = (setups?.rows || []).filter((r) => r.isNew).map((r) => `${r.coin} ${r.stage}`), extra = news.length - 3;
+  return { title: `Today's map ${shortDay(day)}${update ? ' (update)' : ''}${news.length ? `: ${news.slice(0, 3).join(', ')}${extra > 0 ? ` +${extra}` : ''}` : ''}`, message: out.join('\n').trim() };
+}
+// The chance a price trades in the next 24 hours, on the card's own method, from a coin's daily closes (lab E066: checked on all 14 setup coins).
+export function chanceFrom(closes, ev) {
+  const s = ewmaSigma(closes).at(-1), ref = closes.at(-1), Q = ev.ladder.quantiles['24h'];
+  return (price) => (s > 0 && price > 0 && price !== ref ? reachProb(Math.abs(Math.log(price / ref)) / s, price < ref ? 'down' : 'up', price < ref ? Q.low_cdf : Q.high_cdf) : NaN);
 }
 
+// Of the days that touched the 1-in-5 price, the share that went on to the 1-in-20 price by the end of the UTC day
+// (lab E066, the curves in use, 14 coins, 2025-26: 404 of 2,022 lows and 434 of 1,882 highs).
+const FURTHER = { buy: '1 in 5', sell: '1 in 4' };
 export function formatTouches(hits) {
   const lines = hits.map((h) => {
-    const side = h.side === 'buy' ? 'low' : 'high';
-    const when = h.firstBar == null ? '' : ` in the 5m bar starting ${new Date(h.firstBar).toISOString().slice(11, 16)} UTC`;
-    const gap = h.price / h.level - 1;
-    const position = gap === 0 ? 'at level' : `${(100 * Math.abs(gap)).toFixed(2)}% ${gap > 0 ? 'above' : 'below'} level`;
-    return `${h.coin} touched the 1-in-5 ${side} ${fmtP(h.level)}${when}. Now ${fmtP(h.price)} (${position}). Day ${side} ${fmtP(h.extreme)}.` +
-      (h.nearby ? ` Watch ${h.nearby}.` : '');
+    const buy = h.side === 'buy', side = buy ? 'low' : 'high', past = finite(h.next) && (buy ? h.extreme <= h.next : h.extreme >= h.next);
+    return `${h.coin} hit ${fmtP(h.level)}, its 1-in-5 ${side} for today. Now ${fmtP(h.price)}, day ${side} ${fmtP(h.extreme)}.` +
+      (!finite(h.next) ? '' : past ? ` That is past ${fmtP(h.next)}, reached 1 day in 20.` : ` Next ${fmtP(h.next)}: about ${FURTHER[h.side]} of these days get there.`);
   });
-  lines.push('Binance USDT perpetuals. These are price touches. The original tests found no reliable reversal or trading edge.');
+  lines.push('A touch does not mean price turns here.');
   if (hits.length === 1) {
     const { coin, side, price, level } = hits[0];
     const lower = side === 'buy';
@@ -264,7 +286,7 @@ export function settleLadder(ladder, lo, hi) {
 
 const kl = (x) => ({ t: +x[0], o: +x[1], h: +x[2], l: +x[3], c: +x[4], qv: +x[7], T: +x[6] });
 
-export async function runLevels({ fetchJson, post, dataDir, evidence, now = Date.now(), log = console.log, touchPush = CFG.touchPush, cardLimit = 3900, setups = null }) {
+export async function runLevels({ fetchJson, post, dataDir, evidence, now = Date.now(), log = console.log, touchPush = CFG.touchPush, cardLimit = 3900, setups = null, style = 'map' }) {
   mkdirSync(dataDir, { recursive: true });
   const statePath = join(dataDir, 'state.json');
   const state = existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : { cardDay: null, cards: {}, touched: {}, record: null, history: [] };
@@ -289,6 +311,10 @@ export async function runLevels({ fetchJson, post, dataDir, evidence, now = Date
   const missing = COINS.filter((coin) => !state.cards[coin]);
   if (!state.pending && missing.length && new Date(now).getUTCHours() >= CFG.cardHourUtc) {
     const cards = [], dailyBy = {};
+    // read beside the cards, so slow setups do not add their time to the message
+    const reading = setups && state.setupsDay !== today
+      ? Promise.resolve().then(() => setups({ fetchJson, now, log, fmt: fmtP, chanceFrom: (closes) => chanceFrom(closes, evidence) }))
+        .catch((e) => { log(`setups section failed: ${e.message || e}`); return null; }) : null;
     for (const coin of missing) {
       try {
         const d = (await fetchJson(`${FAPI}/fapi/v1/klines?symbol=${coin}USDT&interval=1d&limit=500`)).map(kl).filter((x) => x.T < now);
@@ -345,17 +371,25 @@ export async function runLevels({ fetchJson, post, dataDir, evidence, now = Date
     if (cards.length) {
       const supplement = Object.keys(state.cards).length > 0;
       for (const c of cards) state.cards[c.coin] = { ref: c.ref, ladder: c.ladder['24h'], watched: c.watched };
-      const msg = formatCard(cards, rec, evidence, today, COINS.filter((coin) => !state.cards[coin]));
-      if (supplement) msg.title += ' (update)';
-      const parts = splitMessage(msg, cardLimit);
-      if (setups && state.setupsDay !== today) {
-        try {
-          const x = await setups({ fetchJson, now, log, fmt: fmtP });
-          parts.push(...splitMessage({ title: `Setups building ${today}`, message: x.lines.join('\n') }, cardLimit).map((m) => ({ ...m, priority: 'low' })));
-          state.setupsDay = today;
-          // the readings as issued, with the distance score that is kept for research and not shown
-          if (post) appendFileSync(join(dataDir, `setups-${today.slice(0, 7)}.ndjson`), JSON.stringify({ day: today, at: new Date(now).toISOString(), missing: x.missing, record: x.record, reads: x.reads }) + '\n');
-        } catch (e) { log(`setups section failed: ${e.message || e}`); }
+      const late = COINS.filter((coin) => !state.cards[coin]);
+      const x = await reading;
+      if (x) {
+        state.setupsDay = today;
+        // the readings as issued, with the distance score that is kept for research and not shown
+        try { if (post) appendFileSync(join(dataDir, `setups-${today.slice(0, 7)}.ndjson`), JSON.stringify({ day: today, at: new Date(now).toISOString(), missing: x.missing, record: x.record, reads: x.reads, lines: x.lines }) + '\n'); }
+        catch (e) { log(`setups record not written: ${e.message || e}`); }
+      }
+      let parts;
+      if (style === 'full') {
+        const msg = formatCard(cards, rec, evidence, today, late);
+        if (supplement) msg.title += ' (update)';
+        parts = splitMessage(msg, cardLimit);
+        if (x) parts.push(...splitMessage(formatMap([], { day: today, setups: x }), cardLimit).map((m) => ({ ...m, title: m.title.replace("Today's map", 'Setups'), priority: 'low' })));
+      } else {
+        const about = { day: today, record: rec, missing: late, update: supplement }; let msg;
+        try { msg = formatMap(cards, { ...about, setups: x }); }                 // damaged setups are left out, not allowed to stop the message
+        catch (e) { log(`setups not shown: ${e.message || e}`); msg = formatMap(cards, about); }
+        parts = splitMessage(msg, cardLimit);
       }
       state.pending = { cards, parts, sent: 0 };
       save();
@@ -390,13 +424,13 @@ export async function runLevels({ fetchJson, post, dataDir, evidence, now = Date
           .map(kl).filter((x) => x.t >= start && x.t <= now);
         if (!k.length || k.at(-1).t + step <= now || k.some((x, i) => x.t !== start + i * step ||
           !(x.l > 0 && x.l <= x.c && x.c <= x.h && finite(x.h)))) throw new Error('stale or incomplete bars');
-        const price = k.at(-1).c, nearby = nearbyLevels(price, c.watched);
-        for (const [side, level] of [['buy', c.ladder.buy20], ['sell', c.ladder.sell80]]) {
+        const price = k.at(-1).c;
+        for (const [side, level, next] of [['buy', c.ladder.buy20, c.ladder.buy05], ['sell', c.ladder.sell80, c.ladder.sell95]]) {
           if (done[side]) continue;
           const first = k.find((x) => side === 'buy' ? x.l <= level : x.h >= level);
           if (!first) continue;
           const extreme = side === 'buy' ? Math.min(...k.map((x) => x.l)) : Math.max(...k.map((x) => x.h));
-          hits.push({ coin, side, level, extreme, firstBar: first.t, price, move: price / c.ref - 1, nearby });
+          hits.push({ coin, side, level, extreme, firstBar: first.t, price, move: price / c.ref - 1, next });
         }
       } catch (e) { errors.push(`${coin} 5m: ${e.message || e}`); }
     }
@@ -448,7 +482,7 @@ function ntfyPoster(topic) {
     try {
       const res = await fetch(`https://ntfy.sh/${encodeURIComponent(topic)}`, {
         method: 'POST', body: message, signal: ctrl.signal,
-        headers: { 'Content-Type': 'text/plain; charset=utf-8', Title: title.replace(/[^\x20-\x7E]/g, ''), Tags: 'triangular_ruler', ...(priority ? { Priority: priority } : {}) }
+        headers: { 'Content-Type': 'text/plain; charset=utf-8', Title: title.replace(/[^\x20-\x7E]/g, ''), Tags: 'triangular_ruler', Click: 'https://frontiercapitalsignals.com/signals/', ...(priority ? { Priority: priority } : {}) }
       });
       if (!res.ok) throw new Error(`ntfy HTTP ${res.status}`);
     } finally { clearTimeout(t); }
@@ -461,7 +495,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   const topic = process.env.NTFY_TOPIC;
   runLevels({ fetchJson: fetchJsonLive, post: process.env.LEVELS_PUSH !== 'off' && topic ? ntfyPoster(topic) : null,
     dataDir: process.env.LEVELS_DATA_DIR || '/var/lib/fcs-levels-watch', evidence, touchPush: process.env.LEVELS_TOUCH_PUSH !== 'off',
-    setups: process.env.LEVELS_SETUPS !== 'off' ? setupSection : null })
+    setups: process.env.LEVELS_SETUPS !== 'off' ? setupSection : null, style: process.env.LEVELS_STYLE === 'full' ? 'full' : 'map' })
     .then(({ sent, errors }) => { console.log(`sent ${sent.length}, errors ${errors.length}${errors.length ? ': ' + errors.join('; ') : ''}`); process.exit(errors.length > 4 ? 1 : 0); })
     .catch((e) => { console.error(`levels-watch failed: ${e?.stack || e}`); process.exit(1); });
 }

@@ -7,7 +7,7 @@ import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { COINS, CFG, ewmaSigma, localExtrema, volumeNodes, nearest, inWindow, namedLevels, reachProb, ladderFor, coinCard,
-  formatCard, formatTouches, settleLadder, splitMessage, runLevels, shadowLadder, ladderLoss } from './scripts/levels-watch.mjs';
+  formatCard, formatMap, chanceFrom, fmtP, formatTouches, settleLadder, splitMessage, runLevels, shadowLadder, ladderLoss } from './scripts/levels-watch.mjs';
 import { evidence } from './scripts/expected-move.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -109,9 +109,10 @@ test('splitMessage keeps every line, stays under the limit, numbers the parts', 
 });
 
 test('wording never calls a floor, ceiling, bottom or top, or says buy now', () => {
-  const t = formatTouches([{ coin: 'BTC', side: 'buy', level: 90, extreme: 89, price: 91, move: -0.03 }, { coin: 'XLM', side: 'sell', level: 0.3, extreme: 0.31, price: 0.305, move: 0.05 }]);
-  assert.match(t.message, /BTC touched the 1-in-5 low 90\.00.*Now 91\.00 .*1\.11% above level/);
-  assert.match(t.message, /XLM touched the 1-in-5 high 0\.3000.*Now 0\.3050/);
+  const t = formatTouches([{ coin: 'BTC', side: 'buy', level: 90, extreme: 89, price: 91, move: -0.03, next: 85 }, { coin: 'XLM', side: 'sell', level: 0.3, extreme: 0.31, price: 0.305, move: 0.05, next: 0.308 }]);
+  assert.match(t.message, /^BTC hit 90\.00, its 1-in-5 low for today\. Now 91\.00, day low 89\.00\. Next 85\.00: about 1 in 5 of these days get there\.$/m);
+  assert.match(t.message, /^XLM hit 0\.3000, its 1-in-5 high for today\. Now 0\.3050, day high 0\.3100\. That is past 0\.3080, reached 1 day in 20\.$/m);
+  assert.match(t.message, /A touch does not mean price turns here/); assert.ok(Buffer.byteLength(t.message) < 320);
   assert.doesNotMatch(t.message, /23\.4 bp|18\.5 bp/);
   assert.equal(t.title, 'Unusual moves: BTC, XLM');
   const c = formatCard([], { since: '2026-12-17', n24: 9, b50: 5, b20: 2, s50: 4, s80: 1, n7: 0, w: {} }, EV, '2026-12-18');
@@ -184,7 +185,7 @@ test('job: card once a day, ladders match an independent calculation, touches on
     r = await run(at('2026-12-17', '00:28'));
     assert.equal(p.sent.length, before + 1);
     assert.match(p.sent.at(-1).title, /^BTC back above 1-in-5 low /);
-    assert.match(p.sent.at(-1).message, /BTC touched the 1-in-5 low .*00:15 UTC/);
+    assert.match(p.sent.at(-1).message, /^BTC hit .*, its 1-in-5 low for today\. Now .* Next .*: about 1 in 5 of these days get there\.$/m);
     r = await run(at('2026-12-17', '00:38')); assert.equal(p.sent.length, before + 1);
 
     // XLM rises through its level while ntfy is down: not marked, pushed on the next run
@@ -213,7 +214,7 @@ test('job: card once a day, ladders match an independent calculation, touches on
       for (const k of Object.keys(exp)) exp[k] += s[k] ? 1 : 0;
     }
     for (const k of Object.keys(exp)) assert.equal(r.state.record[k], exp[k], k);
-    assert.match(p.sent.slice(n0).map((m) => m.message).join('\n'), new RegExp(`24h levels reached ${exp.b50}/${COINS.length} \\(1-in-2 lower\\)`));
+    assert.match(p.sent.slice(n0).map((m) => m.message).join('\n'), new RegExp(`So far: lows reached ${exp.b20} of ${COINS.length} times, highs ${exp.s80}\\. Expected about 2 each\\.`));
 
     // days 3..8: the day-1 7-day ladders settle on day 8, once
     for (const d of ['2026-12-19', '2026-12-20', '2026-12-21', '2026-12-22', '2026-12-23']) { r = await run(at(d)); assert.equal(r.state.record.n7, 0, d); }
@@ -239,7 +240,7 @@ test('the expected move is scored silently beside the live levels, which do not 
     assert.ok(Math.abs(h.shadow.buy20 / (ref * Math.exp(-H.low_cdf[79] * move)) - 1) < 1e-12); assert.ok(Math.abs(h.shadow.sell50 / (ref * Math.exp(H.high_cdf[49] * move)) - 1) < 1e-12);
     assert.deepEqual(r.state.cards.BTC.ladder, h.ladder['24h']);                                // touches use the live levels
     const text = p.sent.map((m) => m.message).join('\n');
-    assert.match(text, /^BTC [\d,]+ \(1 day in 20: -\d+\.\d% or \+\d+\.\d%\)$/m); assert.doesNotMatch(text, /shadow|expected move|E064/i);
+    assert.match(text, /^BTC [\d,]+: [\d,]+ to [\d,]+$/m); assert.doesNotMatch(text, /shadow|expected move|E064/i);
     assert.ok(JSON.parse(readFileSync(join(dir, 'cards-2026-12.ndjson'), 'utf8').split('\n')[0]).cards.every((c) => c.shadow.buy50 < c.ref));   // on file before the day is known
 
     // the run on the 18th stops after writing its rows, before saving: the state is rolled back and a half line is left behind
@@ -269,15 +270,15 @@ test('job: a card split in parts resends only the part that failed', async () =>
     const mk = market(), p = poster();
     mk.setNow(at('2026-12-17'));
     p.failOn(2);
-    // the real card is ~3 KB (one message); a 1,200-byte limit forces 3+ parts so the resend path is exercised
-    let r = await runLevels({ fetchJson: mk.fetchJson, post: p.post, dataDir: dir, evidence: EV, now: at('2026-12-17'), log: () => {}, cardLimit: 1200 });
+    // the long card is ~3 KB (one message); a 1,200-byte limit forces 3+ parts so the resend path is exercised
+    let r = await runLevels({ fetchJson: mk.fetchJson, post: p.post, dataDir: dir, evidence: EV, now: at('2026-12-17'), log: () => {}, cardLimit: 1200, style: 'full' });
     const total = Number(p.sent[0].title.match(/\/(\d+)\)$/)[1]);
     assert.ok(total >= 3, `parts ${total}`);
     const frozen = r.state.pending.parts;
     const callsBeforeRetry = mk.calls.length;
     assert.equal(p.sent.length, 1); assert.notEqual(r.state.cardDay, '2026-12-17');
     mk.setNow(at('2026-12-17', '00:18'));
-    r = await runLevels({ fetchJson: mk.fetchJson, post: p.post, dataDir: dir, evidence: EV, now: at('2026-12-17', '00:18'), log: () => {}, cardLimit: 1200 });
+    r = await runLevels({ fetchJson: mk.fetchJson, post: p.post, dataDir: dir, evidence: EV, now: at('2026-12-17', '00:18'), log: () => {}, cardLimit: 1200, style: 'full' });
     assert.deepEqual(p.sent, frozen);
     assert.ok(mk.calls.slice(callsBeforeRetry).every((u) => u.includes('interval=5m')));
     assert.equal(p.sent.length, total); assert.deepEqual(p.sent.map((m) => m.title), Array.from({ length: total }, (_, i) => `Price levels 2026-12-17 (${i + 1}/${total})`));
@@ -285,26 +286,57 @@ test('job: a card split in parts resends only the part that failed', async () =>
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('job: the setups page follows the card once a day, quietly, and can never hold the card back', async () => {
+test('job: one short daily message with the setups in it; a setups problem never holds it back', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'lvl-set-'));
   try {
-    const mk = market(), p = poster(); let asked = 0;
-    const setups = async () => { asked++; return { lines: ['SETUPS test', 'BTC double bottom'], reads: [{ coin: 'BTC' }], missing: [], record: {} }; };
+    const mk = market(), p = poster(); let asked = 0, chance;
+    const rows = [{ coin: 'DOGE', stage: 'complete', isNew: true }, { coin: 'BTC', stage: 'early', isNew: false }];
+    const setups = async ({ chanceFrom: f }) => { asked++; chance = f(Array.from({ length: 200 }, (_, i) => 100 * Math.exp(0.02 * Math.sin(i * 1.7)))); return { lines: ['BTC early. Low confirmed at 111 (5%).'], rows, reads: [{ coin: 'BTC' }], missing: ['ZEC'], record: {} }; };
     const run = (t, extra = {}) => { mk.setNow(t); return runLevels({ fetchJson: mk.fetchJson, post: p.post, dataDir: dir, evidence: EV, now: t, log: () => {}, setups, ...extra }); };
     await run(at('2026-12-17'), { post: null });
     assert.deepEqual(readdirSync(dir), []);                                             // a dry run writes nothing
-    asked = 0; p.failOn(2);                                                             // the card goes, the second page fails
-    let r = await run(at('2026-12-17'));
-    assert.deepEqual(p.sent.map((m) => [m.title, m.priority]), [['Price levels 2026-12-17', undefined]]);
-    assert.notEqual(r.state.cardDay, '2026-12-17');
-    r = await run(at('2026-12-17', '00:18'));                                           // only the missing page is resent
-    assert.deepEqual(p.sent.slice(1), [{ title: 'Setups building 2026-12-17', message: 'SETUPS test\nBTC double bottom', priority: 'low' }]);
-    await run(at('2026-12-17', '00:28')); assert.equal(p.sent.length, 2); assert.equal(asked, 1);
+    asked = 0; p.failOn(1);
+    let r = await run(at('2026-12-17')); assert.equal(p.sent.length, 0); assert.notEqual(r.state.cardDay, '2026-12-17');
+    r = await run(at('2026-12-17', '00:18')); assert.equal(p.sent.length, 1); assert.equal(asked, 1);      // the same message again, not a new read
+    const m = p.sent[0];
+    assert.equal(m.title, "Today's map Dec 17: DOGE complete");
+    const btc = r.state.cards.BTC;
+    assert.ok(m.message.includes(`BTC ${fmtP(btc.ref)}: ${fmtP(btc.ladder.buy20)} to ${fmtP(btc.ladder.sell80)}`));                 // the card's own levels, unchanged
+    assert.deepEqual(m.message.split('\n').slice(2, 4).map((x) => x.split(' ')[0]), ['XLM', 'NEAR']);
+    assert.match(m.message, /SETUPS\n% = chance price trades there today, not that it closes there\.\nBTC early\. Low confirmed at 111 \(5%\)\.\nNo reading for ZEC\./);
+    assert.match(m.message, /STAGES\nShape: .*\nEarly: .*\nLow confirmed: .*\nComplete: .*\nTight base: .*\nEnds: .*\nOnly the 00:00 UTC close counts\. A setup is a map, not a forecast\.$/);
+    assert.ok(Buffer.byteLength(m.message) < 1500, String(Buffer.byteLength(m.message)));
+    assert.ok(chance(100.5) > chance(103) && chance(103) > chance(106) && chance(97) > 0 && chance(97) < 1);                       // the card's own method, both sides
     assert.equal(readFileSync(join(dir, 'setups-2026-12.ndjson'), 'utf8').trim().split('\n').length, 1);
-    // day 2: the setups step throws, the card is complete without it
+    const rec = JSON.parse(readFileSync(join(dir, 'cards-2026-12.ndjson'), 'utf8').trim()); assert.ok(rec.cards[0].ladder['7d'].buy50 > 0 && Array.isArray(rec.cards[0].watched));   // still recorded in full
+    // day 2: the setups step throws, the message goes out without it and carries the record
     r = await run(at('2026-12-18'), { setups: async () => { throw new Error('boom'); } });
-    assert.equal(r.state.cardDay, '2026-12-18'); assert.deepEqual(r.errors, []); assert.equal(p.sent.at(-1).title, 'Price levels 2026-12-18');
+    assert.equal(r.state.cardDay, '2026-12-18'); assert.deepEqual(r.errors, []); assert.equal(p.sent.at(-1).title, "Today's map Dec 18");
+    assert.match(p.sent.at(-1).message, /So far: lows reached \d of 9 times, highs \d\. Expected about 2 each\./); assert.doesNotMatch(p.sent.at(-1).message, /SETUPS|STAGES/);
+    // a record that cannot be written costs neither the message nor its setups; the read starts beside the cards, not after them
+    const { mkdirSync } = await import('node:fs'), dir2 = mkdtempSync(join(tmpdir(), 'lvl-set2-')); mkdirSync(join(dir2, 'setups-2026-12.ndjson'));
+    let callsBefore = null; const calls0 = mk.calls.length; mk.setNow(at('2026-12-18'));
+    await runLevels({ fetchJson: mk.fetchJson, post: p.post, dataDir: dir2, evidence: EV, now: at('2026-12-18'), log: () => {}, setups: async (o) => { callsBefore = mk.calls.length - calls0; return setups(o); } });
+    assert.match(p.sent.at(-1).message, /SETUPS\n.*\nBTC early/); assert.ok(callsBefore <= 1, String(callsBefore)); rmSync(dir2, { recursive: true, force: true });
+    // damaged setups are left out; prices and touches still run
+    const dir3 = mkdtempSync(join(tmpdir(), 'lvl-set3-'));
+    for (const bad of [{}, { lines: ['x'], rows: [null], reads: [1] }]) {
+      mk.setNow(at('2026-12-18')); const q = await runLevels({ fetchJson: mk.fetchJson, post: p.post, dataDir: mkdtempSync(join(dir3, 'x')), evidence: EV, now: at('2026-12-18'), log: () => {}, setups: async () => bad });
+      assert.equal(q.state.cardDay, '2026-12-18'); assert.deepEqual(q.errors, []); assert.match(p.sent.at(-1).message, /^XLM /m); assert.doesNotMatch(p.sent.at(-1).message, /SETUPS/);
+    }
+    rmSync(dir3, { recursive: true, force: true });
+    // the long version is one switch away
+    const n = p.sent.length; await run(at('2026-12-19'), { style: 'full' });
+    assert.equal(p.sent[n].title, 'Price levels 2026-12-19'); assert.match(p.sent.at(-1).title, /^Setups Dec 19/); assert.equal(p.sent.at(-1).priority, 'low'); assert.doesNotMatch(p.sent.at(-1).message, /LOW AND HIGH/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('map: names at most three stage changes in the title and says when nothing is building', () => {
+  const rows = ['A', 'B', 'C', 'D', 'E'].map((coin) => ({ coin, stage: 'early', isNew: true }));
+  assert.equal(formatMap([], { day: '2026-01-05', setups: { rows, lines: ['x'], reads: [1], missing: [] } }).title, "Today's map Jan 5: A early, B early, C early +2");
+  assert.match(formatMap([], { day: '2026-01-05', setups: { rows: [], lines: [], reads: [1], missing: [] } }).message, /None building\./);
+  assert.match(formatMap([], { day: '2026-01-05', setups: { rows: [], lines: [], reads: [], missing: ['BTC'] } }).message, /No reading today\./);
+  assert.ok(Number.isNaN(chanceFrom([1, 2, 3], EV)(2)));
 });
 
 test('job: a coin whose bars stop before the close is left out, not carded on stale data', async () => {
@@ -371,7 +403,7 @@ test('stale and future bars cannot trigger, active bar can, dry runs do not cons
     assert.deepEqual(current.errors, []);
     assert.ok(current.state.touched.BTC.buy);
     assert.equal(current.state.touched.BTC.sell, undefined);
-    assert.match(p.sent.at(-1).message, /00:15 UTC.*above level.*Watch (below|above)/);
+    assert.match(p.sent.at(-1).message, /^BTC hit .*, its 1-in-5 low for today\. Now .* Next .*: about 1 in 5 of these days get there\.$/m);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

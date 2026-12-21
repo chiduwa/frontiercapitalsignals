@@ -31,6 +31,7 @@ import { loadTournamentHealth } from './model-tournament-io.mjs';
 import { loadBigMoveWatch } from './big-move-watch-io.mjs';
 import { buildDayZones } from './day-zones.mjs';
 import { buildExpectedMove } from './expected-move.mjs';
+import { buildSetups } from './setups.mjs';
 import { buildMarketTrend } from './market-trend.mjs';
 import { loadDecouplingWatch } from './decoupling-watch-io.mjs';
 import { loadCoinRotation } from './coin-rotation-io.mjs';
@@ -310,6 +311,15 @@ if (FCS_D1_DATABASE_ID) {
     if (payload.expectedMove.missing.length) console.warn(`expected move: no reading for ${payload.expectedMove.missing.join(', ')}`);
   } catch (error) {
     console.error('expected move unavailable:', error.message);
+  }
+  // The bullish setups in progress on those coins, one stage and next step each
+  // (scripts/setups.mjs, lab E063): the site's half of the daily phone message.
+  // Stages move only at the 00:00 UTC close, so one read a day per coin.
+  try {
+    payload.setups = await buildSetups(Date.now(), { previous: previousPayload && previousPayload.setups });
+    if (payload.setups.missing.length) console.warn(`setups: no reading for ${payload.setups.missing.join(', ')}`);
+  } catch (error) {
+    console.error('setups unavailable:', error.message);
   }
   // What the trading host's data watch last found (scripts/data-watch.mjs). Read
   // here so the health check can page when the watch itself goes quiet.
