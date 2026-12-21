@@ -408,12 +408,14 @@ export async function runDataWatch({ fetchJson, readUnits, query, post, dataDir,
 
   if (query) {
     const feed = await relaySince;
+    judge('site:feed-unread', !feed, 'The monitor could not read the stored price feed timestamps.', { important: true });
     if (feed) {
       const ages = ['spot-quotes', 'spot-bars'].map((n) => (clock() - Date.parse(feed.find((r) => r.name === n)?.observed_at)) / MIN), worst = ages.some((a) => !finite(a)) ? NaN : Math.max(...ages);
       checks.relay = { minutes: finite(worst) ? Math.round(worst * 10) / 10 : null };
       judge('site:feed', !ages.every((a) => recentAge(a, DW.relayMinutes)), `The server's price feed to the site is ${finite(worst) ? `${span(worst)} old` : 'empty'}. Live prices and the Buy watch push depend on it.`, { important: true });
     }
     const waiting = (await stuck)?.[0]?.n;
+    judge('site:pushes-unread', !finite(waiting), 'The monitor could not check the notification queue.');
     if (finite(waiting)) {
       checks.pushes = { stuck: waiting };
       judge('site:pushes', waiting > 0, `${waiting} alert${waiting === 1 ? '' : 's'} from the site did not reach your phone in the last 24 hours.`, { important: true });
@@ -504,9 +506,27 @@ async function fetchJsonLive(url, tries = 2) {
     await new Promise((r) => setTimeout(r, 1500));
   }
 }
-const readUnitsLive = () => new Promise((resolve, reject) => execFile('systemctl',
+const readUnitSnapshot = () => new Promise((resolve, reject) => execFile('systemctl',
   ['show', ...Object.keys(JOBS).map((j) => `${j}.service`), '-p', 'Id,Result,ExecMainStatus,ExecMainStartTimestamp,ExecMainExitTimestamp,ActiveState'],
   { timeout: 10_000, env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } }, (e, out) => (e ? reject(e) : resolve(parseUnits(out)))));
+// The relay starts at :42. A single sample at :45 repeatedly observes the
+// *next* run in progress and can miss every successful exit. Look again for
+// that invocation only. Keep the original snapshot of the other jobs, and
+// retain the normal failure and hung-job rules if no finish is observed.
+export async function observeRelayFinish(read, delay = ms => new Promise(resolve => setTimeout(resolve, ms))) {
+  const snapshot = await read(), key = 'fcs-quote-relay';
+  const first = snapshot?.[key];
+  if (!first || !/^(active|activating|deactivating)$/.test(first.ActiveState) ||
+      finite(systemdTime(first.ExecMainExitTimestamp))) return snapshot;
+  for (const ms of [5000, 12000, 20000]) {
+    await delay(ms);
+    const latest = (await read())?.[key];
+    if (!latest || latest.ExecMainStartTimestamp !== first.ExecMainStartTimestamp) break;
+    if (finite(systemdTime(latest.ExecMainExitTimestamp))) return { ...snapshot, [key]: latest };
+  }
+  return snapshot;
+}
+const readUnitsLive = () => observeRelayFinish(readUnitSnapshot);
 const poster = (topic) => async ({ title, message, priority }) => {
   const res = await fetch(`https://ntfy.sh/${encodeURIComponent(topic)}`, { method: 'POST', body: message, signal: AbortSignal.timeout(10_000),
     headers: { 'Content-Type': 'text/plain; charset=utf-8', Title: title, Tags: 'stethoscope', ...(priority ? { Priority: priority } : {}) } });

@@ -52,3 +52,9 @@ The host's updater installs timers but does not enable new ones. Once, on the ho
 ## Adding a job
 
 `test-data-watch.mjs` fails if a new `fcs-*.timer` is in neither `JOBS` nor `UNWATCHED`.
+
+## Verifying the relay
+
+The relay starts at second 42 and the monitor starts at second 45. A long sequence of successful runs can therefore appear to have no completed run. When the relay is still running, the monitor checks again after 5, 12 and 20 more seconds. Only the same invocation may supply its exit status. Other jobs keep their original observations. Missing database reads for relay timestamps or pending notifications are separate failures. The previous failure still needs two successful observations to clear.
+
+The live price cache rechecks individual source times even before the batch expires. It excludes invalid and expired ticks, retains the list of CoinGecko IDs for the next relay request and refuses a future fetch time. A provider observation time can differ from the last trade time on a thin market. The minimum daily trade count is a liquidity screen and cannot rule out a recent trading pause.

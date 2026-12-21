@@ -7757,7 +7757,10 @@ export function checkedPriceCache(layer, nowMs = Date.now()) {
   const live = Object.keys(crypto).length - copied.length;
   // With no usable crypto observation left, let the price endpoint refetch.
   if (!live) return null;
-  return { ...layer, crypto, feed: { total: Object.keys(layer.crypto).length, live, copied, expired } };
+  // The host reads feed.gecko to decide which IDs to refresh next. Dropping
+  // the list on partial expiry would prevent the missing quotes recovering.
+  return { ...layer, crypto, feed: { total: Object.keys(layer.crypto).length, live, copied, expired,
+    gecko: Array.isArray(layer.feed?.gecko) ? layer.feed.gecko : [] } };
 }
 
 async function putCachedLivePrices(env, body) {

@@ -3300,14 +3300,14 @@ check('a layer with no timestamp is never treated as fresh', !mod.isLivePriceFre
 check('a missing layer is not fresh', !mod.isLivePriceFresh(null));
 {
   const time = Date.now(), stamp = new Date(time).toISOString(), future = new Date(time + 3600000).toISOString();
-  const layer = { fetched_at: stamp, generated_at: stamp, crypto: {
+  const layer = { fetched_at: stamp, generated_at: stamp, feed:{gecko:["ripple"]}, crypto: {
     BTC:{ price:100, at:time-1000 }, XRP:{ price:1, at:time-899000 }, ETH:{ price:22 }, SOL:{ price:1, at:time+3600000 }
   }};
   check('future fetch or generated time is never fresh', !mod.isLivePriceFresh({...layer,fetched_at:future},time) && !mod.isLivePriceFresh({...layer,generated_at:future},time));
   check('cache reader also refuses a future fetch on the model and scalp routes', !mod.checkedPriceCache({...layer,fetched_at:future},time));
   const read = mod.checkedPriceCache(layer,time+2000);
   check('quotes can expire in cache while the fetch remains fresh', mod.isLivePriceFresh(layer,time+2000) && Object.keys(read.crypto).join() === 'BTC' && read.feed.live===1 && read.feed.total===4);
-  check('cache check preserves original values', layer.crypto.XRP && !layer.feed);
+  check('cache expiry preserves the host refresh list and original values', layer.crypto.XRP && !layer.feed.expired && read.feed.gecko.join() === 'ripple');
   check('expired cache cannot provide live prices', !mod.checkedPriceCache(layer,time+3600000));
 }
 

@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { COINS, DW, JOBS, UNWATCHED, advance, checkBars, compareSources, formatPush, historyProblems, jobProblems, lastRecorderLine, loadDataHealth, marketRef, parseUnits, recorderProblem, runDataWatch, siteProblems, systemdTime } from './scripts/data-watch.mjs';
+import { observeRelayFinish, COINS, DW, JOBS, UNWATCHED, advance, checkBars, compareSources, formatPush, historyProblems, jobProblems, lastRecorderLine, loadDataHealth, marketRef, parseUnits, recorderProblem, runDataWatch, siteProblems, systemdTime } from './scripts/data-watch.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR, NOW = Date.parse('2026-12-20T17:49:45Z');
 const stamp = (t) => `Sun ${new Date(t).toISOString().slice(0, 19).replace('T', ' ')} UTC`;
@@ -310,4 +310,29 @@ test('messages stay plain, short and under the phone limit', () => {
   assert.equal(formatPush({ news: [], again: [], fixed: [] }, NOW), null);
   for (const f of ['scripts/data-watch.mjs', 'docs/DATA_WATCH.md']) assert.doesNotMatch(readFileSync(new URL(`./${f}`, import.meta.url), 'utf8'), /—/);
   assert.ok(DW.confirm >= 2);
+});
+
+test('the :45 probe can observe the :42 relay finish without assuming success', async () => {
+  const key='fcs-quote-relay', first=unit({ActiveState:'activating',ExecMainExitTimestamp:'n/a',ExecMainStartTimestamp:stamp(NOW-3000)});
+  const snapshot={...good(),[key]:first};
+  const delay=async()=>{};
+  for (const result of ['success','exit-code']) {
+    let reads=0;
+    const finish={...first,ActiveState:'inactive',Result:result,ExecMainExitTimestamp:stamp(NOW+7000)};
+    const sampled=await observeRelayFinish(async()=>++reads<3?snapshot:{[key]:finish},delay);
+    assert.equal(sampled['fcs-account-journal'],snapshot['fcs-account-journal']);
+    assert.equal(sampled[key].Result,result);
+    const seen={[key]:{since:NOW-5*HOUR}};
+    const late=jobProblems(sampled,seen,NOW+8000);
+    assert.equal(late.some(p=>p.key==='jobs:'+key),result!=='success');
+  }
+  let tries=0;
+  assert.equal(await observeRelayFinish(async()=>{tries++;return snapshot},delay),snapshot);
+  assert.equal(tries,4);
+  const old={[key]:{since:NOW-5*HOUR}};
+  assert.ok(jobProblems(snapshot,old,NOW).some(p=>p.key==='jobs:'+key));
+  let attempts=0;
+  const changed=await observeRelayFinish(async()=>++attempts===1?snapshot:{[key]:unit({ExecMainStartTimestamp:stamp(NOW+57000)})},delay);
+  assert.equal(changed,snapshot);
+  assert.equal(await observeRelayFinish(async()=>null,delay),null);
 });
