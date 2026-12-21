@@ -7660,22 +7660,40 @@ export async function scoreDayLowAlerts(db, nowIso, getJson = fetchJson, days = 
 }
 
 export async function loadDayLowRecord(db) {
-  // An alert the phone never received is not part of the record (Codex review, 2026-12-21).
-  const { results = [] } = await db.prepare(`SELECT sent_at, price, final_low FROM day_low_alerts WHERE final_low IS NOT NULL AND alert_date >= ?
-    AND NOT EXISTS (SELECT 1 FROM push_outbox p WHERE p.id = day_low_alerts.outbox_id AND p.sent_at IS NULL) ORDER BY alert_date DESC LIMIT 1000`)
-    .bind(DAY_LOW_RECORD_SINCE).all();
+  // Only alerts that reached the phone service count, timed from delivery rather than from the queue (Codex review, 2026-12-21).
+  // The host notes delivered_at as it sends; the outbox's own sent_at covers a row logged a moment after the host sent it.
+  const { results = [] } = await db.prepare(`SELECT COALESCE(a.delivered_at, p.sent_at) AS sent_at, a.price, a.final_low FROM day_low_alerts a
+    LEFT JOIN push_outbox p ON p.id = a.outbox_id WHERE a.final_low IS NOT NULL AND a.alert_date >= ? AND COALESCE(a.delivered_at, p.sent_at) IS NOT NULL
+    ORDER BY a.alert_date DESC LIMIT 1000`).bind(DAY_LOW_RECORD_SINCE).all();
   return summarizeDayLowRecord(results);
 }
 
-// outboxId: the queued copy when the phone service refused the Worker. The
-// record leaves the alert out unless the host delivered it.
-export async function logDayLowAlerts(db, due, nowIso, outboxId = null) {
+// push: what sendPush returned. Sent now, or queued for the host (outbox_id), in
+// which case delivered_at waits for the host; the record leaves it out until then.
+export async function logDayLowAlerts(db, due, nowIso, push = null) {
   const rows = due.filter(d => d.side === 'bottom');
   if (!rows.length) return 0;
-  await db.batch(rows.map(d => db.prepare('INSERT OR IGNORE INTO day_low_alerts (alert_date, symbol, stage, sent_at, price, day_low_so_far, forecast_low, day_open, source, day_ratio, hour_ratio, minutes_left, outbox_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+  const outboxId = push?.how === 'queued' ? push.id ?? null : null, direct = push?.how === 'sent' ? nowIso : null;
+  await db.batch(rows.map(d => db.prepare(`INSERT OR IGNORE INTO day_low_alerts (alert_date, symbol, stage, sent_at, price, day_low_so_far, forecast_low, day_open, source, day_ratio, hour_ratio, minutes_left, outbox_id, delivered_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, (SELECT sent_at FROM push_outbox WHERE id = ?)))`)
     .bind(nowIso.slice(0, 10), d.symbol, d.stage, nowIso, d.price, d.dayLow ?? null, d.level ?? null, d.price / (1 + d.movePct / 100), d.source ?? null,
-      Number.isFinite(d.dayRatio) ? d.dayRatio : null, Number.isFinite(d.hourRatio) ? d.hourRatio : null, d.minutesLeft, outboxId)));
+      Number.isFinite(d.dayRatio) ? d.dayRatio : null, Number.isFinite(d.hourRatio) ? d.hourRatio : null, d.minutesLeft, outboxId, direct, outboxId)));
   return rows.length;
+}
+
+// Today's Buy watch claims as D1 remembers them: the alert log (with prices) and the
+// groups waiting in the outbox. The KV note can be lost after a push went out, and the
+// same signal must not then go out again in a group with other coins (Codex review, 2026-12-21).
+const DAY_ZONE_LOGGED_CLAIMS = { at: ['bottom', 'near-low'], near: ['near-low'], lower: ['lower-low'] };
+export async function storedDayZoneClaims(db, date) {
+  const out = {}, prefix = `day-zone|${date}|`;
+  try {
+    const { results: logged = [] } = await db.prepare('SELECT symbol, stage, price, sent_at FROM day_low_alerts WHERE alert_date = ?').bind(date).all();
+    for (const r of logged) for (const side of DAY_ZONE_LOGGED_CLAIMS[r.stage] || []) out[`${date}|${r.symbol}|${side}`] ||= { price: r.price, at: r.sent_at };
+    const { results: queued = [] } = await db.prepare('SELECT dedupe_key, queued_at FROM push_outbox WHERE dedupe_key >= ? AND dedupe_key < ?').bind(prefix, `day-zone|${date}}`).all();
+    for (const r of queued) for (const k of r.dedupe_key.slice(prefix.length).split(',')) if (k) out[k] ||= { at: r.queued_at };
+  } catch (error) { console.error('Stored Buy watch claims unavailable:', error.message); }
+  return out;
 }
 
 export async function dispatchDayZoneAlerts(env, cached, live, nowIso, loadQuotes = (zones, iso) => relayedDayZoneQuotes(env, zones, iso)) {
@@ -7693,8 +7711,13 @@ export async function dispatchDayZoneAlerts(env, cached, live, nowIso, loadQuote
     console.error('Unable to read day-zone alert state:', error.message);
     return 0;
   }
-  const due = evaluate(fired);
+  let due = evaluate(fired);
   if (!due.length) return 0;
+  if (env.FCS_DB) {
+    fired = { ...(await storedDayZoneClaims(env.FCS_DB, zones.date)), ...fired };
+    due = evaluate(fired);
+    if (!due.length) return 0;
+  }
   let record = null;
   if (env.FCS_DB && due.some(d => d.side === 'bottom')) {
     try {
@@ -7714,7 +7737,7 @@ export async function dispatchDayZoneAlerts(env, cached, live, nowIso, loadQuote
     await env.FCS_CACHE.put(DAY_ZONE_ALERT_STATE_KEY, JSON.stringify({ fired }), { expirationTtl: DAY_ZONE_ALERT_TTL_SECONDS });
   } catch (error) { console.error('Unable to persist accepted day-zone push:', error.message); }
   if (env.FCS_DB) {
-    try { await logDayLowAlerts(env.FCS_DB, due, nowIso, pushed.id ?? null); } catch (error) { console.error('Unable to log day-low push:', error.message); }
+    try { await logDayLowAlerts(env.FCS_DB, due, nowIso, pushed); } catch (error) { console.error('Unable to log day-low push:', error.message); }
   }
   return due.length;
 }

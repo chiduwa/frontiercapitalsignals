@@ -3676,6 +3676,7 @@ CREATE TABLE IF NOT EXISTS day_low_alerts (
   day_close REAL,
   scored_at TEXT,
   outbox_id INTEGER,  -- migrations/0069: queued copy when ntfy refused the Worker
+  delivered_at TEXT,  -- migrations/0069: when it reached the phone service; the record counts only these
   PRIMARY KEY (alert_date, symbol, stage)
 );
 CREATE INDEX IF NOT EXISTS idx_day_low_alerts_unscored ON day_low_alerts(final_low, alert_date);

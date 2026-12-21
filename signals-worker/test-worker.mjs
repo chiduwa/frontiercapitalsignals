@@ -2968,15 +2968,15 @@ console.log('\n== day zones: a long watch at the forecast and traded lows ==');
     await mod.dispatchDayZoneAlerts(logged, { dayZones: zones }, {}, iso, async () => ({ BTC: q(98) })) === 1
     && /Live record of these buy pushes: logging since 2026-12-19/.test(bodies[0]) && !klineCalls.length, bodies[0]);
   const row = sqlite.prepare('SELECT * FROM day_low_alerts').all();
-  check('the accepted push is stored once with the price, the low so far, the forecast low and the open',
-    row.length === 2 - 1 && row[0].stage === 'at' && row[0].price === 98 && row[0].day_low_so_far === 98 && row[0].forecast_low === 98
+  check('the accepted push is stored once with the price, the low so far, the forecast low and the open, delivered as it was sent',
+    row.length === 2 - 1 && row[0].stage === 'at' && row[0].delivered_at === iso && row[0].outbox_id === null && row[0].price === 98 && row[0].day_low_so_far === 98 && row[0].forecast_low === 98
     && Math.abs(row[0].day_open - 100) < 1e-9 && row[0].final_low === null, JSON.stringify(row));
   // Next UTC day: the same coin falls into its band again (record rows only, so the dates do not matter for the rule).
   const nextIso = '2026-10-03T01:05:00Z', nextZones = { date: '2026-10-03', bySymbol: { BTC: z } };
   sqlite.prepare("UPDATE day_low_alerts SET alert_date = '2026-12-20', sent_at = '2026-12-20T01:05:00Z'").run();
   check('a stored row dated before the record start is never quoted', (await mod.loadDayLowRecord(d1)).n === 0);
   sqlite.prepare("UPDATE day_low_alerts SET alert_date = '2026-10-02', sent_at = '2026-10-02T01:05:00Z'").run();
-  sqlite.prepare("INSERT INTO day_low_alerts (alert_date, symbol, stage, sent_at, price, source) VALUES ('2026-12-20', 'ETH', 'near', '2026-12-20T19:00:00Z', 100, 'binance-spot')").run();
+  sqlite.prepare("INSERT INTO day_low_alerts (alert_date, symbol, stage, sent_at, price, source, delivered_at) VALUES ('2026-12-20', 'ETH', 'near', '2026-12-20T19:00:00Z', 100, 'binance-spot', '2026-12-20T19:00:00Z')").run();
   sqlite.prepare("UPDATE day_low_alerts SET final_low = 99.5 WHERE symbol = 'ETH'").run();
   await mod.dispatchDayZoneAlerts(logged, { dayZones: nextZones }, {}, nextIso, async () => ({ BTC: q(98) }));
   const scored = sqlite.prepare("SELECT final_low, day_close, scored_at FROM day_low_alerts WHERE symbol = 'BTC' AND alert_date = '2026-10-02'").get();

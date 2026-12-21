@@ -179,8 +179,8 @@ async function series(opts, looks, step = 10 * MIN) {
   const out = [];
   for (let i = 0; i < looks; i++, now += step) {
     const o = typeof opts.at === 'function' ? { ...opts, ...opts.at(i, d.db) } : opts;
-    const held = RELAY_COINS.filter((c) => !(o.relayMissing || []).includes(c));
-    const body = { 'spot-quotes': { quotes: Object.fromEntries(RELAY_COINS.map((c) => [c, [100, 0, now]])) }, 'spot-bars': { bars: Object.fromEntries(held.map((c) => [c, [[now - 5 * MIN, 99, 100, 1e6, 10]]])) } };
+    const held = RELAY_COINS.filter((c) => !(o.relayMissing || []).includes(c)), quoted = RELAY_COINS.filter((c) => !(o.quotesMissing || []).includes(c));
+    const body = { 'spot-quotes': { quotes: Object.fromEntries([...quoted, 'DOGE'].map((c) => [c, [100, 0, now]])) }, 'spot-bars': { bars: Object.fromEntries(held.map((c) => [c, [[now - 5 * MIN, 99, 100, 1e6, 10]]])) } };
     for (const n of o.noRelay ? [] : ['spot-quotes', 'spot-bars']) d.db.prepare('INSERT OR REPLACE INTO live_quotes VALUES (?, ?, ?)').run(n, new Date(now - (o.relayAge || 30_000)).toISOString(), JSON.stringify(body[n]));
     d.db.exec('DELETE FROM push_outbox');
     for (const m of o.pushes || []) d.db.prepare("INSERT INTO push_outbox (queued_at, expires_at, body) VALUES (?, '', '{}')").run(new Date(now - m * MIN).toISOString());
@@ -232,7 +232,10 @@ test('an exchange outage, a drifting clock, old site prices and a bad stored clo
   assert.match(await text({ pushes: [9, 30] }), /2 alerts from the site did not reach your phone/);
   assert.doesNotMatch(await text({ pushes: [1, 1500], relayAge: 25 * MIN }), /did not reach your phone/);
   assert.match(await text({ noRelay: true }), /price feed to the site is empty/);
-  assert.match(await text({ relayMissing: ['XLM'] }), /price feed has nothing for XLM\. The Buy watch cannot alert on it\./);
+  assert.match(await text({ relayMissing: ['XLM'] }), /price feed has no candles for XLM\. The Buy watch cannot alert on it\./);
+  const quote = await text({ quotesMissing: ['HBAR'] });
+  assert.match(quote, /price feed has no Binance price for HBAR\./, 'even if CoinGecko fills the board, Codex 2026-12-21'); assert.doesNotMatch(quote, /Buy watch cannot/);
+  assert.match(await text({ quotesMissing: ['NEAR'], relayMissing: ['XLM', 'NEAR'] }), /no Binance price for NEAR and no candles for XLM, NEAR\. The Buy watch cannot alert on XLM, NEAR\./);
   assert.match(await text({ noUnits: true }), /cannot say whether its jobs are running/);
   assert.match(await text({ down: (u) => /fapi.*klines/.test(u) }), /Hourly candles could not be read for BTC futures/);
   assert.match(await text({ storedClose: 104 }), /Stored daily prices differ from the exchange: BTC/);
@@ -283,7 +286,7 @@ test('a fault clears only when the same coin, candle, job or day has been seen h
   assert.ok(still(h, 'site:wrong')); assert.equal(fixes(h), 0); assert.ok(h.sent.some((m) => /no live price for BTC/.test(m.message)));
   // A Buy watch coin missing from the candles is fixed only once its candles are back.
   const m = await series({ at: (i) => ({ relayMissing: i < 3 ? ['NEAR'] : [] }) }, 8);
-  assert.match(m.sent[0].message, /nothing for NEAR/); assert.equal(m.sent[1].title, 'Data check: fixed');
+  assert.match(m.sent[0].message, /no candles for NEAR/); assert.equal(m.sent[1].title, 'Data check: fixed');
   // A hole eleven days back must not be fixed by falling out of the ten-day window.
   const hole = (i, db) => { if (i === 0) db.prepare("DELETE FROM asset_daily_bars WHERE symbol = 'XLM' AND date = '2026-12-10'").run(); return {}; };
   const e = await series({ at: hole }, 5, 9 * HOUR);

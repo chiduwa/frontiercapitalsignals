@@ -88,10 +88,15 @@ export async function deliverPushes({ query, post, now = Date.now(), clock = ((t
     if (!(Date.parse(r.expires_at) > clock())) continue;
     try {
       await query('UPDATE push_outbox SET attempts = attempts + 1 WHERE id = ?', [r.id]);
+      // A slow database can carry a push past its time: look again just before sending (Codex review, 2026-12-21).
+      if (!(Date.parse(r.expires_at) > clock())) continue;
       await post(JSON.parse(r.body));
       sent++;
+      const done = new Date(clock()).toISOString();
       log(`quote-relay: sent a push queued at ${r.queued_at}`);
-      await query('UPDATE push_outbox SET sent_at = ? WHERE id = ?', [at, r.id]);
+      await query('UPDATE push_outbox SET sent_at = ? WHERE id = ?', [done, r.id]);
+      // The Buy watch record times an alert from when it reached the phone service, and counts only those that did.
+      await query('UPDATE day_low_alerts SET delivered_at = ? WHERE outbox_id = ? AND delivered_at IS NULL', [done, r.id]).catch((e) => log(`quote-relay: delivery time not noted: ${e.message}`));
     } catch (e) { failure = e; } // one bad push, or a busy database, must not hold up the next
   }
   // Unsent rows stay: the Buy watch record leaves those alerts out.

@@ -176,6 +176,51 @@ test('one alert is queued once, an unsent one stays out of the record, and nothi
   const slow = async (x) => { got.push(x.title); t += 5000; };
   assert.equal(await deliverPushes({ query, post: slow, now: t, clock: () => t, ...quiet }), 1);
   assert.deepEqual(got, ['first'], 'the first send ran past 19:00, so the up-hour push behind it is not sent late');
+  // A slow database between the look and the send: the time is checked again just before sending.
+  db.exec('DELETE FROM push_outbox'); await withFetch(refused, () => notifyBestHours(env, due, iso)); t = Date.parse('2026-12-20T18:59:58Z'); got.length = 0;
+  const busy = async (sql, p) => { if (/attempts = attempts \+ 1/.test(sql)) t += 5000; return query(sql, p); };
+  assert.equal(await deliverPushes({ query: busy, post: slow, now: t, clock: () => t, ...quiet }), 0); assert.deepEqual(got, []);
+});
+
+test('the record counts an alert from when the host delivered it, and the migration links the alerts logged before', async () => {
+  const { db, query, env } = d1(), iso = '2026-12-20T22:50:57.435Z'; env.NTFY_TOPIC = 't';
+  env.FCS_CACHE = { get: async () => null, put: async () => {} };
+  const zones = { date: '2026-12-20', bySymbol: { XLM: { open: 100, top: 106, bottom: 95, medianUpPct: 3, upLog: 0.05, medianDownPct: 3, downLog: 0.05, source: 'binance-spot' } } };
+  await withFetch(refused, () => dispatchDayZoneAlerts(env, { dayZones: zones }, { crypto: {} }, iso, async () => ({ XLM: { price: 94, dayLow: 93.9, dayRatio: 3, hourRatio: 3, source: 'binance-spot' } })));
+  assert.equal(db.prepare('SELECT delivered_at FROM day_low_alerts').get().delivered_at, null);
+  const t = Date.parse('2026-12-20T22:51:43.094Z');
+  await deliverPushes({ query, post: async () => {}, now: t - 900, clock: () => t, ...quiet });
+  assert.equal(db.prepare('SELECT delivered_at FROM day_low_alerts').get().delivered_at, '2026-12-20T22:51:43.094Z');
+  db.prepare("UPDATE day_low_alerts SET final_low = 93, sent_at = '2026-12-20T17:59:00Z', delivered_at = '2026-12-20T18:00:30Z'").run();
+  assert.deepEqual([(await loadDayLowRecord(env.FCS_DB)).late.n, (await loadDayLowRecord(env.FCS_DB)).early.n], [1, 0], 'queued before 18:00, delivered after: a late alert');
+  // Before 0069: the queued copy and the alert carry the same time, written by one dispatch.
+  const old = new DatabaseSync(':memory:');
+  for (const f of ['0065_day_low_alerts', '0068_push_outbox']) old.exec(readFileSync(new URL(`./migrations/${f}.sql`, import.meta.url), 'utf8'));
+  const alert = old.prepare("INSERT INTO day_low_alerts (alert_date, symbol, stage, sent_at, price, source) VALUES ('2026-12-20', ?, 'at', ?, 1, 'binance-spot')");
+  alert.run('XLM', '2026-12-20T22:50:57.435Z'); alert.run('SOL', '2026-12-20T22:55:57.009Z'); alert.run('XRP', '2026-12-20T22:55:57.009Z'); alert.run('HBAR', '2026-12-20T23:10:00.000Z'); alert.run('ARB', '2026-12-20T23:20:00.000Z');
+  const box = old.prepare('INSERT INTO push_outbox (queued_at, expires_at, body, sent_at) VALUES (?, ?, ?, ?)');
+  box.run('2026-12-20T22:50:57.435Z', '2026-12-20T23:00:57.435Z', JSON.stringify({ title: 'Buy watch: XLM $0.1150 near the low for the day' }), '2026-12-20T22:51:42.186Z');
+  box.run('2026-12-20T22:55:57.009Z', '2026-12-20T23:05:57.009Z', JSON.stringify({ title: 'Buy watch: SOL, XRP near the low for the day' }), '2026-12-20T22:56:42.192Z');
+  box.run('2026-12-20T23:10:00.000Z', '2026-12-20T23:20:00.000Z', JSON.stringify({ title: 'Buy watch: HBAR near the low for the day' }), null);
+  old.exec(readFileSync(new URL('./migrations/0069_push_dedupe_record.sql', import.meta.url), 'utf8'));
+  assert.deepEqual(old.prepare('SELECT symbol, delivered_at FROM day_low_alerts ORDER BY sent_at').all().map((r) => [r.symbol, r.delivered_at]),
+    [['XLM', '2026-12-20T22:51:42.186Z'], ['SOL', '2026-12-20T22:56:42.192Z'], ['XRP', '2026-12-20T22:56:42.192Z'], ['HBAR', null], ['ARB', null]], 'never sent, or no queued copy: no delivery to count');
+});
+
+test('a signal already queued is not pushed again in a group with other coins when the KV note was lost', async () => {
+  const { db, env } = d1(), iso = '2026-12-20T18:05:05.000Z'; env.NTFY_TOPIC = 't';
+  env.FCS_CACHE = { get: async () => null, put: async () => { throw new Error('KV down'); } };
+  const z = { open: 100, top: 106, bottom: 95, medianUpPct: 3, upLog: 0.05, medianDownPct: 3, downLog: 0.05, source: 'binance-spot' };
+  const zones = { date: '2026-12-20', bySymbol: { XLM: z, SOL: z } };
+  const q = { price: 94, dayLow: 93.9, dayRatio: 3, hourRatio: 3, source: 'binance-spot' };
+  const run = (coins, at) => withFetch(refused, () => dispatchDayZoneAlerts(env, { dayZones: zones }, { crypto: {} }, at, async () => Object.fromEntries(coins.map((c) => [c, q]))));
+  const titles = () => db.prepare('SELECT body FROM push_outbox ORDER BY id').all().map((r) => JSON.parse(r.body).title);
+  assert.equal(await run(['XLM'], iso), 1);
+  db.exec('DELETE FROM day_low_alerts');
+  assert.equal(await run(['XLM', 'SOL'], '2026-12-20T18:10:05.000Z'), 1, 'the queued copy alone remembers XLM');
+  assert.deepEqual(titles().map((t) => /XLM/.test(t)), [true, false]); assert.match(titles()[1], /SOL/);
+  db.exec('DELETE FROM push_outbox');
+  assert.equal(await run(['SOL'], '2026-12-20T18:15:05.000Z'), 0, 'and the alert log alone remembers SOL');
 });
 
 test('coins Binance lacks come from CoinGecko through the host, and its failure costs nothing else', async () => {

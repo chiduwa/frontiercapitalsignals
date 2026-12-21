@@ -328,9 +328,10 @@ export async function runDataWatch({ fetchJson, readUnits, query, post, dataDir,
     const a = clock(), t = (await fetchJson('https://fapi.binance.com/fapi/v1/time')).serverTime, b = clock();
     return t - (a + b) / 2;
   };
-  // With the Buy watch coins the candle row holds: a fresh row can still lack a coin whose candles failed (Codex review, 2026-12-21).
-  const relaySince = query ? attempt('price feed', () => query(`SELECT name, observed_at, CASE name WHEN 'spot-bars' THEN (SELECT group_concat(key) FROM json_each(live_quotes.body, '$.bars')
-    WHERE key IN (${RELAY_COINS.map((c) => `'${c}'`).join(', ')})) END AS coins FROM live_quotes WHERE name IN ('spot-quotes', 'spot-bars')`)) : null;
+  // With the Buy watch coins each row holds: a fresh row can still lack a coin whose candles or quote failed (Codex review,
+  // 2026-12-21). json_type looks the nine up directly: two rows read, not every quote in the row.
+  const holds = (c) => `CASE WHEN json_type(body, (CASE name WHEN 'spot-bars' THEN '$.bars.' ELSE '$.quotes.' END) || '${c}') IS NULL THEN '' ELSE '${c},' END`;
+  const relaySince = query ? attempt('price feed', () => query(`SELECT name, observed_at, ${RELAY_COINS.map(holds).join(' || ')} AS coins FROM live_quotes WHERE name IN ('spot-quotes', 'spot-bars')`)) : null;
   const stuck = query ? attempt('phone pushes', () => query('SELECT COUNT(*) AS n FROM push_outbox WHERE sent_at IS NULL AND queued_at < ? AND queued_at > ?', [new Date(clock() - DW.pushMinutes * MIN).toISOString(), new Date(clock() - DAY).toISOString()])) : null;
   const oiSince = query ? attempt('open interest', async () => Number((await query("SELECT MAX(ts) AS ts FROM oi_tick WHERE symbol = 'BTC'"))[0]?.ts)) : null;
   const [perp, spot, okx, bybit, skew] = await Promise.all([
@@ -419,9 +420,12 @@ export async function runDataWatch({ fetchJson, readUnits, query, post, dataDir,
       const ages = ['spot-quotes', 'spot-bars'].map((n) => (clock() - Date.parse(feed.find((r) => r.name === n)?.observed_at)) / MIN), worst = ages.some((a) => !finite(a)) ? NaN : Math.max(...ages);
       checks.relay = { minutes: finite(worst) ? Math.round(worst * 10) / 10 : null };
       judge('site:feed', !ages.every((a) => recentAge(a, DW.relayMinutes)), `The server's price feed to the site is ${finite(worst) ? `${span(worst)} old` : 'empty'}. Live prices and the Buy watch push depend on it.`, { important: true });
-      const held = new Set(String(feed.find((r) => r.name === 'spot-bars')?.coins || '').split(','));
-      const lacking = RELAY_COINS.filter((c) => !held.has(c));
-      judge('site:feed-coins', lacking.length, `The server's price feed has nothing for ${listed(lacking)}. The Buy watch cannot alert on ${lacking.length === 1 ? 'it' : 'them'}.`, { important: true, coins: lacking, checked: RELAY_COINS.filter((c) => held.has(c)) });
+      // A coin missing from the quotes may still show a price from CoinGecko, so the page checks alone would not see it.
+      const without = (n) => { const held = String(feed.find((r) => r.name === n)?.coins || '').split(','); return RELAY_COINS.filter((c) => !held.includes(c)); };
+      const noQuote = without('spot-quotes'), noBars = without('spot-bars'), lacking = RELAY_COINS.filter((c) => noQuote.includes(c) || noBars.includes(c));
+      const parts = [noQuote.length && `no Binance price for ${listed(noQuote)}`, noBars.length && `no candles for ${listed(noBars)}`].filter(Boolean);
+      judge('site:feed-coins', lacking.length, `The server's price feed has ${parts.join(' and ')}.${noBars.length ? ` The Buy watch cannot alert on ${parts.length > 1 ? listed(noBars) : noBars.length === 1 ? 'it' : 'them'}.` : ''}`,
+        { important: true, coins: lacking, checked: RELAY_COINS.filter((c) => !lacking.includes(c)) });
     }
     const waiting = (await stuck)?.[0]?.n;
     judge('site:pushes-unread', !finite(waiting), 'The monitor could not check the notification queue.');
