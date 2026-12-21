@@ -1,6 +1,7 @@
 // Single-pair USD-M watch. The hourly close band (E041) and the separate high/low
 // touch levels (E064) answer different questions. Neither predicts direction.
 import { profiles } from '../watch-profiles.js';
+import { phoneOn } from '../push-policy.js';
 import { coinMove, hourFactors, levelAt } from './expected-move.mjs';
 
 const H = 3600000, M5 = 300000, DAY = 24 * H;
@@ -201,7 +202,7 @@ export function createWatch({symbol, model, context, summarize}) {
     return out;
   }
 
-  async function run({read,write,clock=Date.now,load=getBars}) {
+  async function run({read,write,clock=Date.now,load=getBars,loud=true}) {
     const now = clock(), at = floor(now,M5), hour = floor(at,H);
     if (now-at > 90000) throw Error(`${symbol} scan too late`);
     const prev = await read();
@@ -220,7 +221,7 @@ export function createWatch({symbol, model, context, summarize}) {
     output.state.factors = factors;
     const done = clock();
     if (done-at > 90000 || done < now) throw Error(`${symbol} inputs expired`);
-    await write(statements(output,done));
+    await write(statements(loud ? output : {state:output.state},done));   // muted: recorded and shown, not queued
     return output;
   }
 
@@ -230,9 +231,10 @@ export function createWatch({symbol, model, context, summarize}) {
     if (!env.NTFY_TOPIC) throw Error(`${symbol} watch needs the FCS phone channel`);
     const result = await run({
       read:async () => JSON.parse((await d1(env,"SELECT body FROM live_quotes WHERE name=?",[feed]))[0]?.body || 'null'),
-      write:rows => d1Batch(env,rows)
+      write:rows => d1Batch(env,rows),
+      loud:phoneOn('five-minute-watch')
     });
-    console.log(result ? symbol+' ' + iso(result.state.at) + ' ' + (result.push?.title || 'watching') : symbol+' already recorded');
+    console.log(result ? symbol+' ' + iso(result.state.at) + ' ' + (result.push ? result.push.title + (phoneOn('five-minute-watch') ? '' : ' (page only)') : 'watching') : symbol+' already recorded');
   }
 
   return {checked, hourlyBand, forecast, reference, signal, settle, advance, statements, run, main};

@@ -35,6 +35,7 @@
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync, renameSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { RANGE_PHONE_HOURS } from '../push-policy.js';
 
 const HOUR = 3_600_000;
 const FAPI = 'https://fapi.binance.com';
@@ -305,6 +306,25 @@ export function formatDigest(results, tally, nowMs, P = PROTOCOL) {
   return { title: `Ranges ${hh} UTC: ${reliableCells} of ${cells} met the recent hit threshold`, message: body.join('\n') };
 }
 
+// The phone's once-a-day version (push-policy.js): one line a coin, 24 hours only.
+export function formatDaily(results, tally, nowMs) {
+  const rows = [], left = [];
+  for (const r of results) {
+    const f = r.horizons?.[24];
+    if (r.error || !f) left.push(label(r.asset));
+    else if (!f.reliable) left.push(label(r.asset));
+    else rows.push(`${label(r.asset)} ${fmtPrice(r.price)}: ${fmtPrice(f.lo, r.price)} to ${fmtPrice(f.hi, r.price)}`);
+  }
+  const t = tally?.[24];
+  return { title: `Ranges to ${new Date(nowMs + 24 * HOUR).toISOString().slice(11, 16)} UTC tomorrow`, message: [
+    rows.length ? 'Where the price should be 24 hours from now, about 8 times in 10:' : 'No coin has a range that has held well enough lately.',
+    ...rows,
+    left.length ? `Left out, their ranges missed too often lately: ${left.join(', ')}.` : '',
+    t?.total ? `Record: ${t.held} of ${t.total} held.` : '',
+    'This does not say up or down.'
+  ].filter(Boolean).join('\n') };
+}
+
 // ---- the job ----------------------------------------------------------------------------------------
 
 function monthFile(dir, kind, ms) { return join(dir, `${kind}-${new Date(ms).toISOString().slice(0, 7)}.ndjson`); }
@@ -318,7 +338,7 @@ async function pool(items, n, fn) {
 const toBars = (k, nowMs) => (Array.isArray(k) ? k : []).filter((x) => Number(x[6]) < nowMs)
   .map((x) => ({ t: Number(x[6]) + 1, h: Number(x[2]), l: Number(x[3]), c: Number(x[4]) }));
 
-export async function runWatch({ fetchJson, readSupply, post, dataDir, now = Date.now(), forceDigest = false, log = console.log, P = PROTOCOL }) {
+export async function runWatch({ fetchJson, readSupply, post, dataDir, now = Date.now(), forceDigest = false, phoneHours = null, log = console.log, P = PROTOCOL }) {
   mkdirSync(dataDir, { recursive: true });
   const klines = async (sym) => toBars(await fetchJson(`${FAPI}/fapi/v1/klines?symbol=${sym}USDT&interval=1h&limit=${P.history_hours}`), now);
 
@@ -395,12 +415,15 @@ export async function runWatch({ fetchJson, readSupply, post, dataDir, now = Dat
       if (f?.reliable) newSent.push({ asset: r.asset, H, t: r.t, model: f.model, price: r.price, lo: f.lo, hi: f.hi,
         ...(r.asset === MARKET ? { basket: Object.fromEntries(full.map((s) => [s, supply[s]])) } : {}) });
     }
-    if (post) {
-      try { await post(digest); pushed = true; } catch (e) { log(`range-watch push failed: ${e.message || e}`); }
+    // phoneHours: ranges are still issued and scored at every digest hour, the phone gets the short daily one.
+    const loud = forceDigest || !phoneHours || phoneHours.includes(hourUtc);
+    const quiet = Boolean(post) && !loud;
+    if (post && loud) {
+      try { await post(phoneHours ? formatDaily(slim, tally, latestT) : digest); pushed = true; } catch (e) { log(`range-watch push failed: ${e.message || e}`); }
     }
-    if (pushed || !post) {
-      if (pushed) { keep.push(...newSent); mem.lastDigestT = latestT; }
-      appendFileSync(monthFile(dataDir, 'digests', now), JSON.stringify({ at: new Date(now).toISOString(), t: latestT, pushed, ...digest, sent: pushed ? newSent : [] }) + '\n');
+    if (pushed || quiet || !post) {
+      if (pushed || quiet) { keep.push(...newSent); mem.lastDigestT = latestT; }
+      appendFileSync(monthFile(dataDir, 'digests', now), JSON.stringify({ at: new Date(now).toISOString(), t: latestT, pushed, ...digest, sent: pushed || quiet ? newSent : [] }) + '\n');
     }
   }
   mem.sent = keep; mem.tally = tally;
@@ -455,7 +478,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   const topic = process.env.NTFY_TOPIC;
   const push = process.env.RANGE_PUSH !== 'off';
   runWatch({ fetchJson: fetchJsonLive, readSupply: readSupplyLive, post: push && topic ? ntfyPoster(topic) : null, dataDir,
-    forceDigest: process.env.RANGE_FORCE_DIGEST === '1' })
+    forceDigest: process.env.RANGE_FORCE_DIGEST === '1', phoneHours: RANGE_PHONE_HOURS })
     .then(({ results }) => process.exit(results.some((r) => !r.error) ? 0 : 1))
     .catch((e) => { console.error(`range-watch failed: ${e?.stack || e}`); process.exit(1); });
 }

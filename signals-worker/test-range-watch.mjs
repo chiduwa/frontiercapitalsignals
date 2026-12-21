@@ -132,6 +132,21 @@ test('runWatch: digest pushed once per digest hour, ranges logged, then settled 
   assert.ok(readdirSync(dir).some((f) => f.startsWith('runs-')) && readdirSync(dir).some((f) => f.startsWith('digests-')));
 });
 
+test('phone hours: every digest hour is issued and scored, the phone hears one short note a day', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'fcs-range-quiet-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const P = { ...PROTOCOL, history_hours: 420 }, posts = [], eight = Date.parse('2026-12-06T08:00:00Z');
+  const go = (end) => runWatch({ phoneHours: [12], P, dataDir: dir, now: end + 120_000, log: () => {}, readSupply: async () => ({}), post: async (m) => { posts.push(m); },
+    fetchJson: async (url) => (url.includes('premiumIndex') ? [] : sim(420, 0.008, 100 + ASSETS.indexOf(url.match(/symbol=([A-Z0-9]+)USDT/)[1]), end).map((b) => [b.t - HOUR, '0', String(b.h), String(b.l), String(b.c), '0', b.t - 1])) });
+  const quiet = await go(eight), saved = () => JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8'));
+  assert.equal(posts.length, 0); assert.equal(quiet.pushed, false);
+  const issued = saved().sent.length; assert.ok(issued > 0, 'issued for scoring all the same');
+  await go(eight); assert.equal(saved().sent.length, issued, 'the same hour is issued once');
+  const noon = await go(eight + 4 * HOUR);
+  assert.equal(posts.length, 1); assert.equal(noon.pushed, true);
+  assert.match(posts[0].title, /^Ranges to 12:00 UTC tomorrow$/); assert.ok(posts[0].message.length < 700, posts[0].message);
+  assert.ok(noon.settled.length > 0, 'the quiet hour\'s ranges were scored');
+});
+
 test('missing OHLC cannot retroactively qualify Parkinson forecasts', () => {
   const b = sim(900, 0.01);
   const sparse = b.map((x, i) => i < 80 ? { ...x, h: x.c, l: x.c } : x);

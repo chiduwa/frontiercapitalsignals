@@ -32,6 +32,7 @@
 
 import { dispatchTradeJournalAlerts, handleTradeJournalRequest } from './trade-journal.js';
 import { watchPage } from './near-page.js';
+import { phoneOn } from './push-policy.js';
 import { utilityTagsFor } from './utility-tags.js';
 
 const MOUNT = '/signals';
@@ -7166,10 +7167,10 @@ export async function refreshLivePriceLayer(env) {
     // not notify a long/short entry until a separately scored setup earns that
     // direction; freshness cannot compensate for missing predictive evidence.
     await Promise.all([
-      dispatchDayZoneAlerts(env, cached, body, new Date().toISOString()).catch(error => {
+      dispatchDayZoneAlerts(env, cached, body, new Date().toISOString(), undefined, { tops: phoneOn('forecast-top') }).catch(error => {
         console.error('Day-zone alerts failed:', error.message);
       }),
-      dispatchBestHourAlerts(env, cached, nowIso).catch(error => {
+      (phoneOn('best-hour') ? dispatchBestHourAlerts(env, cached, nowIso) : Promise.resolve(0)).catch(error => {
         console.error('Best-hour alerts failed:', error.message);
       })
     ]);
@@ -7715,11 +7716,11 @@ export async function storedDayZoneClaims(db, date) {
   return out;
 }
 
-export async function dispatchDayZoneAlerts(env, cached, live, nowIso, loadQuotes = (zones, iso) => relayedDayZoneQuotes(env, zones, iso)) {
+export async function dispatchDayZoneAlerts(env, cached, live, nowIso, loadQuotes = (zones, iso) => relayedDayZoneQuotes(env, zones, iso), { tops = true } = {}) {
   if (!env?.NTFY_TOPIC || !env.FCS_CACHE) return 0;
   const zones = cached?.dayZones;
   const lowQuotes = await loadQuotes(zones, nowIso);
-  const evaluate = fired => dueDayZoneAlerts(zones, live?.crypto, nowIso, fired, lowQuotes);
+  const evaluate = fired => dueDayZoneAlerts(zones, live?.crypto, nowIso, fired, lowQuotes).filter(d => tops || d.side === 'bottom');
   if (!evaluate({}).length) return 0;
   let fired;
   try {

@@ -2845,6 +2845,12 @@ console.log('\n== day zones: today\'s forecast top/bottom for the always-tracked
   check('a quiet tick touches neither KV nor ntfy',
     await mod.dispatchDayZoneAlerts(zenv, { dayZones: zones }, { crypto: px(85000, 2700, 0.22, 88) }, '2026-10-02T18:05:00Z') === 0
     && zenv.FCS_CACHE.gets === 0 && zoneCalls.length === 0);
+  check('with forecast tops off, only the lows are sent', await (async () => {
+    const quiet = { NTFY_TOPIC: 'topic', FCS_CACHE: new MockKV() };
+    const all = mod.dueDayZoneAlerts(zones, above, '2026-10-02T18:05:00Z', {}, lowQuotes), lows = all.filter(d => d.side === 'bottom').length;
+    return all.length > lows && await mod.dispatchDayZoneAlerts(quiet, { dayZones: zones }, { crypto: above }, '2026-10-02T18:05:00Z', async () => lowQuotes, { tops: false }) === lows;
+  })());
+  zoneCalls.length = 0;
   const sentN = await mod.dispatchDayZoneAlerts(zenv, { dayZones: zones }, { crypto: above }, '2026-10-02T18:05:00Z', async () => lowQuotes);
   check('three alerts on one tick go out as ONE push', sentN === 3 && zoneCalls.length === 1 && zoneCalls[0].url.endsWith('/topic'), String(zoneCalls.length));
   await mod.dispatchDayZoneAlerts(zenv, { dayZones: zones }, { crypto: above }, '2026-10-02T18:10:00Z', async () => lowQuotes);

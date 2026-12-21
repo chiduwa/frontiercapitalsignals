@@ -22,6 +22,7 @@
 import { d1, d1Batch, chunk } from './d1-client.mjs';
 import { planEntry } from './flush-entry.mjs';
 import { summarise, formatSummary, formatPct } from './price-change.mjs';
+import { FOLLOWED } from '../push-policy.js';
 
 // Credentials are resolved when the loop actually runs, NOT at import. The
 // classifier below is the load-bearing logic and it is pure — a test suite
@@ -660,7 +661,7 @@ async function main() {
       // expensive to the reader and wants only material ones.
       const last = alertState.get(symbol);
       const verdict = shouldAlert(last, move, nowMs, { triggerPct: triggers.get(symbol) ?? MOVE_PCT_TRIGGER });
-      if (!verdict.alert) continue;
+      if (!verdict.alert || !FOLLOWED.has(symbol)) continue;   // recorded either way; the phone hears of followed coins
       const { title, body } = buildAlert(symbol, move, history.get(symbol), nowMs);
       console.log(`    ALERT (${verdict.reason}): ${title}`);
       if (!await pushAlert({ title, body, up: move.direction === 'up' })) continue;

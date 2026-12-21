@@ -27,6 +27,7 @@ import { pathToFileURL } from 'node:url';
 import { decouplingChain, scoreDecoupling, DECOUPLING_UNIVERSE, hourStart } from './decoupling-watch.mjs';
 import { runMoveStep, MW } from './move-watch.mjs';
 import { runConsolidationStep } from './consolidation-watch.mjs';
+import { phone } from '../push-policy.js';
 
 const HOUR = 3_600_000, DAY = 86_400_000;
 const FAPI = 'https://fapi.binance.com';
@@ -127,7 +128,7 @@ async function pool(items, n, fn, gapMs = 0) {
 }
 const newRecord = () => ({ n: 0, big: 0, kept: 0, baseSum: 0 });
 
-export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), log = console.log, gapMs = 60, fillGapMs = SW.fillGapMs, P = SW, MP = MW, moveWatch = true, consolidationWatch = false }) {
+export async function runWatch({ fetchJson, post, postMove = post, postCreep = post, dataDir, now = Date.now(), log = console.log, gapMs = 60, fillGapMs = SW.fillGapMs, P = SW, MP = MW, moveWatch = true, consolidationWatch = false }) {
   mkdirSync(join(dataDir, 'bars'), { recursive: true });
   const statePath = join(dataDir, 'state.json');
   const st = loadJson(statePath, {});
@@ -274,7 +275,7 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), log
   // The early-move watch (E050) on the same bars; its failure never stops the stand-out watch.
   let move = null;
   if (moveWatch) {
-    try { move = await runMoveStep({ bars, symbols: moveUniverse.filter((s) => bars[s]?.length), volume: st.universe.volume || {}, st, post, dataDir, now, log, P: MP }); }
+    try { move = await runMoveStep({ bars, symbols: moveUniverse.filter((s) => bars[s]?.length), volume: st.universe.volume || {}, st, post: postMove, dataDir, now, log, P: MP }); }
     catch (e) { log(`move-watch failed: ${e?.stack || e}`); }
   }
 
@@ -282,7 +283,7 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), log
   // its own ledger; its failure never stops the stand-out watch.
   let consolidation = null;
   if (consolidationWatch) {
-    try { consolidation = await runConsolidationStep({ fetchJson, st, post, dataDir, now, log }); }
+    try { consolidation = await runConsolidationStep({ fetchJson, st, post: postCreep, dataDir, now, log }); }
     catch (e) { log(`consolidation-watch failed: ${e?.stack || e}`); }
   }
 
@@ -330,7 +331,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   const topic = process.env.NTFY_TOPIC;
   const push = process.env.STANDOUT_PUSH !== 'off';
   // The E052 step runs on the host unless CONSOLIDATION_WATCH=off; library callers (tests) opt in.
-  runWatch({ fetchJson: fetchJsonLive, post: push && topic ? ntfyPoster(topic) : null, dataDir, consolidationWatch: process.env.CONSOLIDATION_WATCH !== 'off' })
+  const post = push && topic ? ntfyPoster(topic) : null;
+  runWatch({ fetchJson: fetchJsonLive, post: phone('standout', post), postMove: phone('move-building', post), postCreep: phone('calm-creep', post), dataDir, consolidationWatch: process.env.CONSOLIDATION_WATCH !== 'off' })
     .then(() => process.exit(0))
     .catch((e) => { console.error(`standout-watch failed: ${e?.stack || e}`); process.exit(1); });
 }

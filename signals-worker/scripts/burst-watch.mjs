@@ -25,6 +25,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { cryptoPerps } from './standout-watch.mjs';
+import { phone } from '../push-policy.js';
 
 const MIN5 = 300_000, DAY = 86_400_000;
 const FAPI = 'https://fapi.binance.com';
@@ -338,7 +339,7 @@ function ntfyPoster(topic) {
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   const dataDir = process.env.BURST_DATA_DIR || '/var/lib/fcs-burst-watch';
   const topic = process.env.NTFY_TOPIC;
-  runBurstWatch({ fetchJson: fetchJsonLive, post: process.env.BURST_PUSH !== 'off' && topic ? ntfyPoster(topic) : null, dataDir })
+  runBurstWatch({ fetchJson: fetchJsonLive, post: phone('burst', process.env.BURST_PUSH !== 'off' && topic ? ntfyPoster(topic) : null), dataDir })
     .then(() => process.exit(0))
     .catch((e) => { console.error(`burst-watch failed: ${e?.stack || e}`); process.exit(1); });
 }

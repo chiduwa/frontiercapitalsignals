@@ -16,6 +16,7 @@ import { d1, d1Batch, chunk, readAllDailyBars, pageAll } from './d1-client.mjs';
 import { sanitizeBars } from './panel-features.mjs';
 import { isQuantizedSeries, binanceDailyBars, yahooRecentBars, isYahooCryptoDataTrustworthy } from './archive.mjs';
 import { isNonDirectionalAsset } from '../worker.js';
+import { phoneOn } from '../push-policy.js';
 
 export const WATCH_VERSION = 'big-move-watch-v1';
 
@@ -292,7 +293,7 @@ async function main() {
     console.log(`big-move state: ${state.open.length} open, ${state.scored.length} scored`
       + (state.recovered.length ? `, ${state.recovered.length} outcomes recovered for coins the archive dropped: ${state.recovered.map(r => `${r.symbol} ${r.as_of}`).join(', ')}` : ''));
   } else if (cmd === 'import') {
-    const r = await importResults(env, JSON.parse(await readFile(a, 'utf8')));
+    const r = await importResults(env, JSON.parse(await readFile(a, 'utf8')), phoneOn('big-move-list') ? {} : { notify: async () => false });
     console.log(`big-move import: ${r.statements} statements, notified=${r.notified}`);
   } else {
     throw new Error('usage: big-move-watch-io.mjs series|export|import <file>');

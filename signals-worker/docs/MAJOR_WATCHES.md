@@ -1,5 +1,7 @@
 # BTC and ETH watches
 
+Phone alerts from this watch have been off since 2026-12-21 ([PHONE_ALERTS](PHONE_ALERTS.md)). The page and the record carry on.
+
 Use /signals/btc and /signals/eth. Both watches use Binance USD-M perpetual data, including the peer comparisons. Each scanner has an independent hourly model, five-minute check, daily brief, setup history, coverage count, and practice record. BTC compares with ETH and SOL. ETH compares with BTC and SOL. Positive gaps mean a larger percentage gain or a smaller percentage loss over the same period.
 
 The XLM [practice routine](XLM_WATCH.md) also applies here. Record a higher, lower or skip decision in the first 15 minutes. A call compares the next hourly close with the previous close. Scores by reason stay in the local browser for the last 100 choices per coin. Revisit within seven days to grade skipped hours of browsing. No orders are placed.

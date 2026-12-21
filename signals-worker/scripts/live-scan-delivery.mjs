@@ -11,7 +11,7 @@ export async function loadPushedBars(fired, { env, query }) {
   const ats = [...new Set(fired.map(hit => hit.features.at))];
   if (!ats.length) return new Set();
   const rows = await query(env, `SELECT DISTINCT symbol, cast_at FROM surge_signal_log
-    WHERE notified = 1 AND cast_at IN (${ats.map(() => '?').join(',')})`, ats);
+    WHERE notified IN (1, 2) AND cast_at IN (${ats.map(() => '?').join(',')})`, ats);
   return new Set(rows.map(row => surgeBarKey(row.symbol, row.cast_at)));
 }
 
@@ -88,4 +88,15 @@ export async function deliverSurgeBatch(pending, push, { notify, env, query }) {
       [item.cfg.id, item.h.symbol, item.h.features.at]);
   }
   return pending.length;
+}
+
+// Alerts that passed every gate but stay off the phone (push-policy.js) are
+// marked 2: the squeeze log (fuel-shadow) keeps following the same alerts as
+// before, and only alerts that were sent (1) get a one-hour follow-up.
+export async function markQuiet(quiet, { env, query }) {
+  for (const item of quiet) {
+    await query(env, 'UPDATE surge_signal_log SET notified = 2 WHERE config_id = ? AND symbol = ? AND cast_at = ? AND notified = 0',
+      [item.cfg.id, item.h.symbol, item.h.features.at]);
+  }
+  return quiet.length;
 }

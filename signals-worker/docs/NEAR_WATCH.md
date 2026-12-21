@@ -1,5 +1,7 @@
 # NEAR watch
 
+Phone alerts from this watch have been off since 2026-12-21 ([PHONE_ALERTS](PHONE_ALERTS.md)). The page and the record carry on.
+
 The FCS overview links to /signals/near. It uses only Binance USD-M NEARUSDT perpetual candles. It has no order path. The market scanner runs separately from the site's spot forecasts and the account journal.
 
 ## Operation

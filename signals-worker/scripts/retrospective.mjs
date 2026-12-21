@@ -49,6 +49,7 @@
 // Invoked by .github/workflows/signals-retrospective.yml.
 import { pathToFileURL } from 'node:url';
 import { d1, chunk, forEachConcurrent, readAllRows } from './d1-client.mjs';
+import { phoneOn } from '../push-policy.js';
 import {
   binanceGlobalKlines, binanceGlobalTradablePairs, describeMissedMove, classifyMiss,
   isNonDirectionalAsset, COINGECKO_BACKOFFS_MS, isRetryableFetchError, coingeckoHeaders,
@@ -1642,7 +1643,7 @@ async function main() {
   // hour 15%), so "visible before the peak" is hindsight. The early-move watch (scripts/move-watch.mjs) pushes
   // the version that does warn: 5x volume on a 5%+ hour. Each line says which of the two this move had.
   const actionable = rows.filter((r) => r.cause !== 'caught' && r.detected === 1 && (r.gain_to_peak_pct || 0) >= MIN_ACTIONABLE_GAIN_PCT);
-  if (actionable.length) {
+  if (actionable.length && phoneOn('missed-moves')) {
     const top = actionable.sort((a, b) => (b.gain_to_peak_pct || 0) - (a.gain_to_peak_pct || 0)).slice(0, 5);
     const bar = (r) => {
       if (!r.alert_bar_at) return 'no completed early-move alert bar before the peak';

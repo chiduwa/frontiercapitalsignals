@@ -173,6 +173,11 @@ test('runWatch: fetch to ledger to push; tracked only; one digest a day; no repe
   assert.match(posts[0].title, /XLM: open interest \+[\d.]+% as price fell/);
   assert.match(posts[1].title, /Positioning digest: 2 short builds/);
   const r2 = await runWatch({ fetchJson: async (u) => make(T + HOUR)(u), post, dataDir: dir, now: T + HOUR + 14 * 60_000, cfg: cfg2, log: () => {}, story: false });
+  {   // both muted (push-policy.js): the same builds are found and logged, the phone stays quiet
+    const quietDir = mkdtempSync(join(tmpdir(), 'fcs-pos-quiet-')); t.after(() => rmSync(quietDir, { recursive: true, force: true })); const heard = [];
+    const q = await runWatch({ fetchJson: async (u) => make(T)(u), post: async (m) => { heard.push(m); }, dataDir: quietDir, now: T + 14 * 60_000, cfg: cfg2, log: () => {}, story: false, builds: false, dailyDigest: false });
+    assert.deepEqual(heard, []); assert.equal(q.events.length, r1.events.length); assert.ok(q.events.length > 0);
+  }
   assert.equal(r2.pushed.length, 0);
   assert.equal(posts.length, 2);
   const files = readdirSync(dir).sort();

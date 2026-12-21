@@ -383,7 +383,7 @@ export function fallReading(summary, windowHours = 6) {
 // ongoing move keeps qualifying. Simpler than reconstructing a true
 // state machine, and lines up with the user's own stated tolerance
 // ("max a day or two old") for this alert family specifically.
-export async function checkAndNotifySuddenMoves(env, nowIso, windowHours = 6, cryptoThresholdPct = 10, stockThresholdPct = 6, marketThresholdPct = 5) {
+export async function checkAndNotifySuddenMoves(env, nowIso, windowHours = 6, cryptoThresholdPct = 10, stockThresholdPct = 6, marketThresholdPct = 5, { phoneFor = () => true } = {}) {
   if (!env.NTFY_TOPIC) return 0;
   const cutoff = new Date(new Date(nowIso).getTime() - (windowHours + 1) * 3600 * 1000).toISOString();
   const rows = await d1(env, `SELECT symbol, asset_class, run_at, price FROM asset_price_log WHERE run_at >= ? ORDER BY symbol, run_at`, [cutoff]);
@@ -473,18 +473,20 @@ export async function checkAndNotifySuddenMoves(env, nowIso, windowHours = 6, cr
   }
   // One push for the build's movers (push-batch.mjs); each coin keeps its own
   // dedup state and its own log row, with its full message.
-  if (pending.length) {
-    const push = combinePushes(pending, {
+  // Coins the reader does not follow (push-policy.js) keep their log row, which feeds /api/feed.
+  const loud = pending.filter((p) => phoneFor(p.symbol));
+  if (loud.length) {
+    const push = combinePushes(loud, {
       noun: 'Post-move',
       footer: `Observed after the moves, each against its price ~${windowHours}h ago. `
-        + (pending.some((p) => p.fall) ? `Past falls like these were higher three days later ${Math.round(FALL_EVIDENCE.pump.higher72 * 100)}% of the time when giving back a pump, ${Math.round(FALL_EVIDENCE.day.higher72 * 100)}% when down on the day too, and the price traded below the lowest hourly reading of those six hours within three days ${Math.round(FALL_EVIDENCE.lowerLowAll * 100)}% of the time. ` : '')
+        + (loud.some((p) => p.fall) ? `Past falls like these were higher three days later ${Math.round(FALL_EVIDENCE.pump.higher72 * 100)}% of the time when giving back a pump, ${Math.round(FALL_EVIDENCE.day.higher72 * 100)}% when down on the day too, and the price traded below the lowest hourly reading of those six hours within three days ${Math.round(FALL_EVIDENCE.lowerLowAll * 100)}% of the time. ` : '')
         + 'This does not predict continuation or reversal and is not an entry/exit signal; '
         + 'check verified news, liquidity, spread, and volume before acting.'
     });
     await sendNtfy(env.NTFY_TOPIC, push);
-    for (const p of pending) await recordNotification(env, 'suddenmove', p.symbol, p.value, p.push, nowIso);
-    sent += pending.length;
+    sent += loud.length;
   }
+  for (const p of pending) await recordNotification(env, 'suddenmove', p.symbol, p.value, p.push, nowIso);
   return sent;
 }
 

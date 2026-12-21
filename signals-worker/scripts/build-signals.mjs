@@ -39,6 +39,7 @@ import { loadLowcapWatch } from './lowcap-watch-io.mjs';
 import { loadExhaustion } from './exhaustion-io.mjs';
 import { loadDataHealth } from './data-watch.mjs';
 import { loadProfitGrowth, loadCompanyProfitMetrics } from './profit-growth.mjs';
+import { FOLLOWED, phoneOn } from '../push-policy.js';
 
 const { CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, FCS_KV_NAMESPACE_ID, FCS_D1_DATABASE_ID, TREFIS_OVERRIDES, GITHUB_EVENT_NAME, FORCE_REFRESH, NTFY_TOPIC } = process.env;
 for (const [name, v] of Object.entries({ CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, FCS_KV_NAMESPACE_ID })) {
@@ -585,13 +586,13 @@ if (FCS_D1_DATABASE_ID) {
   try {
     // Same already-flowing asset_price_log this run's own logRun call
     // (above) just wrote to -- no new fetch.
-    const suddenMoveAlerts = await checkAndNotifySuddenMoves(env, payload.generated_at);
+    const suddenMoveAlerts = await checkAndNotifySuddenMoves(env, payload.generated_at, undefined, undefined, undefined, undefined, { phoneFor: (s) => FOLLOWED.has(s) });
     console.log(`sudden-move (disruptive/major) alerts: ${suddenMoveAlerts} sent${env.NTFY_TOPIC ? '' : ' (NTFY_TOPIC not set, skipped)'}`);
   } catch (e) {
     console.error('sudden-move alert check failed (KV already updated, dashboard unaffected):', e.message || e);
   }
   try {
-    const consolidationAlerts = await checkAndNotifyConsolidations(env, payload.generated_at);
+    const consolidationAlerts = phoneOn('consolidation') ? await checkAndNotifyConsolidations(env, payload.generated_at) : 0;
     console.log(`consolidation alerts: ${consolidationAlerts} sent${env.NTFY_TOPIC ? '' : ' (NTFY_TOPIC not set, skipped)'}`);
   } catch (e) {
     console.error('consolidation alert check failed (KV already updated, dashboard unaffected):', e.message || e);

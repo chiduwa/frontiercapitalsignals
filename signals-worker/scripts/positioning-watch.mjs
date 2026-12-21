@@ -31,6 +31,7 @@ import { maCrossCheck, formatCrosses, binanceDaily } from './ma-cross.mjs';
 import { swingCheck, formatSwings } from './swing-turns.mjs';
 import { btcThirdHourly, cycleCheck, formatCycleEvents } from './cycle-watch.mjs';
 import { storyStep, latestDvol } from './market-story.mjs';
+import { phoneOn } from '../push-policy.js';
 
 const HOUR = 3_600_000;
 const FAPI = 'https://fapi.binance.com';
@@ -380,7 +381,7 @@ async function pool(items, n, fn) {
   return out;
 }
 
-export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pushMode = 'tracked', cfg = JSON.parse(readFileSync(CONFIG_PATH, 'utf8')), log = console.log, maCross = true, swing = maCross, cycle = maCross, story = cycle, marketLogDir = process.env.MARKET_LOG_DIR || '/var/lib/fcs-market-log' }) {
+export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pushMode = 'tracked', builds = true, dailyDigest = true, cfg = JSON.parse(readFileSync(CONFIG_PATH, 'utf8')), log = console.log, maCross = true, swing = maCross, cycle = maCross, story = cycle, marketLogDir = process.env.MARKET_LOG_DIR || '/var/lib/fcs-market-log' }) {
   mkdirSync(dataDir, { recursive: true });
   const started = Date.now();
   const venueContext = async (endpoint) => {
@@ -472,7 +473,7 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
       next.story = storyRes.story;
     } catch (e) { log(`market-story failed: ${e?.message || e}`); }
   }
-  const pushable = (sym) => pushMode === 'all' || (pushMode === 'tracked' && TRACKED.includes(sym));
+  const pushable = (sym) => builds && (pushMode === 'all' || (pushMode === 'tracked' && TRACKED.includes(sym)));
   const toPush = [
     ...events.filter((e) => e.window === 24 && pushable(e.sym)).map((e) => ({ e, n: formatBuild(e, cfg) })),
     ...unwinds.filter((u, i, all) => pushable(u.sym) && all.findIndex((v) => v.sym === u.sym && v.side === u.side && v.t === u.t) === i).map((u) => ({ e: u, n: formatUnwind(u) })),
@@ -527,7 +528,7 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
     const AR = PROTOCOL.account_ratio;
     const extreme = states.some((s) => !s.error && AR.coins.includes(s.sym) && finite(s.ls_q) && (s.ls_q >= 1 - AR.extreme || s.ls_q <= AR.extreme));
     const any = breadth[24].SHORT.length + breadth[24].LONG.length + breadth[72].SHORT.length + breadth[72].LONG.length + (extreme ? 1 : 0);
-    if (any && post && pushMode !== 'off') {
+    if (any && dailyDigest && post && pushMode !== 'off') {
       digest = formatDigest(states, breadth, cfg);
       if (!(await send(digest))) { failed.push({ title: digest.title, message: digest.message, created: now }); digest = { ...digest, error: true }; }
     }
@@ -582,7 +583,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   const dataDir = process.env.POSITIONING_DATA_DIR || '/var/lib/fcs-positioning';
   const pushMode = ['tracked', 'all', 'off'].includes(process.env.POSITIONING_PUSH) ? process.env.POSITIONING_PUSH : 'tracked';
   const topic = process.env.NTFY_TOPIC;
-  runWatch({ fetchJson: fetchJsonLive, post: pushMode !== 'off' && topic ? ntfyPoster(topic) : null, dataDir, pushMode })
+  runWatch({ fetchJson: fetchJsonLive, post: pushMode !== 'off' && topic ? ntfyPoster(topic) : null, dataDir, pushMode,
+    builds: phoneOn('positioning-builds'), dailyDigest: phoneOn('positioning-digest') })
     .then(() => process.exit(0))
     .catch((e) => { console.error(`positioning-watch failed: ${e?.stack || e}`); process.exit(1); });
 }

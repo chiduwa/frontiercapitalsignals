@@ -69,7 +69,7 @@ jobs:
           node --test test-day-zones.mjs
           node --test test-expected-move.mjs test-near-watch.mjs test-xlm-watch.mjs test-major-watches.mjs
           node --test test-data-watch.mjs test-quote-relay.mjs
-          node --test test-push-batch.mjs
+          node --test test-push-batch.mjs test-push-policy.mjs
           node --test test-recorders.mjs
           node --test test-market-trend.mjs
           node --test test-live-scan-delivery.mjs test-exhaustion-followup.mjs test-fuel-shadow.mjs test-liquidation-collector.mjs

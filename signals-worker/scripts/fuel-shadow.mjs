@@ -217,7 +217,7 @@ export async function runShadow(options = {}) {
     CLOUDFLARE_API_TOKEN: env.CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID: env.CLOUDFLARE_ACCOUNT_ID,
     FCS_D1_DATABASE_ID: env.FCS_D1_DATABASE_ID
   }, 'SELECT symbol, cast_at, MAX(entry_price) AS entry_price, GROUP_CONCAT(config_id) AS configs '
-    + 'FROM surge_signal_log WHERE notified = 1 AND dir = -1 AND cast_at >= ? '
+    + 'FROM surge_signal_log WHERE notified IN (1, 2) AND dir = -1 AND cast_at >= ? '
     + 'GROUP BY symbol, cast_at ORDER BY cast_at, symbol', [iso(started - (WINDOW_HOURS + 1) * HOUR)]));
   if (alertsResult.status !== 'ok' || !Array.isArray(alertsResult.data)) {
     const result = { ...common, at: iso(clock()), record_type: 'run_complete', status: 'failed',

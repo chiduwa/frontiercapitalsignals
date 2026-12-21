@@ -43,10 +43,11 @@ import {
 import { loadGaps, futuresGapFor } from './futures-gap.mjs';
 import { formatPct, formatPrice } from './price-change.mjs';
 import { combinePushes } from './push-batch.mjs';
-import { deliverSurgeBatch, loadPushedBars, sendPush, surgeBarKey } from './live-scan-delivery.mjs';
+import { deliverSurgeBatch, loadPushedBars, markQuiet, sendPush, surgeBarKey } from './live-scan-delivery.mjs';
 import { runDecouplingWatch } from './decoupling-watch-io.mjs';
 import { runCoinRotation } from './coin-rotation-io.mjs';
 import { runExhaustionFollowups } from './exhaustion-followup.mjs';
+import { warningToPhone } from '../push-policy.js';
 
 const { CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, FCS_D1_DATABASE_ID, NTFY_TOPIC } = process.env;
 for (const [name, v] of Object.entries({ CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, FCS_D1_DATABASE_ID })) {
@@ -369,6 +370,9 @@ async function main() {
   // configuration, is not pushed again.
   const alreadyPushed = await loadPushedBars(fired, { env, query: d1 });
   if (alreadyPushed.size) console.log(`  coin/bar pairs already pushed in an earlier run: ${[...alreadyPushed].sort().join(', ')}`);
+  // Phone: coins he holds or follows, and the strongest class on a coin with
+  // futures (push-policy.js). The rest are recorded and on the page.
+  const rings = (cfg, h) => cfg.dir !== -1 || warningToPhone({ symbol: h.symbol, strength: h.strength, held: watch.has(h.symbol) });
   const pending = [];                    // this run's alerts: one push for all of them (push-batch.mjs)
   const bases = new Map();
   const byConfig = {};
@@ -385,7 +389,9 @@ async function main() {
     if (!gate.allowed || !hits.length) continue;
     // Coins you hold first, then the most extreme print.
     const key = (h) => (watch.has(h.symbol) ? 1e9 : 0) + (cfg.id === 'exhaustion_calibrated' ? (h.features.volZ ?? 0) : h.features.ratio);
-    const top = hits.sort((a, b) => key(b) - key(a)).slice(0, MAX_ALERTS - pending.length);
+    // The cap never drops one meant for the phone behind ones that stay on the page.
+    const room = Math.max(0, MAX_ALERTS - pending.length);
+    const top = hits.sort((a, b) => key(b) - key(a)).filter((h, i) => i < room || rings(cfg, h));
     for (const h of top) {
       const bars = barsBySymbol[h.symbol];
       const exhaustion = cfg.dir === -1;
@@ -416,28 +422,30 @@ async function main() {
         }
       });
       bases.set(cfg.label, gate.why);
-      if (pending.length >= MAX_ALERTS) break;
     }
-    if (pending.length >= MAX_ALERTS) break;
   }
-  if (pending.length) {
-    const exhaustionOnly = pending.every(p => p.cfg.dir === -1);
-    const push = combinePushes(pending, {
+  const loud = pending.filter((p) => rings(p.cfg, p.h));
+  const quiet = pending.filter((p) => !loud.includes(p));
+  if (quiet.length && !DRY_RUN) await markQuiet(quiet, { env, query: d1 });
+  console.log(`phone: ${loud.length} sent on, ${quiet.length} kept to the page (${quiet.map((p) => `${p.h.symbol} ${p.h.strength ? `${p.h.strength.score}/${p.h.strength.max}` : 'no strength'}`).join(', ') || 'none'})`);
+  if (loud.length) {
+    const exhaustionOnly = loud.every(p => p.cfg.dir === -1);
+    const push = combinePushes(loud, {
       noun: exhaustionOnly ? 'Volume exhaustion' : 'Volume signals',
       footer: [
         exhaustionOnly ? 'Read: weakness ahead over about a day on mid-size and thin coins; on the largest coins only a caution. Every print is listed under Recent exhaustion prints on the signals page.' : '',
-        pending.some((p) => p.h.strength)
+        loud.some((p) => p.h.strength)
           ? `Strength counts the warning signs an alert carries. An ordinary hour is lower three days later ${Math.round(STRENGTH_EVIDENCE.ordinaryLower72 * 100)}% of the time. At every strength about ${Math.round(STRENGTH_EVIDENCE.run20 * 10)} in 10 still traded 20% higher at some point within two weeks.`
           : '',
         // The caution a single alert carries must survive batching (Codex audit 2026-10-12).
-        pending.some((p) => p.cfg.dir === -1)
+        loud.some((p) => p.cfg.dir === -1)
           ? `Not a short entry: upside can continue. In pooled historical research, about ${Math.round(EXHAUSTION_PATH_RISK.all.ran85 * 10)} in 10 eligible signals saw the futures MARK price at least 8.5% above a modeled perpetual entry at the open 5 minutes after the signal hour closed, at some point in the following 24 hours. This measures an any-time excursion, not whether it preceded a decline or movement from this notification's current price.`
           : '',
-        ...[...bases].map(([label, why]) => `${label} basis: ${why}.`),
+        ...[...bases].filter(([label]) => loud.some((p) => p.cfg.label === label)).map(([label, why]) => `${label} basis: ${why}.`),
         'Not financial advice.'
       ].filter(Boolean).join('\n')
     });
-    sent = await deliverSurgeBatch(pending, push, { notify, env, query: d1 });
+    sent = await deliverSurgeBatch(loud, push, { notify, env, query: d1 });
   }
 
   // One hour after each pushed exhaustion alert: what the first hour did and what
