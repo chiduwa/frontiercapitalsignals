@@ -23,7 +23,7 @@ import { d1, d1Batch, chunk } from './d1-client.mjs';
 import { planEntry } from './flush-entry.mjs';
 import { summarise, formatSummary, formatPct } from './price-change.mjs';
 import { FOLLOWED } from '../push-policy.js';
-import { venueSymbol } from './derivatives-archive.mjs';
+import { venueSymbol, venueMultiplier } from './derivatives-archive.mjs';
 
 // Credentials are resolved when the loop actually runs, NOT at import. The
 // classifier below is the load-bearing logic and it is pure — a test suite
@@ -435,12 +435,12 @@ function shouldAlertUncapped(last, move, nowMs, { cooldownMin, extensionPct }) {
 // NEAR was followed here without being guaranteed. Same request budget.
 export const ALWAYS_TRACKED_OI = Object.freeze([...FOLLOWED]);
 
-// Binance quotes some perpetuals per 1,000 or 1,000,000 coins. PEPE held a slot
+// Binance quotes some perpetuals per 1,000 or 1,000,000 coins, or under another name (BEAMX). PEPE held a slot
 // for months while every request for "PEPEUSDT" failed. Ticks are stored per
 // coin (price divided, contracts multiplied); the dollar figure is the same.
 export function contractFor(symbol) {
-  const venue = venueSymbol(symbol), scaled = venue !== `${symbol}USDT`;
-  return { venue, scaled, mult: !scaled ? 1 : venue.startsWith('1000000') || venue.startsWith('1M') ? 1e6 : 1e3 };
+  const venue = venueSymbol(symbol);
+  return { venue, scaled: venue !== `${symbol}USDT`, mult: venueMultiplier(symbol) };
 }
 export function selectOiWatchlist(rankedSymbols, limit = 40) {
   const cap = Math.max(ALWAYS_TRACKED_OI.length, Number.isFinite(limit) ? Math.floor(limit) : 40);
@@ -632,7 +632,7 @@ async function main() {
     }
 
     for (const symbol of symbols) {
-      // Scaled contracts are sampled, not classified: flush_event feeds the flush
+      // Contracts under another name are sampled, not classified: flush_event feeds the flush
       // trader, whose input does not change before the owner's decision (L18).
       if (contractFor(symbol).scaled) continue;
       const move = detectMove(history.get(symbol));

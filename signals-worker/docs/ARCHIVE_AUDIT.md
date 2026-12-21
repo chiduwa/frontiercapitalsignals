@@ -143,6 +143,40 @@ the point.
   15.9% instead of 3.5%. `scripts/outcome-audit.mjs` now runs in the same
   weekly job, after the prices.
 
+## Every close against the futures price (2026-12-21)
+
+About 90 coins have no Binance spot pair. They were checked on their latest
+price only, and that was not enough:
+
+| Coin | What was stored |
+|---|---|
+| BEAM | the old Beam's prices, 2.7x too high in October. The two had converged by the time the audit looked |
+| EDGE | another EDGE at a third of the price, December 6 to 14 |
+| TAG | one frozen price for 14 months |
+| MEW, MOG, POPCAT, DEEP, SPX and about ten more | a block of wrong CoinGecko closes, January 10 to March 27, up to 3x off |
+
+Binance publishes the open interest of each perpetual in dollars and in coins
+(`derivatives_daily`). One divided by the other is the futures price at the UTC
+close. Over 245,782 stored closes the two differ by 0.1% on a typical day.
+Bybit and OKX agreed with the futures price, not the archive, on the disputed
+days of 17 coins.
+
+- A stored close counts as wrong when it is more than 10% off the futures price
+  and CoinGecko's current history for the coin's id agrees with the futures
+  price within 5%. It is replaced by CoinGecko's close for that day.
+- A few wrong Yahoo days inside a Yahoo stretch are marked `spike` instead. The
+  two suppliers date a close differently, so swapping them would add a false
+  flat day.
+- Ten or more wrong days older than CoinGecko's one-year limit make the history
+  up to them unusable (`level-shift`).
+- Where CoinGecko does not side with the futures price, nothing changes and the
+  run lists the coin. ONE and PRL are other tokens on Binance. IDOL is a real
+  dispute: CoinGecko still serves the odd closes itself.
+
+At the source, the daily backfill now refuses a Yahoo series that disagrees with
+the coin's own last 20 stored closes (`yahooMatchesStored`), not only one that is
+3x off today's price. CoinGecko, asked by coin id, takes over.
+
 ## How a score is judged
 
 - A replayed score was entered at the archived close itself. If either close
@@ -187,9 +221,8 @@ Then run `refreshRollups()` (the nightly replay does it whenever it adds rows).
   it was left as it is.
 - **AI and ONE** keep their archive as it is: Binance lists other tokens under
   those tickers, and there is no second reference for them.
-- **Coins not on Binance** are checked only when their latest price is far off
-  the universe's. A wrong token trading near the right one's price would still
-  pass.
+- **Coins with neither a Binance spot pair nor a perpetual** (AI and BTT) are
+  checked only on their latest price.
 
 ## Undoing a replacement, or removing a marker
 

@@ -174,7 +174,12 @@ function database(close = 100) {
   db.exec(readFileSync(new URL('./migrations/0067_live_quotes.sql', import.meta.url), 'utf8'));
   db.exec(readFileSync(new URL('./migrations/0068_push_outbox.sql', import.meta.url), 'utf8'));
   for (const c of COINS) for (let i = 1; i <= 14; i++) db.prepare('INSERT INTO asset_daily_bars VALUES (?,?,?)').run(c, new Date(NOW + DAY - i * DAY).toISOString().slice(0, 10), close);
-  return { db, query: async (sql, params = []) => db.prepare(sql).all(...params) };
+  // D1 refuses what a local SQLite allows: more than 5 joined SELECTs or 100 values (a false alarm on 2026-12-21).
+  return { db, query: async (sql, params = []) => {
+    if ((sql.match(/\b(UNION|INTERSECT|EXCEPT)\b/gi) || []).length > 4) throw new Error('too many terms in compound SELECT');
+    if (params.length > 100) throw new Error('too many SQL variables');
+    return db.prepare(sql).all(...params);
+  } };
 }
 async function series(opts, looks, step = 10 * MIN) {
   let now = opts.from || NOW; const dataDir = mkdtempSync(join(tmpdir(), 'dw-')), sent = [], d = database(opts.storedClose);

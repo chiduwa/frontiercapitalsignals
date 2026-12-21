@@ -2,7 +2,8 @@
 // token, rounded, or zero, and what the audit would do about each. Pure checks
 // on synthetic series shaped like the real cases (SKY, WLD, SHIB, ONE, BEAM).
 // Run: node test-crypto-archive-audit.mjs
-import { auditCoin, quarantineFor, coingeckoCheck, quantizedAnywhere, AUDIT } from './scripts/crypto-archive-audit.mjs';
+import { auditCoin, quarantineFor, coingeckoCheck, futuresCheck, futuresRepairs, quantizedAnywhere, AUDIT } from './scripts/crypto-archive-audit.mjs';
+import { venueMultiplier } from './scripts/derivatives-archive.mjs';
 
 let failures = 0;
 const check = (name, cond, detail = '') => {
@@ -11,6 +12,7 @@ const check = (name, cond, detail = '') => {
 };
 
 const day = (i) => new Date(Date.UTC(2024, 0, 1) + i * 86400000).toISOString().slice(0, 10);
+const day2 = (d) => (Date.parse(`${d}T00:00:00Z`) - Date.UTC(2024, 0, 1)) / 86400000;
 let seed = 5;
 const rand = () => { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296; };
 const walk = (n, start, vol = 0.03) => { let p = start; return Array.from({ length: n }, () => (p *= Math.exp(vol * (rand() - 0.5) * 2))); };
@@ -123,6 +125,40 @@ console.log('\n== CoinGecko, for a coin Binance does not list (BEAM) ==');
   const other = coingeckoCheck(privacyCoin, gecko);
   check('another token: its year is replaced, and the older bars are counted as unusable',
     other.verdict === 'another-token' && other.replace.length > 300 && other.preRows >= 900 && other.firstGecko === day(1001), JSON.stringify({ ...other, replace: other.replace?.length }));
+}
+
+console.log('\n== every close against the futures price (2026-12-21) ==');
+{
+  const N = 400, px = walk(N, 0.5), futures = new Map(px.map((c, k) => [day(k), c * 1.001]));
+  const gecko = px.map((c, k) => ({ date: day(k + 1), close: c, high: null, low: null, volume: 1 })).slice(-300);   // D holds D-1's close; one year only
+  const row = (k, close, source) => ({ date: day(source === 'coingecko' ? k + 1 : k), open: null, close, high: null, low: null, volume: 1, source });
+  const run = (rows, g = gecko, f = futures) => { const c = futuresCheck(rows, f); return { c, ...futuresRepairs(rows, c, g) }; };
+
+  const good = run(px.map((c, k) => row(k, c, 'coingecko')));
+  check('right closes, CoinGecko-dated: nothing off', good.c.off.length === 0 && good.c.compared === N && !good.replace.length && !good.usableFrom, JSON.stringify(good.c.off.length));
+
+  const block = run(px.map((c, k) => row(k, k >= 200 && k < 270 ? c * 1.8 : c, 'coingecko')));
+  check('a wrong block of CoinGecko closes (MEW): replaced by the same days, right', block.replace.length === 70 && block.replace.every((x) => Math.abs(x.newBar.close / px[day2(x.date) - 1] - 1) < 1e-9) && !block.unsettled, JSON.stringify([block.replace.length, block.unsettled]));
+
+  const nine = run(px.map((c, k) => (k >= 380 && k < 389 ? row(k, c / 3, 'yahoo') : row(k, c, 'coingecko'))).filter((r, i, a) => a.findIndex((x) => x.date === r.date) === i));
+  check('nine Yahoo days of another token among CoinGecko days (EDGE): replaced', nine.replace.length >= 8 && !nine.setAside.length, JSON.stringify([nine.replace.length, nine.setAside.length]));
+
+  const two = run(px.map((c, k) => row(k, k === 350 || k === 351 ? c * 1.34 : c, 'yahoo')));
+  check('two wrong Yahoo days inside a Yahoo stretch (ZETA): set aside, no seam made', two.setAside.length === 2 && !two.replace.length, JSON.stringify([two.setAside, two.replace.length]));
+
+  const long = run(px.map((c, k) => (k < 330 ? row(k, 0.0023, 'yahoo') : row(k, c, 'coingecko'))).filter((r, i, a) => a.findIndex((x) => x.date === r.date) === i));
+  check('a frozen year and more (TAG): CoinGecko\'s year repaired, the rest unusable', long.replace.length > 200 && long.usableFrom === gecko[0].date, JSON.stringify([long.replace.length, long.usableFrom, gecko[0].date]));
+
+  const launch = run(px.map((c, k) => row(k, c, 'yahoo')), gecko, new Map(px.map((c, k) => [day(k), k > 200 && k < 215 ? c * 1.3 : c])));
+  check('the futures price parted from spot and CoinGecko sides with the archive (a squeeze): left alone', launch.c.off.length === 14 && !launch.replace.length && !launch.setAside.length && launch.unsettled === 14, JSON.stringify(launch.unsettled));
+
+  const other = run(px.map((c, k) => row(k, c * 150, 'coingecko')), gecko.map((g) => ({ ...g, close: g.close * 150 })));
+  check('Binance lists another token under the ticker (ONE): left alone, nothing marked', !other.replace.length && !other.usableFrom && other.unsettled === N, JSON.stringify([other.replace.length, other.usableFrom]));
+
+  const blind = run(px.map((c, k) => row(k, k < 60 ? c * 2 : c, 'yahoo')), null);
+  check('no CoinGecko history to confirm with: left alone', !blind.replace.length && !blind.usableFrom && blind.unsettled === 60);
+
+  check('contract units: per 1,000, per 1,000,000, renamed, plain', venueMultiplier('PEPE') === 1e3 && venueMultiplier('MOG') === 1e6 && venueMultiplier('BABYDOGE') === 1e6 && venueMultiplier('BEAM') === 1 && venueMultiplier('1000SATS') === 1);
 }
 
 console.log('\n== no archive coverage to judge ==');

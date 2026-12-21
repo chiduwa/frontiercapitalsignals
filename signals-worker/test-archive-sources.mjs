@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { binanceDailyBars, withoutCoinGeckoSeam, coinGeckoReplacement, replaceCoinGeckoBars, alignRowsByTrueClose,
-  isQuantizedSeries, isYahooCryptoDataTrustworthy, yahooReplacement, replaceBarsFromSource,
+  isQuantizedSeries, isYahooCryptoDataTrustworthy, yahooMatchesStored, yahooReplacement, replaceBarsFromSource,
   IDENTITY_MAX_RATIO, BINANCE_FIRST_MAX_RATIO } from './scripts/archive.mjs';
 import { selectArchiveUpdates } from './scripts/archive-policy.mjs';
 
@@ -51,6 +51,17 @@ test('a same-ticker different asset, or a dead listing, is refused rather than a
   const dead = fakeBinance(200);
   await assert.rejects(binanceDailyBars('ARB', 0.25, { fetcher: dead.fetcher, nowMs }), /stale/);
   await assert.rejects(binanceDailyBars('ARB', 0.25, { fetcher: async () => [], nowMs }), /thin history/);
+});
+
+test('Yahoo must agree with the coin\'s own stored closes, not only sit near its price', () => {
+  const px = Array.from({ length: 40 }, (_, i) => 0.0028 * (1 + 0.04 * Math.sin(i))), date = (i) => new Date(t0 + i * DAY).toISOString().slice(0, 10);
+  const stored = px.map((close, i) => ({ date: date(i + 1), close, source: 'coingecko' }));   // D holds D-1's close
+  const yahoo = (k) => px.map((c, i) => ({ date: date(i), close: c * k }));
+  assert.equal(yahooMatchesStored(yahoo(1), stored), true);
+  assert.equal(yahooMatchesStored(yahoo(2.8), stored), false, 'the old Beam, inside the 3x band');
+  assert.equal(yahooMatchesStored(yahoo(0.35), stored), false, 'another EDGE');
+  assert.equal(yahooMatchesStored(yahoo(2.8), stored.slice(0, 3)), true, 'too little history to say');
+  assert.equal(yahooMatchesStored(yahoo(1).map((b, i) => ({ ...b, close: i > 35 ? b.close * 1.6 : b.close })), stored), true, 'a real jump on the newest days');
 });
 
 test('identity bands: a close collision (Skycoin 4x off Sky) is refused, and Binance-first wants 1.5x', async () => {

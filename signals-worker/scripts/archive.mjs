@@ -143,6 +143,20 @@ export function isYahooCryptoDataTrustworthy(bars, refPrice, nowMs, maxStaleDays
   return !isQuantizedSeries(bars.map(b => b.close));
 }
 
+// A ticker that has become another token can still trade near the right price:
+// Yahoo's BEAM-USD was the old Beam at 2.7x and EDGE-USD another EDGE at a third
+// of the price, both inside the band above, and 9 to 44 days of each were stored
+// (found 2026-12-21). The coin's own last stored closes settle it. stored:
+// { date, close, source } rows; a CoinGecko row dated D holds the close of D-1.
+export function yahooMatchesStored(bars, stored, { days = 20, minOverlap = 5, maxMedianGap = Math.log(1.1) } = {}) {
+  const byDate = new Map((bars || []).map((b) => [b.date, b.close]));
+  const before = (d) => new Date(Date.parse(`${d}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
+  const gaps = (stored || []).filter((r) => r.close > 0).sort((a, b) => a.date.localeCompare(b.date)).slice(-days)
+    .map((r) => Math.abs(Math.log(byDate.get(r.source === 'coingecko' ? before(r.date) : r.date) / r.close)))
+    .filter(Number.isFinite).sort((a, b) => a - b);
+  return gaps.length < minOverlap || gaps[Math.floor(gaps.length / 2)] <= maxMedianGap;
+}
+
 // Too few decimals is not a price series (2026-09-24). Yahoo keeps SHIB, BONK,
 // FLOKI, LUNC, XEC and HTX at about six decimals: BONK printed 6 distinct
 // closes in 60 days, and HTX "moved" 50% whenever its rounding flipped between

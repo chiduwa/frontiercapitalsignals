@@ -35,6 +35,8 @@
 //     Beam) is checked against CoinGecko's last year for the universe's id.
 //     If the archive disagrees there too, the year is replaced by CoinGecko's
 //     closes and everything before it is marked unusable;
+//   - every one of them is also checked day by day against its futures price
+//     (added 2026-12-21, futuresCheck below);
 //   - a close of zero is not a price (Yahoo rounds BABYDOGE and BTT away
 //     entirely): every such row is quarantined as a spike.
 //
@@ -44,6 +46,7 @@ import { writeFileSync } from 'node:fs';
 import { d1, d1Batch, chunk } from './d1-client.mjs';
 import { binanceDailyBars, coingeckoDailyBars, isQuantizedSeries, replaceBarsFromSource } from './archive.mjs';
 import { detectBadBars } from './bar-quarantine.mjs';
+import { venueMultiplier } from './derivatives-archive.mjs';
 
 export const AUDIT_VERSION = 'identity-audit-v1';
 export const AUDIT = Object.freeze({
@@ -56,7 +59,10 @@ export const AUDIT = Object.freeze({
   earlyDays: 30,                // the first month of Binance coverage decides the pre-listing history
   earlyMinRows: 5,              // ... if the archive has at least this many of its own rows in it
   earlyMismatchShare: 0.5,      // more than half of them wrong: the history before was another token
-  joinGap: Math.log(3)          // otherwise: last archived close before the listing vs Binance's first
+  joinGap: Math.log(3),         // otherwise: last archived close before the listing vs Binance's first
+  confirmGap: Math.log(1.05),   // CoinGecko and the futures price agree this closely before a row counts as wrong
+  runDays: 5,                   // a wrong stretch shorter than this, with no CoinGecko row beside it, is set aside, not replaced
+  oldDays: 10                   // this many wrong days older than CoinGecko's year: the history up to them is unusable
 });
 
 const dayShift = (d, n) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
@@ -170,6 +176,52 @@ export function coingeckoCheck(rows, gecko) {
   };
 }
 
+// Coins without a Binance spot pair used to be checked on their latest price
+// only. That missed the old Beam's prices stored as BEAM (the two had converged
+// by the time it ran), another EDGE for nine days, a frozen TAG for 14 months,
+// and a block of wrong CoinGecko closes on 14 coins from 2026-01-10 to 03-27, up
+// to 3x off. Binance publishes each perpetual's open interest in dollars and in
+// coins: one divided by the other is the futures price at the UTC close. Over
+// 245,782 stored closes the two differ by 0.1% on a typical day.
+//
+// A futures price can part from spot for real (a launch, a squeeze), so a row
+// counts as wrong only when CoinGecko's current history for the coin's id and
+// the futures price agree with each other and the stored close is off both.
+export function futuresCheck(rows, futures) {
+  const pairs = rows.filter((r) => r.close > 0 && r.source !== 'binance')
+    .map((r) => ({ r, f: futures.get(r.source === 'coingecko' ? dayShift(r.date, -1) : r.date) })).filter((x) => x.f > 0);
+  const off = pairs.filter((x) => logGap(x.r.close, x.f) > AUDIT.rowGap);
+  const recent = pairs.slice(-60), good = recent.filter((x) => logGap(x.r.close, x.f) <= AUDIT.rowGap).length;
+  return { compared: pairs.length, off, sameCoin: pairs.length >= AUDIT.minOverlap && good >= 0.8 * recent.length };
+}
+
+// gecko: CoinGecko's daily history for the coin's id, or null when there is none.
+export function futuresRepairs(rows, check, gecko) {
+  const byDate = new Map((gecko || []).map((b) => [b.date, b])), first = gecko?.[0]?.date ?? null;
+  const agrees = (x) => { const g = byDate.get(x.r.source === 'coingecko' ? x.r.date : dayShift(x.r.date, 1)); return g?.close > 0 && logGap(g.close, x.f) <= AUDIT.confirmGap; };
+  const wrong = new Set(check.off.filter(agrees).map((x) => x.r.date));
+  const replace = [], setAside = [];
+  // A CoinGecko row dated D holds D-1's close, a Yahoo row D's own: one dropped among the other makes a false flat
+  // day. So a few Yahoo days inside a Yahoo stretch are set aside instead of replaced.
+  for (let i = 0; i < rows.length; i++) {
+    if (!wrong.has(rows[i].date)) continue;
+    let j = i; while (j + 1 < rows.length && wrong.has(rows[j + 1].date)) j++;
+    const beside = rows[i - 1]?.source === 'coingecko' || rows[j + 1]?.source === 'coingecko';
+    for (const r of rows.slice(i, j + 1)) {
+      const bar = byDate.get(r.date);
+      if (bar && (r.source === 'coingecko' || beside || j - i + 1 >= AUDIT.runDays)) replace.push({ date: r.date, source: r.source, oldClose: r.close, newBar: bar });
+      else setAside.push(r.date);
+    }
+    i = j;
+  }
+  const open = check.off.filter((x) => !wrong.has(x.r.date));
+  const old = open.filter((x) => first && x.r.date < first).map((x) => x.r.date);
+  const same = check.sameCoin || replace.length >= AUDIT.minOverlap;
+  const aside = new Set(setAside);
+  const usableFrom = same && old.length >= AUDIT.oldDays ? rows.find((r) => r.date > old[old.length - 1] && !aside.has(r.date))?.date ?? null : null;
+  return { replace, setAside, usableFrom, unsettled: open.length - (usableFrom ? old.length : 0) };
+}
+
 // The universe's coins (the ids the engine means) and their current prices,
 // with the CoinGecko demo key when there is one: the keyless endpoint answers
 // 403 to GitHub's shared runners at times.
@@ -193,6 +245,31 @@ async function universePrices(key) {
     }
   }
   return out;
+}
+
+// The largest coin under each ticker, for coins that have left the universe but
+// still have scores. A wrong match changes nothing: its prices would not agree.
+async function idsBySymbol(symbols, key) {
+  const out = new Map(), headers = { 'User-Agent': 'fcs-archive-audit', ...(key ? { 'x-cg-demo-api-key': key } : {}) };
+  for (const group of chunk(symbols, 40)) {
+    const url = `https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&include_tokens=top&per_page=250&symbols=${encodeURIComponent(group.join(',').toLowerCase())}`;
+    for (let k = 0; k < 3; k++) {
+      try {
+        const r = await fetch(url, { headers });
+        if (r.ok) { for (const c of await r.json()) { const s = String(c.symbol || '').toUpperCase(); if (!out.has(s)) out.set(s, c.id); } break; }
+      } catch { /* retried below */ }
+      await new Promise((res) => setTimeout(res, 15000));
+    }
+  }
+  return out;
+}
+
+// CoinGecko's demo key allows 30 calls a minute.
+async function pacedYear(id) {
+  for (let k = 0; ; k++) {
+    await new Promise((res) => setTimeout(res, k ? 30000 : 2500));
+    try { return await coingeckoDailyBars(id, 365); } catch (e) { if (k >= 2 || !/HTTP 429/.test(e.message)) throw e; }
+  }
 }
 
 // A coin's archived rows on the given dates. D1 binds at most 100 values a
@@ -279,6 +356,33 @@ async function main() {
       }
     } catch (e) { a.coingecko = { verdict: 'error', error: e.message }; }
   }
+  // Every coin not checked against a Binance spot pair: day by day against its futures price.
+  const settledAlready = new Set(geckoPlans.map((p) => p.symbol)), unsettled = [], disputed = [];
+  for (const [s, a] of Object.entries(report.coins)) {
+    if (a.verdict === 'verified' || settledAlready.has(s)) continue;
+    const mult = venueMultiplier(s);
+    const futures = new Map((await d1(env, 'SELECT date, oi_usd_close AS usd, oi_qty_close AS qty FROM derivatives_daily WHERE symbol = ? AND oi_usd_close > 0 AND oi_qty_close > 0', [s]))
+      .map((r) => [r.date, r.usd / r.qty / mult]));
+    const rows = await d1(env, "SELECT date, open, close, high, low, volume, source FROM asset_daily_bars WHERE asset_class = 'crypto' AND symbol = ? ORDER BY date", [s]);
+    const check = futuresCheck(rows, futures);
+    a.futures = { compared: check.compared, off: check.off.length };
+    if (check.off.length) disputed.push({ s, a, rows, check });
+  }
+  const ids = await idsBySymbol(disputed.filter((x) => !x.a.universeId).map((x) => x.s), process.env.COINGECKO_API_KEY || '');
+  for (const { s, a, rows, check } of disputed) {
+    const id = a.universeId || ids.get(s);
+    a.futures.id = id || null;
+    let gecko = null;
+    if (id) try { gecko = await pacedYear(id); } catch (e) { a.futures.error = e.message; }
+    const fix = futuresRepairs(rows, check, gecko);
+    Object.assign(a.futures, { replaced: fix.replace.length, setAside: fix.setAside.length, usableFrom: fix.usableFrom, unsettled: fix.unsettled });
+    console.log(`${s.padEnd(10)} vs its futures price: ${check.off.length} of ${check.compared} closes off by >10%; ${fix.replace.length} to replace, ${fix.setAside.length} set aside, ${fix.unsettled} unsettled${fix.usableFrom ? `; unusable before ${fix.usableFrom}` : ''}${gecko ? '' : ` (no CoinGecko history to confirm with${a.futures.error ? `: ${a.futures.error}` : ''})`}`);
+    if (fix.unsettled) unsettled.push(`${s} ${fix.unsettled}`);
+    if (fix.replace.length) { geckoPlans.push({ symbol: s, rows: fix.replace }); toReplace += fix.replace.length; }
+    for (const date of fix.setAside) quarantine.push(['crypto', s, date, 'spike', 'identity audit: the futures price and CoinGecko agree on another close', AUDIT_VERSION, now]);
+    if (fix.usableFrom) quarantine.push(['crypto', s, fix.usableFrom, 'level-shift', 'identity audit: the closes before this day are not this coin\'s (off its futures price)', AUDIT_VERSION, now]);
+  }
+  if (unsettled.length) console.log(`off the futures price, not confirmed by CoinGecko, left alone: ${unsettled.join(', ')}`);
   // A close of zero is not a price.
   const zeros = await d1(env, "SELECT symbol, date FROM asset_daily_bars WHERE asset_class = 'crypto' AND close <= 0");
   for (const z of zeros) {
@@ -326,7 +430,10 @@ async function main() {
         VALUES ${group.map(() => '(?,?,?,?,?,?,?,?,?)').join(',')}`,
         group.flatMap((r) => [run, r.symbol, r.date, r.open, r.close, r.high, r.low, r.volume, r.source]));
     }
-    await replaceBarsFromSource(env, plan.rows.map((x) => ({ symbol: plan.symbol, assetClass: 'crypto', ...x.newBar, source: 'coingecko' })), 'yahoo');
+    for (const src of ['yahoo', 'coingecko']) {
+      const bars = plan.rows.filter((x) => x.source === src).map((x) => ({ symbol: plan.symbol, assetClass: 'crypto', ...x.newBar, source: 'coingecko' }));
+      if (bars.length) await replaceBarsFromSource(env, bars, src);
+    }
   }
   // Markers are sticky. Once a coin's early history is marked as another
   // token, the rows that showed it (its first month on Binance) have been

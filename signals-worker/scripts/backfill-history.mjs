@@ -18,7 +18,7 @@ import {
   yahooHourlyBars, computeSwingTimeTallies, replaceSwingTimeBootstrap, getSwingTimeCoverage,
   replaceTimeOfDayBootstrap, getTimeOfDayCoverage, getOpenCoverage,
   binanceUsExchangeInfo, binanceUsKlines, getExistingHourlyCoverage, upsertHourlyBars,
-  isYahooCryptoDataTrustworthy, binanceDailyBars, withoutCoinGeckoSeam, coinGeckoReplacement, replaceCoinGeckoBars,
+  isYahooCryptoDataTrustworthy, yahooMatchesStored, binanceDailyBars, withoutCoinGeckoSeam, coinGeckoReplacement, replaceCoinGeckoBars,
   BINANCE_FIRST_MAX_RATIO,
   isQuantizedSeries, yahooReplacement, replaceBarsFromSource
 } from './archive.mjs';
@@ -177,7 +177,8 @@ async function main() {
     const needsOpen = backfillOpen && !(openCoverage[a.symbol] > 0);
     if (!fullAudit && !needsDailyRefresh(existing, Date.now(), needsOpen)) continue;
 
-    let bars = null, source = null, yahooQuantized = false;
+    let bars = null, source = null, yahooQuantized = false, storedRows = null;
+    const loadStored = async () => (storedRows ??= await d1(env, 'SELECT date, source, close FROM asset_daily_bars WHERE symbol = ?', [a.symbol]));
     // Binance FIRST for a coin it lists as the coin the engine means (the
     // 2026-09-28 identity audit: a Yahoo ticker can be another token for years
     // while its latest price still looks plausible, and rounds micro-priced
@@ -198,6 +199,9 @@ async function main() {
         throw new Error(yahooQuantized
           ? `Yahoo ${a.yahooTicker} is stored at too few decimals to be a price series (or frozen) — treating as a fetch failure`
           : `Yahoo ${a.yahooTicker} looks like the wrong asset (stale, or 3x or more off CoinGecko's current price) — treating as a fetch failure`);
+      }
+      if (a.assetClass === 'crypto' && existing && !yahooMatchesStored(yahooBars, await loadStored())) {
+        throw new Error(`Yahoo ${a.yahooTicker} disagrees with this coin's own stored closes: another token`);
       }
       bars = yahooBars;
       source = 'yahoo';
@@ -230,7 +234,7 @@ async function main() {
     }
     if (bars && bars.length) {
       if (existing) {
-        const stored = await d1(env, 'SELECT date, source, close FROM asset_daily_bars WHERE symbol = ?', [a.symbol]);
+        const stored = await loadStored();
         existing.existingDates = stored.map(r => r.date);
         if (source === 'binance') {
           const coingecko = stored.filter(r => r.source === 'coingecko');

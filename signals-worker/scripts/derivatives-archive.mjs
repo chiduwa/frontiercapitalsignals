@@ -22,8 +22,17 @@ export const PORTAL = 'https://data.binance.vision/data/futures/um/daily/metrics
 export const VENUE_SYMBOL_OVERRIDES = {
   BONK: '1000BONKUSDT', FLOKI: '1000FLOKIUSDT', LUNC: '1000LUNCUSDT',
   PEPE: '1000PEPEUSDT', SHIB: '1000SHIBUSDT', XEC: '1000XECUSDT',
-  BABYDOGE: '1MBABYDOGEUSDT', MOG: '1000000MOGUSDT'
+  BABYDOGE: '1MBABYDOGEUSDT', MOG: '1000000MOGUSDT',
+  // Another name, same unit: asked for as BEAMUSDT and RONUSDT, both were
+  // recorded 'unavailable' until 2026-12-21, so nothing could check their prices.
+  BEAM: 'BEAMXUSDT', RON: 'RONINUSDT'
 };
+
+// How many coins one contract unit is: 1,000 for 1000PEPEUSDT.
+export function venueMultiplier(symbol) {
+  const lead = /^(1000000|1000|1M)/.exec(venueSymbol(symbol))?.[0];
+  return !lead || symbol.startsWith(lead) ? 1 : lead === '1000' ? 1e3 : 1e6;
+}
 
 export function venueSymbol(symbol) {
   return VENUE_SYMBOL_OVERRIDES[symbol] || `${symbol}USDT`;

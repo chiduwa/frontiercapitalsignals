@@ -475,7 +475,7 @@ export async function runDataWatch({ fetchJson, readUnits, query, post, dataDir,
         query("SELECT source, checked_at, status, detail_json FROM data_health WHERE source IN ('daily-refresh', 'score-audit')"),
         query(`SELECT COUNT(*) AS total, COALESCE(SUM(outcome IS NULL), 0) AS open FROM surge_signal_log
           WHERE cast_at >= ? AND datetime(cast_at, '+' || (horizon_hours + 1) || ' hours') <= datetime(?)`, [new Date(now - 7 * DAY).toISOString(), new Date(now - DW.scoringGraceHours * HOUR).toISOString()]),
-        query([...FOLLOWED].map((c) => `SELECT '${c}' AS symbol, (SELECT MAX(ts) FROM oi_tick WHERE symbol = '${c}') AS ts`).join(' UNION ALL '))
+        query('SELECT j.value AS symbol, (SELECT MAX(ts) FROM oi_tick WHERE symbol = j.value) AS ts FROM json_each(?) j', [JSON.stringify([...FOLLOWED])])
       ]);
       return { reports, calls, ticks };
     });
