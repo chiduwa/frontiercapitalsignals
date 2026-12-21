@@ -118,7 +118,7 @@ test('D1 statements are idempotent and hide stale readings from the page', async
   const pushes=db.prepare('SELECT * FROM push_outbox').all();
   assert.equal(pushes.length,1);
   assert.equal(Date.parse(pushes[0].expires_at),t+2*S);
-  const wrapper={prepare:sql=>({first:()=>db.prepare(sql).get()})};
+  const wrapper={prepare:sql=>({bind:name=>({first:()=>db.prepare(sql).get(name)})})};
   const page=await nearPage(wrapper,t+S+30000);
   assert.match(page,/Low reclaimed/);
   assert.match(page,/96.000/);

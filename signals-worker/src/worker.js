@@ -31,7 +31,7 @@
 // ===========================================================================
 
 import { dispatchTradeJournalAlerts, handleTradeJournalRequest } from './trade-journal.js';
-import { nearPage, xlmPage } from './near-page.js';
+import { watchPage } from './near-page.js';
 import { utilityTagsFor } from './utility-tags.js';
 
 const MOUNT = '/signals';
@@ -9674,7 +9674,7 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
     el.innerHTML=panelStart(head)
       +'<div class="tm-body"><p class="tm-cap">Each low and each high is reached about 1 day in 5. A % is the chance price trades there in 24 hours, not that it closes there.</p>'
       +'<table class="tm-table'+(tmAll?' tm-all':'')+'" aria-label="Today\u2019s map by coin"><thead><tr><th scope="col">Coin and price</th><th scope="col">Low and high, next 24 h</th><th scope="col">Setup stage</th><th scope="col">Next step</th></tr></thead><tbody>'+html+'</tbody></table>'
-      +'<div class="tm-foot">'+(more?'<button type="button" id="tmMore" aria-expanded="'+tmAll+'">'+(tmAll?'Show fewer coins':'Show '+more+' more coins')+'</button>':'')+'<a href="#panel-expectedMove">Check any price</a><a href="/signals/near">NEAR · 5 min watch</a><a href="/signals/xlm">XLM · watch &amp; practice</a></div>'
+      +'<div class="tm-foot">'+(more?'<button type="button" id="tmMore" aria-expanded="'+tmAll+'">'+(tmAll?'Show fewer coins':'Show '+more+' more coins')+'</button>':'')+'<a href="#panel-expectedMove">Check any price</a><a href="/signals/near">NEAR · 5 min watch</a><a href="/signals/xlm">XLM · watch &amp; practice</a><a href="/signals/btc">BTC · watch &amp; practice</a><a href="/signals/eth">ETH · watch &amp; practice</a></div>'
       +'<details class="rc-method tm-stages"'+(window.innerWidth>760?' open':'')+'><summary>What the stages mean</summary><dl>'+TM_STAGES.map(function(x){return '<dt>'+x[0]+'</dt><dd>'+x[1]+'</dd>';}).join('')+'</dl>'
       +'<p>Only the 00:00 UTC close counts. A setup is a map, not a forecast: none of 11 tested setups beat similar coins. The size of the next move has been easiest to forecast on NEAR, by a small margin.</p></details></div>'
       +PANEL_END;
@@ -11945,9 +11945,9 @@ export default {
     }
     if (path.startsWith(MOUNT)) path = path.slice(MOUNT.length) || '/';
 
-    if (['/near','/near/','/xlm','/xlm/'].includes(path)) {
-      const renderWatch = path.startsWith('/xlm') ? xlmPage : nearPage;
-      return new Response(await renderWatch(env.FCS_DB), { headers: {
+    const watchRoute = /^\/(near|xlm|btc|eth)\/?$/.exec(path);
+    if (watchRoute) {
+      return new Response(await watchPage(env.FCS_DB,watchRoute[1].toUpperCase()), { headers: {
         ...SECURITY_HEADERS, 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
         'Content-Security-Policy': PAGE_CSP, 'X-Frame-Options': 'DENY'
       } });

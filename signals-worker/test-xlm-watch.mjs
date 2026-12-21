@@ -75,7 +75,7 @@ test('separate queues and stale/other-asset guards, including simultaneous candl
   assert.match(push.message,/Over 24 h, level with BTC and level with XRP\./);
   assert.match(push.title,/XLM/);
   assert.doesNotMatch(push.message,/NEAR/);
-  const view={prepare:sql=>({first:()=>db.prepare(sql).get()})};
+  const view={prepare:sql=>({bind:name=>({first:()=>db.prepare(sql).get(name)})})};
   const page=await xlmPage(view,t+21000);
   assert.match(page,/XLM \/ USDT/);
   assert.match(page,/79.47%/);
@@ -85,7 +85,7 @@ test('separate queues and stale/other-asset guards, including simultaneous candl
   assert.doesNotMatch(await nearPage(view,t+21000),/id="practice"/);
   assert.doesNotMatch(await xlmPage(view,t+390000),/id="practice"/);
   await assert.rejects(scan(xlm,t+S,n.output.state),/Wrong watch state/);
-  assert.doesNotMatch(await xlmPage({prepare:()=>({first:()=>({body:JSON.stringify(n.output.state)})})},t+21000),/id="practice"/);
+  assert.doesNotMatch(await xlmPage({prepare:()=>({bind:()=>({first:()=>({body:JSON.stringify(n.output.state)})})})},t+21000),/id="practice"/);
   db.close();
 });
 

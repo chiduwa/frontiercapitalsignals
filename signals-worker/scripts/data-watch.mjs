@@ -70,6 +70,8 @@ export const JOBS = Object.freeze({
   'fcs-event-watch': [15, 'exchange-news alerts'],
   'fcs-near-watch': [16, 'NEAR forecasts and setups'],
   'fcs-xlm-watch': [16, 'XLM forecasts and setups'],
+  'fcs-btc-watch': [16, 'BTC forecasts and setups'],
+  'fcs-eth-watch': [16, 'ETH forecasts and setups'],
   'fcs-levels-watch': [40, 'price-level alerts'],
   'fcs-fuel-shadow': [50, 'the squeeze-warning log'],
   'fcs-futures-gap': [130, 'the futures-gap reading'],

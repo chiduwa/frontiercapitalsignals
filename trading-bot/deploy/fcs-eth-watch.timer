@@ -1,0 +1,12 @@
+[Unit]
+Description=ETH watch after each completed five-minute candle
+Documentation=https://github.com/chiduwa/frontiercapitalsignals/blob/main/signals-worker/docs/MAJOR_WATCHES.md
+
+[Timer]
+OnCalendar=*-*-* *:00/5:28 UTC
+AccuracySec=1s
+Persistent=false
+Unit=fcs-eth-watch.service
+
+[Install]
+WantedBy=timers.target

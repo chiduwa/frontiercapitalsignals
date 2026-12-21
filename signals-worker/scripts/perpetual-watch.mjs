@@ -1,5 +1,6 @@
 // Single-pair USD-M watch. The hourly close band (E041) and the separate high/low
 // touch levels (E064) answer different questions. Neither predicts direction.
+import { profiles } from '../watch-profiles.js';
 import { coinMove, hourFactors, levelAt } from './expected-move.mjs';
 
 const H = 3600000, M5 = 300000, DAY = 24 * H;
@@ -8,8 +9,10 @@ const iso = t => new Date(t).toISOString();
 const hm = t => iso(t).slice(11, 16);
 const mean = a => a.reduce((s, v) => s + v, 0) / a.length;
 
-export function createWatch({symbol, model, digits, past, context, summarize}) {
-  if (!['NEAR','XLM'].includes(symbol)) throw Error('Unsupported watch');
+export function createWatch({symbol, model, context, summarize}) {
+  if (!Object.hasOwn(profiles,symbol)) throw Error('Unsupported watch');
+  const {digits,alerts:n,hit:reached,invalid:failed,expired}=profiles[symbol];
+  const past={n,reached,failed,expired};
   const key = symbol.toLowerCase(), feed = key+'-watch';
   const url = 'https://frontiercapitalsignals.com/signals/' + key;
   const price = x => x.toFixed(digits);
@@ -165,7 +168,7 @@ export function createWatch({symbol, model, digits, past, context, summarize}) {
       active ? 'Setup running, ' + back(active) + '. ' + running(active) : waiting(last.c, ref),
       'Next 24 h: low ' + price(day.low) + ', high ' + price(day.high) + '. Each is reached about 1 day in 5.',
       'The ' + hm(f.at+H) + ' UTC close lands between ' + price(f.lo) + ' and ' + price(f.hi) + ' about 8 times in 10.',
-      ...(summarize && f.context ? [summarize(f.context)] : []),
+      ...(summarize && f.context ? [summarize(f.context,symbol)] : []),
       'This does not say up or down.'
     ].filter(Boolean).join('\n');
     return {state, push:{title:symbol + ' | ' + (title || 'Daily watch'), message, click:url, priority:title && !quiet ? 'default' : 'low', tags:['chart_with_upwards_trend']}};
@@ -210,7 +213,7 @@ export function createWatch({symbol, model, digits, past, context, summarize}) {
       const hours = await load(H,hour,refresh ? 8761 : 721);
       if (refresh) factors = {day:floor(hour,DAY), values:hourFactors(hours)};
       f = {...forecast(hours,hour,factors.values), onTime:at===hour};
-      if (context) f.context = await context(hours, hour, load);
+      if (context) f.context = await context(hours, hour, load, symbol);
     }
     const bars = await load(M5,at,96);
     const output = advance(prev,f,bars,now);

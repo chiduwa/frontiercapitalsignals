@@ -1,4 +1,5 @@
-import { studyCard, practiceScript } from './xlm-study.js';
+import { studyCard, practiceScript } from './watch-study.js';
+import { profiles, replayText } from './watch-profiles.js';
 // Public market data only. Keep the delivery queue and internal state private.
 const H = 3600000;
 const time = t => new Date(t).toISOString().slice(11,16);
@@ -6,8 +7,8 @@ const stamp = t => new Date(t).toISOString().slice(0,16).replace('T',' ');
 
 const esc = x => String(x).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
 
-function render(s, xlm) {
-  const fmt = x => x.toFixed(xlm?5:3);
+function render(s, symbol) {
+  const fmt = x => x.toFixed(profiles[symbol].digits);
   const {forecast:f, active:a, ref:r, stats, history} = s;
   const pct = v => (v > 0 ? '+' : '') + v.toFixed(2) + '%';
   const position = Math.max(0,Math.min(100, 100*(s.price-r.low)/(r.high-r.low || 1)));
@@ -32,30 +33,32 @@ function render(s, xlm) {
     ${f.levels.map(l=>`<tr><th>${Number(l.n)}h</th><td>${fmt(l.lower)} – ${fmt(l.upper)}</td><td>${fmt(l.low)} – ${fmt(l.high)}</td></tr>`).join('')}</tbody></table>
     <p class="muted">Historical touch rates per side are about 1 in 2 for typical levels and 1 in 5 for outer levels. For alerts, the four-hour levels stay fixed from the start of the window. ${s.anchor?'Current alert levels are '+fmt(s.anchor.low)+' and '+fmt(s.anchor.high)+'.':'Fixed levels resume next window.'} These estimates give no direction.</p>
     <p><b>Live close coverage</b> · ${stats.n?Number(stats.inside)+' of '+Number(stats.n)+' hourly closes inside ('+(100*stats.inside/stats.n).toFixed(1)+'%)':'Waiting for the first full hour'}.</p></section>
-    ${xlm?studyCard(f):''}
+    ${profiles[symbol].peers.length?studyCard(f,symbol):''}
     <section><small>Research alerts · no orders</small><h2>Recent setups</h2>
     ${history.length ? history.slice(0,6).map(x=>`<p><b>${esc(x.kind)}</b> · ${fmt(x.trigger)} at ${stamp(x.at)} UTC<br>${esc(x.result.status)}${x.result.close?' at '+fmt(x.result.close):''} · ${time(x.result.at)} UTC</p>`).join(''):'<p>No completed setups yet.</p>'}
-    <p class="muted">${xlm?'From January 2025 through November 2026, 13,332 of 16,776 hourly closes landed inside the band (79.47%). Of 2,922 setups, 467 reached the midpoint. Among 495 phone alerts, 74 reached it, 259 were invalidated and 162 expired. The average move in the setup direction was −0.028% before costs.':'In a replay of 2,902 setups from January 2025 through November 2026, 470 reached the midpoint on a close before invalidation or expiry. Of the 527 setups that would have triggered a phone alert, 79 reached the midpoint, 278 were invalidated and 170 expired. Following the indicated direction lost 0.073% on average before costs, measured from trigger close to ending close.'}</p>
+    <p class="muted">${replayText(symbol)}</p>
     <details><summary>When alerts fire</summary><p>The daily brief and first touch of each fixed four-hour outer level per side per UTC day are quiet. A setup alerts only if its candle also reaches the prior hourly close band’s outer edge, once per side each UTC day. An alerted setup gets an ending notice. The extra alert filter has no proven edge.</p><p>One watch at a time, once per side per four-hour window. The candle must cross only one edge and leave at least 0.30% to the midpoint, at least as much as the distance to the candle’s extreme. The first close at or beyond that extreme or the midpoint ends the watch. Otherwise it expires in one hour.</p>
     <p>These are experimental filters. The midpoint is a checkpoint. Profitability after costs is unproven. Close coverage measures the hourly forecast alone.</p></details></section>`;
 }
 
-export function nearPage(db, now = Date.now()) { return watchPage(db, now, false); }
-export function xlmPage(db, now = Date.now()) { return watchPage(db, now, true); }
-async function watchPage(db, now, xlm) {
-  const symbol=xlm?'XLM':'NEAR';
+export function nearPage(db, now = Date.now()) { return watchPage(db, 'NEAR', now); }
+export function xlmPage(db, now = Date.now()) { return watchPage(db, 'XLM', now); }
+export async function watchPage(db, symbol, now=Date.now()) {
+  if (!Object.hasOwn(profiles,symbol)) throw Error('Unknown watch');
+  const other=Object.keys(profiles).filter(name=>name!==symbol).map(name=>
+    `<a href="/signals/${name.toLowerCase()}">${name} watch</a>`).join(' ');
   let drill='';
   let body, expires, at;
   try {
-    const row = await db.prepare(xlm ? "SELECT body FROM live_quotes WHERE name='xlm-watch'" : "SELECT body FROM live_quotes WHERE name='near-watch'").first();
+    const row = await db.prepare('SELECT body FROM live_quotes WHERE name=?').bind(symbol.toLowerCase()+'-watch').first();
     const s = JSON.parse(row?.body || 'null');
     if (s && (s.symbol ?? 'NEAR') === symbol && Number.isSafeInteger(s.at) && s.at % 300000 === 0 && s.at <= now && now-s.at < 390000
         && s.forecast.at === Math.floor(now/H)*H && s.ref.start === Math.floor(now/(4*H))*4*H
         && (!s.active || s.active.until > now)) {
-      body = render(s,xlm);
+      body = render(s,symbol);
       at = stamp(s.at);
       expires = Math.min(s.at+390000, s.forecast.at+H, s.active?.until || Infinity);
-      if (xlm) drill=practiceScript(s.forecast,expires);
+      if (profiles[symbol].peers.length) drill=practiceScript(s.forecast,expires,symbol);
     }
   } catch { console.warn(symbol+' watch unavailable'); }
   const pause = '<section><h2>Waiting for fresh candles</h2><p>Levels are hidden until the next complete reading. This page checks again automatically.</p></section>';
@@ -78,7 +81,7 @@ async function watchPage(db, now, xlm) {
   button{font:inherit;cursor:pointer;background:#153642;color:#acf4df;border:1px solid #497780;border-radius:8px;padding:9px 14px}.choices button{flex:1}
   button:disabled{opacity:.52;cursor:default}#feedback{margin-top:16px}#clear{font-size:.82rem}#report{color:#eab272}
   @media(max-width:440px){td,th{font-size:11px}table{table-layout:fixed}th:first-child{width:24%}section{padding:12px}main{padding:22px 10px}}
-  </style></head><body><main><nav><a href="/signals/">← FCS overview</a><a href="/signals/${xlm?'near':'xlm'}">${xlm?'NEAR':'XLM'} watch</a><b>${symbol} / USDT · Perpetual</b></nav>
+  </style></head><body><main><nav><a href="/signals/">← FCS overview</a>${other}<b>${symbol} / USDT · Perpetual</b></nav>
   <p class="muted">Binance USD-M · Five-minute checks · UTC</p>
   <div id="reading">${body?'<small>Last close · '+at+' UTC</small>'+body:pause}</div>
   <footer>Watch only. The setups have no verified trading edge. Perpetual and spot prices can differ.</footer></main>

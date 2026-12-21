@@ -3,8 +3,9 @@
 // The outer-level notification channel is suppressed to isolate setup pushes.
 import { readFileSync } from 'node:fs';
 const symbol=process.argv[3] || 'NEAR';
-if (!['NEAR','XLM'].includes(symbol)) throw Error('Expected NEAR or XLM');
-const {advance,hourlyBand} = await (symbol === 'XLM' ? import('./xlm-watch.mjs') : import('./near-watch.mjs'));
+import { profiles } from '../watch-profiles.js';
+if (!Object.hasOwn(profiles,symbol)) throw Error('Unknown coin');
+const {advance,hourlyBand} = await import('./'+symbol.toLowerCase()+'-watch.mjs');
 console.log('Replaying',symbol);
 const H = 3600000, S = 300000;
 const start = Date.parse('2025-01-01'), end = Date.parse('2026-12-01');
