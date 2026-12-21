@@ -47,7 +47,7 @@ import { deliverSurgeBatch, loadPushedBars, markQuiet, sendPush, surgeBarKey } f
 import { runDecouplingWatch } from './decoupling-watch-io.mjs';
 import { runCoinRotation } from './coin-rotation-io.mjs';
 import { runExhaustionFollowups } from './exhaustion-followup.mjs';
-import { warningToPhone } from '../push-policy.js';
+import { followupToPhone, warningToPhone } from '../push-policy.js';
 
 const { CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, FCS_D1_DATABASE_ID, NTFY_TOPIC } = process.env;
 for (const [name, v] of Object.entries({ CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, FCS_D1_DATABASE_ID })) {
@@ -454,7 +454,7 @@ async function main() {
   let followed = 0;
   try {
     const fu = await runExhaustionFollowups({
-      env, query: d1, barsBySymbol, nowMs: Date.now(), notify, dryRun: DRY_RUN,
+      env, query: d1, barsBySymbol, nowMs: Date.now(), notify, dryRun: DRY_RUN, phoneFor: followupToPhone,
       skip: new Set(pending.map((p) => JSON.stringify([p.h.symbol, p.h.features.at])))
     });
     followed = fu.sent;

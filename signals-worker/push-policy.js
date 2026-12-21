@@ -28,6 +28,7 @@ export const ON = Object.freeze({
   'level-touch': 'price reached its 1-in-5 low or high for the day',
   'buy-watch': 'price near the low for the day',
   'volume-warning': 'coins he holds or follows, and the strongest class on coins with futures',
+  'volume-followup': 'an hour later, only when volume is still hot and the price has held',
   'sudden-move': 'followed coins and the whole market',
   ranges: 'once a day, 12:00 UTC',
   positions: 'his own trades, liquidation risk, the bot',
@@ -47,4 +48,8 @@ export const phone = (kind, post) => (phoneOn(kind) ? post : null);
 export const STRONG_WARNING = 4;
 export const warningToPhone = ({ symbol, strength, held = false }) =>
   held || FOLLOWED.has(symbol) || Boolean(strength?.futuresGap != null && strength.score >= STRONG_WARNING);
+// One hour after a warning, only one state tells him something new: volume still
+// hot with the price holding came before the largest squeezes and then the
+// largest falls. The other two repeat the warning.
+export const followupToPhone = (state) => state === 'hotHeld';
 export const RANGE_PHONE_HOURS = Object.freeze([12]);

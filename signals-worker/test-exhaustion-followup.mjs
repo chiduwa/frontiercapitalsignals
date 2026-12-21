@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { followupToPhone } from './push-policy.js';
 import { readFileSync } from 'node:fs';
 import {
   followupState, followupPush, runExhaustionFollowups, evidenceSentence,
@@ -79,6 +80,22 @@ test('one batched push, rows marked only after acceptance, never sent twice', as
   r = await runExhaustionFollowups(opts);
   assert.equal(r.due, 0);
   assert.equal(sent.length, 2);
+});
+
+test('states kept off the phone are recorded, not sent, and never come back; a failed push still retries', async () => {
+  const db = memoryDb([{ symbol: 'HOT', cast_at: castAt }, { symbol: 'FADE', cast_at: castAt }, { symbol: 'COOL', cast_at: castAt }]);
+  const sent = []; let accept = false;
+  const opts = { env: {}, query: db.query, nowMs: firstHourClosed, phoneFor: followupToPhone,
+    barsBySymbol: { HOT: makeBars(), FADE: makeBars({ nextClose: 0.9 }), COOL: makeBars({ nextQv: 1_000 }) },
+    notify: async (p) => { sent.push(p); return accept; } };
+  assert.equal((await runExhaustionFollowups(opts)).sent, 0);
+  assert.deepEqual(db.updates.map((u) => [u.symbol, u.state]).sort(), [['COOL', 'cooled'], ['FADE', 'hotFaded']]);
+  accept = true;
+  assert.equal((await runExhaustionFollowups(opts)).sent, 1);
+  assert.deepEqual(db.updates.map((u) => u.symbol).sort(), ['COOL', 'FADE', 'HOT']);
+  assert.equal(sent.length, 2);
+  assert.match(sent[1].title, /HOT/); assert.doesNotMatch(sent[1].title + sent[1].message, /FADE|COOL/);
+  assert.equal((await runExhaustionFollowups(opts)).due, 0);
 });
 
 test('late alerts are marked without a push; alerts pushed this run are left alone', async () => {

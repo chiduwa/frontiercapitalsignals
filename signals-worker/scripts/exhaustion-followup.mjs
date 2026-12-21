@@ -120,7 +120,7 @@ export function followupPush(symbol, s) {
  * are marked 'late' without a push. Alerts pushed in this same run are left
  * for the next run. query(env, sql, params) is d1().
  */
-export async function runExhaustionFollowups({ env, query, barsBySymbol, nowMs = Date.now(), notify, dryRun = false, skip = new Set() }) {
+export async function runExhaustionFollowups({ env, query, barsBySymbol, nowMs = Date.now(), notify, dryRun = false, skip = new Set(), phoneFor = () => true }) {
   const since = new Date(nowMs - 6 * HOUR).toISOString();
   const rows = await query(env, `SELECT DISTINCT symbol, cast_at FROM surge_signal_log
     WHERE dir = -1 AND notified = 1 AND followup_at IS NULL AND cast_at >= ?`, [since]);
@@ -143,11 +143,14 @@ export async function runExhaustionFollowups({ env, query, barsBySymbol, nowMs =
   if (!due.length) return { sent: 0, due: 0, late: late.length };
   const order = { hotHeld: 0, hotFaded: 1, cooled: 2 };
   due.sort((a, b) => order[a.s.state] - order[b.s.state]);
-  const push = combinePushes(due.map((d) => d.item), {
+  const loud = due.filter((d) => phoneFor(d.s.state));   // the rest are recorded without a push (push-policy.js)
+  for (const d of due) if (!loud.includes(d)) await mark(d.row, d.s.state, d.s);
+  if (!loud.length) return { sent: 0, due: due.length, late: late.length };
+  const push = combinePushes(loud.map((d) => d.item), {
     noun: '1h after exhaustion',
     footer: 'Each line: what the hour after the alert did, and what followed past alerts in that state (2025-26 / 2023-24). Volume staying hot has meant a bigger squeeze and then a bigger fall, not a coin that keeps rising. Spot hourly highs. Not financial advice.'
   });
   if (!(await notify(push))) return { sent: 0, due: due.length, late: late.length };
-  for (const d of due) await mark(d.row, d.s.state, d.s);
-  return { sent: due.length, due: due.length, late: late.length };
+  for (const d of loud) await mark(d.row, d.s.state, d.s);
+  return { sent: loud.length, due: due.length, late: late.length };
 }
