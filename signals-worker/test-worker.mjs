@@ -2952,7 +2952,7 @@ console.log('\n== day zones: a long watch at the forecast and traded lows ==');
     /The day can still go lower, or the low may already be in\. This is not a bottom call\. Not financial advice\./.test(mod.dayZoneNotification(due(q(98))).message));
   const { DatabaseSync } = await import('node:sqlite');
   const sqlite = new DatabaseSync(':memory:');
-  sqlite.exec(readFileSync(new URL('./migrations/0065_day_low_alerts.sql', import.meta.url), 'utf8'));
+  for (const f of ['0065_day_low_alerts', '0068_push_outbox', '0069_push_dedupe_record']) sqlite.exec(readFileSync(new URL(`./migrations/${f}.sql`, import.meta.url), 'utf8'));
   const d1 = { prepare: sql => ({ bind: (...p) => ({ sql, p,
       all: async () => ({ results: sqlite.prepare(sql).all(...p) }), run: async () => sqlite.prepare(sql).run(...p) }) }),
     batch: async stmts => { for (const st of stmts) sqlite.prepare(st.sql).run(...st.p); return []; } };
@@ -3292,6 +3292,10 @@ check('reports when the displayed prices were actually refreshed', mergedPayload
 check('no live layer at all: returns the payload unchanged rather than degrading it', mod.mergeLivePrices(basePayload, null) === basePayload);
 check('an empty live layer is also a no-op', mod.mergeLivePrices(basePayload, { generated_at: 'x' }) === basePayload);
 check('preserves non-array sections like universe counts', mergedPayload.crypto.universe === 1);
+// Stock ticks carry traded_at in ms: one traded before the build must not replace the build's newer price (Codex review, 2026-12-21).
+const stockAt = (ms) => mod.mergeLivePrices(basePayload, { crypto: {}, stocks: { AAPL: { price: 210, traded_at: Date.parse(ms) } }, generated_at: '2026-08-29T02:30:00Z' }).stocks.breakout[0];
+check('a stock trade older than the build leaves the build price', stockAt('2026-08-28T20:00:00Z').price === 200 && stockAt('2026-08-28T20:00:00Z').price_at === basePayload.generated_at);
+check('a newer stock trade replaces it, timed by the trade', stockAt('2026-08-29T01:00:00Z').price === 210 && stockAt('2026-08-29T01:00:00Z').price_at === '2026-08-29T01:00:00.000Z');
 
 console.log('\n== live price layer: KV lifetime is separate from the freshness window ==');
 // These were one number, and it silently defeated the whole layer: the cron

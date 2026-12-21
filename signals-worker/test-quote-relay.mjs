@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { RELAY_COINS, RELAY_MIN_TRADES_24H, deliverPushes, packQuotes, runRelay } from './scripts/quote-relay.mjs';
-import { BINANCE_LIVE_MIN_TRADES_24H, DAY_ZONE_SYMBOLS, buildLivePrices, fetchDayZoneLowQuotes, relayed, relayedDayZoneQuotes, dispatchDayZoneAlerts, notifyBestHours, scoreDayLowAlerts, sendPush } from './worker.js';
+import { BINANCE_LIVE_MIN_TRADES_24H, DAY_ZONE_SYMBOLS, buildLivePrices, fetchDayZoneLowQuotes, loadDayLowRecord, relayed, relayedDayZoneQuotes, dispatchDayZoneAlerts, notifyBestHours, scoreDayLowAlerts, sendPush } from './worker.js';
 
 const MIN = 60_000, DAY = 86_400_000;
 // D1 as the Worker sees it, over real SQLite with the production migrations.
 function d1() {
   const db = new DatabaseSync(':memory:');
-  for (const f of ['0065_day_low_alerts', '0067_live_quotes', '0068_push_outbox']) db.exec(readFileSync(new URL(`./migrations/${f}.sql`, import.meta.url), 'utf8'));
+  for (const f of ['0065_day_low_alerts', '0067_live_quotes', '0068_push_outbox', '0069_push_dedupe_record']) db.exec(readFileSync(new URL(`./migrations/${f}.sql`, import.meta.url), 'utf8'));
   const prepare = (sql) => { const bound = (args) => ({ bind: (...a) => bound(a), first: async () => db.prepare(sql).get(...args) ?? null, all: async () => ({ results: db.prepare(sql).all(...args) }), run: async () => db.prepare(sql).run(...args) }); return bound([]); };
   const query = async (sql, params = []) => (/^\s*SELECT/.test(sql) ? db.prepare(sql).all(...params) : (db.prepare(sql).run(...params), []));
   return { db, query, env: { FCS_DB: { prepare, batch: async (xs) => Promise.all(xs.map((x) => x.run())) } }, write: async (st) => { for (const s of st) db.prepare(s.sql).run(...s.params); } };
@@ -64,6 +64,10 @@ test('the Buy watch reads the stored bars and reaches the same answer as asking 
   const midnight = '2026-12-21T00:00:05.000Z';
   const { env: e2, write: w2 } = d1(); await runRelay({ fetchJson: exchange(Date.parse(midnight) - 23_000), write: w2, now: Date.parse(midnight) - 23_000, ...quiet });
   assert.deepEqual(await relayedDayZoneQuotes(e2, { ...zones, date: '2026-12-21' }, midnight), {}, "yesterday's bars never stand in for today's");
+  // Quotes failed this minute: the candles alone still carry the Buy watch (Codex review, 2026-12-21).
+  const { db: d3, env: e3, write: w3 } = d1(); await runRelay({ fetchJson: exchange(at), write: w3, now: at, ...quiet }); d3.exec("DELETE FROM live_quotes WHERE name = 'spot-quotes'");
+  const barsOnly = await relayedDayZoneQuotes(e3, zones, iso);
+  assert.deepEqual(Object.keys(barsOnly), ['XLM', 'NEAR']); assert.equal(barsOnly.XLM.price, 94); assert.equal(barsOnly.XLM.dayLow, relayedQuotes.XLM.dayLow);
 });
 
 test('past Buy watch pushes are scored from the stored days', async () => {
@@ -76,14 +80,15 @@ test('past Buy watch pushes are scored from the stored days', async () => {
   assert.equal(days.XLM.length, 2, 'the day still running is not a completed one');
 });
 
-test('a bad answer never replaces a good row, a late one never replaces a newer, and one coin failing does not stop the rest', async () => {
+test('a bad answer never replaces a good row, a late one never replaces a newer, and one coin or supplier failing does not stop the rest', async () => {
   const now = Date.parse('2026-12-20T18:10:42Z'), { db, write } = d1(), stored = () => db.prepare('SELECT name, observed_at FROM live_quotes ORDER BY name').all().map((r) => `${r.name} ${r.observed_at.slice(11, 19)}`);
   await runRelay({ fetchJson: exchange(now), write, now, ...quiet });
   assert.deepEqual(stored(), ['spot-bars 18:10:42', 'spot-quotes 18:10:42'], 'days only twice an hour');
   await assert.rejects(runRelay({ fetchJson: async (u) => (u.includes('ticker') ? [] : exchange(now)(u)), write, now: now + MIN, ...quiet }), /usable quotes/);
+  assert.deepEqual(stored(), ['spot-bars 18:11:42', 'spot-quotes 18:10:42'], 'good candles are kept when the quotes are bad, and the job still fails');
   await assert.rejects(runRelay({ fetchJson: exchange(now, { fail: (u) => u.includes('ticker') }), write, now: now + MIN, ...quiet }), /503/);
   await runRelay({ fetchJson: exchange(now), write, now: now - MIN, ...quiet });
-  assert.deepEqual(stored(), ['spot-bars 18:10:42', 'spot-quotes 18:10:42']);
+  assert.deepEqual(stored(), ['spot-bars 18:11:42', 'spot-quotes 18:10:42']);
   const r = await runRelay({ fetchJson: exchange(now, { fail: (u) => u.includes('symbol=XLMUSDT') }), write, now: now + 2 * MIN, ...quiet });
   assert.equal(Object.keys(r.bars).length, RELAY_COINS.length - 1); assert.match(r.failed[0], /XLM: HTTP 503/);
 });
@@ -104,9 +109,9 @@ const refused = async () => new Response('limit', { status: 429 });
 test('a push the phone service refuses is left for the host, which sends it once', async () => {
   const { db, query, env } = d1(), now = Date.parse('2026-12-20T18:00:05Z'), iso = new Date(now).toISOString(); env.NTFY_TOPIC = 't';
   const note = { title: 'Buy watch: XLM', message: 'near the low', priority: 'high', tags: ['a', 'b'], click: 'https://x' };
-  assert.equal(await withFetch(async () => new Response('ok'), () => sendPush(env, note, iso)), 'sent');
+  assert.equal((await withFetch(async () => new Response('ok'), () => sendPush(env, note, iso)))?.how, 'sent');
   assert.equal(db.prepare('SELECT COUNT(*) n FROM push_outbox').get().n, 0);
-  for (const bad of [refused, async () => { throw new Error('The operation was aborted'); }]) assert.equal(await withFetch(bad, () => sendPush(env, note, iso)), 'queued');
+  for (const bad of [refused, async () => { throw new Error('The operation was aborted'); }]) assert.equal((await withFetch(bad, () => sendPush(env, note, iso)))?.how, 'queued');
   const got = [], post = async (x) => { got.push(x); };
   assert.equal(await deliverPushes({ query, post, now: now + 37_000, ...quiet }), 2); assert.deepEqual(got, [note, note]);
   assert.equal(await deliverPushes({ query, post, now: now + 97_000, ...quiet }), 0);
@@ -141,6 +146,36 @@ test('a refused Buy watch push is queued once and not raised again, and a lost b
   const due = () => [{ symbol: 'XLM', assetClass: 'crypto', kind: 'buy', minutesUntil: 9, stateKey: 'k', window: { label: 'x', meanPct: 1, n: 9, t: 3, winRate: 60, beatsCosts: true } }];
   const lost = due(); assert.equal(await withFetch(refused, () => notifyBestHours({ NTFY_TOPIC: 't' }, lost, iso)), 0); assert.equal(lost[0].delivered, false);
   const kept = due(); assert.equal(await withFetch(refused, () => notifyBestHours(env, kept, iso)), 1); assert.equal(kept[0].delivered, true);
+});
+
+test('one alert is queued once, an unsent one stays out of the record, and nothing goes out after its time (Codex review, 2026-12-21)', async () => {
+  const { db, query, env } = d1(), now = Date.parse('2026-12-20T18:50:05Z'), iso = new Date(now).toISOString(); env.NTFY_TOPIC = 't';
+  const note = { title: 'Buy watch: XLM', message: 'm' }, n = () => db.prepare('SELECT COUNT(*) n FROM push_outbox').get().n;
+  const ids = []; for (let i = 0; i < 8; i++) ids.push((await withFetch(refused, () => sendPush(env, note, new Date(now + i * MIN).toISOString(), { key: 'day-zone|x' })))?.id);
+  assert.equal(n(), 1, 'eight ticks, one queued push'); assert.ok(ids.every((id) => id === ids[0] && id > 0));
+  const renewed = await withFetch(refused, () => sendPush(env, note, new Date(now + 11 * MIN).toISOString(), { key: 'day-zone|x' }));
+  assert.equal(n(), 1); assert.equal(renewed.id, ids[0]); assert.equal(db.prepare('SELECT queued_at FROM push_outbox').get().queued_at, new Date(now + 11 * MIN).toISOString(), 'an expired unsent copy is renewed, not doubled');
+  assert.equal(await withFetch(refused, () => sendPush(env, note, iso, { expiresAt: new Date(now - 1).toISOString() })), null, 'a push already past its time is not queued');
+  // A Buy watch alert that never reached the phone stays out of the live record; once sent, it counts.
+  const zones = { date: '2026-12-20', bySymbol: { XLM: { open: 100, top: 106, bottom: 95, medianUpPct: 3, upLog: 0.05, medianDownPct: 3, downLog: 0.05, source: 'binance-spot' } } };
+  env.FCS_CACHE = { get: async () => null, put: async () => {} };
+  db.exec('DELETE FROM push_outbox');
+  await withFetch(refused, () => dispatchDayZoneAlerts(env, { dayZones: zones }, { crypto: {} }, iso, async () => ({ XLM: { price: 94, dayLow: 93.9, dayRatio: 3, hourRatio: 3, source: 'binance-spot' } })));
+  const alert = db.prepare('SELECT outbox_id FROM day_low_alerts').get(); assert.ok(alert.outbox_id > 0);
+  db.prepare("UPDATE day_low_alerts SET alert_date = '2026-12-20', final_low = 93").run();
+  assert.equal((await loadDayLowRecord(env.FCS_DB)).n, 0, 'queued, not delivered: not in the record');
+  db.prepare('UPDATE push_outbox SET sent_at = ?').run(iso); assert.equal((await loadDayLowRecord(env.FCS_DB)).n, 1);
+  // An up-hour push names the clock time and is dropped once the hour has started, even while the host is mid-delivery.
+  db.exec('DELETE FROM push_outbox');
+  await withFetch(refused, () => sendPush(env, { title: 'first', message: 'm' }, iso));
+  const due = [{ symbol: 'XLM', assetClass: 'crypto', kind: 'buy', minutesUntil: 10, stateKey: 'k', window: { label: 'x', meanPct: 1, n: 9, t: 3, winRate: 60, beatsCosts: true } }];
+  await withFetch(refused, () => notifyBestHours(env, due, iso));
+  const q = db.prepare("SELECT expires_at, body FROM push_outbox WHERE dedupe_key = 'best-hour|k'").get();
+  assert.equal(JSON.parse(q.body).title, 'XLM up hour starts 19:00 UTC'); assert.match(JSON.parse(q.body).message, /strongest up hour at 19:00 UTC/); assert.equal(q.expires_at, '2026-12-20T19:00:00.000Z');
+  const got = []; let t = Date.parse('2026-12-20T18:59:58Z');
+  const slow = async (x) => { got.push(x.title); t += 5000; };
+  assert.equal(await deliverPushes({ query, post: slow, now: t, clock: () => t, ...quiet }), 1);
+  assert.deepEqual(got, ['first'], 'the first send ran past 19:00, so the up-hour push behind it is not sent late');
 });
 
 test('coins Binance lacks come from CoinGecko through the host, and its failure costs nothing else', async () => {

@@ -58,30 +58,34 @@ export async function runRelay({ fetchJson, write, now = Date.now(), withDays = 
       return [coin, pack(rows)];
     } catch (e) { failed.push(`${coin}: ${String(e?.message || e).slice(0, 60)}`); return null; }
   }))).filter(Boolean));
+  // Each part stands alone: a failed ticker call must not throw away good candles or CoinGecko prices (Codex review).
   const [tickers, bars, days, gecko] = await Promise.all([
-    fetchJson(`${BASE}/ticker/24hr?type=MINI`),
+    fetchJson(`${BASE}/ticker/24hr?type=MINI`).catch((e) => { failed.push(`tickers: ${String(e?.message || e).slice(0, 60)}`); return null; }),
     each((c) => `${BASE}/klines?symbol=${c}USDT&interval=5m&startTime=${start}&limit=288`, packBars),
     withDays ? each((c) => `${BASE}/klines?symbol=${c}USDT&interval=1d&limit=31`, (r) => packDays(r, now)) : null,
     withGecko ? geckoQuotes(fetchJson).catch((e) => { failed.push(`CoinGecko: ${String(e?.message || e).slice(0, 60)}`); return null; }) : null
   ]);
   const quotes = packQuotes(tickers), n = Object.keys(quotes).length;
   // A thin or odd answer must not replace a good one: the old row simply ages and is refused by its time.
-  if (RELAY_COINS.filter((c) => quotes[c]).length < RELAY_COINS.length - 1) throw new Error(`only ${n} usable quotes`);
-  const rows = [['spot-quotes', { quotes }]];
+  const quotesOk = RELAY_COINS.filter((c) => quotes[c]).length >= RELAY_COINS.length - 1;
+  const rows = quotesOk ? [['spot-quotes', { quotes }]] : [];
   if (Object.keys(bars).length) rows.push(['spot-bars', { bars }]);
   if (days && Object.keys(days).length) rows.push(['spot-days', { days }]);
   if (gecko) rows.push(['coingecko-quotes', { quotes: gecko }]);
-  await write(rows.map(([name, body]) => ({ sql: UPSERT, params: [name, at, JSON.stringify(body)] })));
+  if (rows.length) await write(rows.map(([name, body]) => ({ sql: UPSERT, params: [name, at, JSON.stringify(body)] })));
   log(`quote-relay ${at}: ${n} quotes, bars for ${Object.keys(bars).length} coins${days ? `, days for ${Object.keys(days).length}` : ''}${gecko ? `, ${Object.keys(gecko).length} from CoinGecko` : ''}${failed.length ? `, failed ${failed.join('; ')}` : ''}`);
+  if (!quotesOk) throw new Error(`only ${n} usable quotes${failed.length ? ` (${failed.join('; ')})` : ''}`); // the job fails, so the watch sees it
   return { quotes, bars, days, gecko, failed };
 }
 
 // At least once: an attempt is counted before it is made, so a lost "sent" note repeats a push at most four times.
-export async function deliverPushes({ query, post, now = Date.now(), log = console.log }) {
+// clock: the time just before each send, so a push that expires while others are being sent is not sent late.
+export async function deliverPushes({ query, post, now = Date.now(), clock = ((t0) => () => now + Date.now() - t0)(Date.now()), log = console.log }) {
   const at = new Date(now).toISOString();
-  const rows = await query('SELECT id, queued_at, body FROM push_outbox WHERE sent_at IS NULL AND expires_at > ? AND attempts < 5 ORDER BY id LIMIT 5', [at]);
+  const rows = await query('SELECT id, queued_at, expires_at, body FROM push_outbox WHERE sent_at IS NULL AND expires_at > ? AND attempts < 5 ORDER BY id LIMIT 5', [at]);
   let sent = 0, failure = null;
   for (const r of rows) {
+    if (!(Date.parse(r.expires_at) > clock())) continue;
     try {
       await query('UPDATE push_outbox SET attempts = attempts + 1 WHERE id = ?', [r.id]);
       await post(JSON.parse(r.body));
@@ -90,7 +94,8 @@ export async function deliverPushes({ query, post, now = Date.now(), log = conso
       await query('UPDATE push_outbox SET sent_at = ? WHERE id = ?', [at, r.id]);
     } catch (e) { failure = e; } // one bad push, or a busy database, must not hold up the next
   }
-  if (sent) await query('DELETE FROM push_outbox WHERE queued_at < ?', [new Date(now - 7 * DAY).toISOString()]);
+  // Unsent rows stay: the Buy watch record leaves those alerts out.
+  if (sent) await query('DELETE FROM push_outbox WHERE sent_at IS NOT NULL AND queued_at < ?', [new Date(now - 7 * DAY).toISOString()]);
   if (failure) throw new Error(`push not sent or not noted as sent: ${failure.message}`);
   return sent;
 }

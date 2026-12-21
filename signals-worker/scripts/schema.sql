@@ -3675,6 +3675,7 @@ CREATE TABLE IF NOT EXISTS day_low_alerts (
   final_low REAL,
   day_close REAL,
   scored_at TEXT,
+  outbox_id INTEGER,  -- migrations/0069: queued copy when ntfy refused the Worker
   PRIMARY KEY (alert_date, symbol, stage)
 );
 CREATE INDEX IF NOT EXISTS idx_day_low_alerts_unscored ON day_low_alerts(final_low, alert_date);
@@ -3700,12 +3701,15 @@ CREATE TABLE IF NOT EXISTS live_quotes (
 
 -- (migrations/0068_push_outbox.sql) Phone pushes ntfy.sh would not take from the Worker (it answers 429 to
 -- Cloudflare's shared addresses). The trading host sends them within a minute
--- (scripts/quote-relay.mjs). Rows are deleted a week after they were queued.
+-- (scripts/quote-relay.mjs). Sent rows are deleted after a week; unsent ones
+-- stay, so the Buy watch record can leave them out. dedupe_key: migrations/0069.
 CREATE TABLE IF NOT EXISTS push_outbox (
   id INTEGER PRIMARY KEY,
   queued_at TEXT NOT NULL,
   expires_at TEXT NOT NULL,
   body TEXT NOT NULL CHECK (json_valid(body)),
   attempts INTEGER NOT NULL DEFAULT 0,
-  sent_at TEXT
+  sent_at TEXT,
+  dedupe_key TEXT
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_push_outbox_dedupe ON push_outbox(dedupe_key);

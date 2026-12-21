@@ -6903,7 +6903,8 @@ export function mergeLivePrices(payload, live) {
     if (!tick || tick.price == null) return r;
     // A copy can come from the build before this one, and a price layer that
     // stopped can be older than the board. Neither may replace the board's price.
-    const seenAt = Number.isFinite(tick.at) ? tick.at : Date.parse(live.generated_at);
+    // Stocks carry the time of the last trade: Friday's close never replaces a newer board price.
+    const seenAt = Number.isFinite(tick.at ?? tick.traded_at) ? (tick.at ?? tick.traded_at) : Date.parse(live.generated_at);
     if (tick.copied_from !== undefined || seenAt < Date.parse(builtAt)) return { ...r, price_at: builtAt };
     const analysis = {
       ...(r.analysis || {}),
@@ -7207,23 +7208,35 @@ export function dueBestHourAlerts(bestHours, nowIso, alreadyFired) {
 // ntfy.sh answers 429 to Cloudflare's shared addresses: 49 refusals and 16
 // timeouts in the week to 2026-12-20, every try from 18:00 to 19:35 on 12-14.
 // A push it does not take is left in D1, and the trading host sends it within a
-// minute (scripts/quote-relay.mjs). Returns 'sent', 'queued', or null when
-// neither worked and the caller must not count it as delivered.
+// minute (scripts/quote-relay.mjs). Returns { how: 'sent' }, { how: 'queued',
+// id }, or null when neither worked and the caller must not count it as delivered.
+//
+// key: one queued copy per alert, however often the Worker fails to note that
+// it was sent (Codex review, 2026-12-21: eight copies of one XLM alert). A copy
+// that expired unsent is renewed, since the phone never had it.
+// expiresAt: a push that means nothing later, such as "the hour starts at
+// 21:00", is never sent after that time.
 const PUSH_QUEUE_TTL_MS = 10 * 60_000;
-export async function sendPush(env, { title, message, priority = 'default', tags = [], click }, nowIso = new Date().toISOString()) {
+export async function sendPush(env, { title, message, priority = 'default', tags = [], click }, nowIso = new Date().toISOString(), { key = null, expiresAt = null } = {}) {
   let why;
   try {
     const res = await fetchWithTimeout(`https://ntfy.sh/${env.NTFY_TOPIC}`, { method: 'POST',
       headers: { Title: title, Priority: priority, Tags: tags.join(','), ...(click ? { Click: click } : {}) }, body: message });
-    if (res.ok) return 'sent';
+    if (res.ok) return { how: 'sent' };
     why = `HTTP ${res.status}`;
   } catch (error) { why = error.message; }
   try {
     if (!env.FCS_DB) throw new Error('no database');
-    await env.FCS_DB.prepare('INSERT INTO push_outbox (queued_at, expires_at, body) VALUES (?, ?, ?)')
-      .bind(nowIso, new Date(Date.parse(nowIso) + PUSH_QUEUE_TTL_MS).toISOString(), JSON.stringify({ title, message, priority, tags, click })).run();
+    const expires = Math.min(Date.parse(nowIso) + PUSH_QUEUE_TTL_MS, Number.isFinite(Date.parse(expiresAt)) ? Date.parse(expiresAt) : Infinity);
+    if (!(expires > Date.parse(nowIso))) throw new Error('already out of date');
+    const body = JSON.stringify({ title, message, priority, tags, click });
+    let row = await env.FCS_DB.prepare(`INSERT INTO push_outbox (queued_at, expires_at, body, dedupe_key) VALUES (?, ?, ?, ?)
+      ON CONFLICT(dedupe_key) DO UPDATE SET queued_at = excluded.queued_at, expires_at = excluded.expires_at, body = excluded.body, attempts = 0
+      WHERE push_outbox.sent_at IS NULL AND push_outbox.expires_at <= excluded.queued_at RETURNING id`)
+      .bind(nowIso, new Date(expires).toISOString(), body, key).first();
+    if (!row && key) row = await env.FCS_DB.prepare('SELECT id FROM push_outbox WHERE dedupe_key = ?').bind(key).first();
     console.warn(`Push not taken (${why}), left for the host: ${title}`);
-    return 'queued';
+    return { how: 'queued', id: row?.id ?? null };
   } catch (error) {
     console.error(`Push not taken (${why}) and not queued (${error.message}): ${title}`);
     return null;
@@ -7237,8 +7250,12 @@ export async function notifyBestHours(env, due, nowIso) {
   for (const d of due) {
     const w = d.window;
     const dir = d.kind === 'buy' ? 'risen' : 'fallen';
+    // A clock time, not "in 10 min": a push the host sends a minute later stays true, and it expires when the hour starts.
+    const opens = new Date(Date.parse(nowIso || new Date().toISOString()) + d.minutesUntil * 60_000);
+    opens.setUTCSeconds(0, 0);
+    const at = `${opens.toISOString().slice(11, 16)} UTC`;
     const body = [
-      `${d.symbol} (${d.assetClass === 'crypto' ? 'crypto' : 'equity'}) enters its strongest ${d.kind === 'buy' ? 'up' : 'down'} hour in ${d.minutesUntil} min (${w.label}).`,
+      `${d.symbol} (${d.assetClass === 'crypto' ? 'crypto' : 'equity'}) enters its strongest ${d.kind === 'buy' ? 'up' : 'down'} hour at ${at} (${w.label}).`,
       `Historically ${dir} ${w.meanPct >= 0 ? '+' : ''}${w.meanPct.toFixed(3)}%/hr across ${w.n} occurrences (t=${w.t.toFixed(2)}, win rate ${w.winRate.toFixed(1)}%),`,
       `holding the same sign in both halves of its history.`,
       w.beatsCosts
@@ -7246,11 +7263,11 @@ export async function notifyBestHours(env, due, nowIso) {
         : 'NOTE: this edge is SMALLER than a typical retail round trip (~0.12%), so it does not pay for its own fees — use it to time an entry you already wanted, not as a trade on its own.'
     ].join(' ');
     d.delivered = Boolean(await sendPush(env, {
-      title: `${d.symbol} ${d.kind === 'buy' ? 'up' : 'down'} hour opens in ${d.minutesUntil}m`,
+      title: `${d.symbol} ${d.kind === 'buy' ? 'up' : 'down'} hour starts ${at}`,
       message: body,
       priority: 'low',
       tags: d.kind === 'buy' ? ['clock3', 'chart_with_upwards_trend'] : ['clock3', 'chart_with_downwards_trend']
-    }, nowIso));
+    }, nowIso, { key: `best-hour|${d.stateKey}`, expiresAt: opens.toISOString() }));
     if (d.delivered) sent++;
   }
   return sent;
@@ -7365,7 +7382,8 @@ export async function fetchDayZoneLowQuotes(zones, nowIso, getJson = fetchJson, 
   if (spot.length) {
     const pairs = encodeURIComponent(JSON.stringify(spot.map(s => s + 'USDT')));
     try {
-      const tickers = relay ? spot.filter(s => relay.quotes?.[s]).map(s => ({ symbol: s + 'USDT', price: relay.quotes[s][0] }))
+      // Relayed: the quote, or else the last 5-minute bar's close, so one failed Binance call cannot blind the rest.
+      const tickers = relay ? spot.map(s => ({ symbol: s + 'USDT', price: relay.quotes?.[s]?.[0] ?? relay.bars?.[s]?.at(-1)?.[2] })).filter(t => t.price > 0)
         : await getJson(`${BINANCE_GLOBAL_BASE}/ticker/price?symbols=${pairs}`);
       for (const ticker of tickers) {
         const symbol = ticker.symbol?.slice(0, -4);
@@ -7400,7 +7418,7 @@ export async function relayedDayZoneQuotes(env, zones, nowIso) {
   if (!zones?.bySymbol || zones.date !== nowIso.slice(0, 10)) return {};
   const nowMs = Date.parse(nowIso);
   const [q, b] = await Promise.all([relayed(env, 'spot-quotes', nowMs), relayed(env, 'spot-bars', nowMs)]);
-  return fetchDayZoneLowQuotes(zones, nowIso, fetchJson, q && b ? { quotes: q.quotes, bars: b.bars } : null);
+  return fetchDayZoneLowQuotes(zones, nowIso, fetchJson, b ? { quotes: q?.quotes || {}, bars: b.bars } : null);
 }
 const DAY_ZONE_ALERT_STATE_KEY = 'signals:day-zone-alert-state';
 const DAY_ZONE_ALERT_TTL_SECONDS = 30 * 3600;
@@ -7642,17 +7660,21 @@ export async function scoreDayLowAlerts(db, nowIso, getJson = fetchJson, days = 
 }
 
 export async function loadDayLowRecord(db) {
-  const { results = [] } = await db.prepare('SELECT sent_at, price, final_low FROM day_low_alerts WHERE final_low IS NOT NULL AND alert_date >= ? ORDER BY alert_date DESC LIMIT 1000')
+  // An alert the phone never received is not part of the record (Codex review, 2026-12-21).
+  const { results = [] } = await db.prepare(`SELECT sent_at, price, final_low FROM day_low_alerts WHERE final_low IS NOT NULL AND alert_date >= ?
+    AND NOT EXISTS (SELECT 1 FROM push_outbox p WHERE p.id = day_low_alerts.outbox_id AND p.sent_at IS NULL) ORDER BY alert_date DESC LIMIT 1000`)
     .bind(DAY_LOW_RECORD_SINCE).all();
   return summarizeDayLowRecord(results);
 }
 
-export async function logDayLowAlerts(db, due, nowIso) {
+// outboxId: the queued copy when the phone service refused the Worker. The
+// record leaves the alert out unless the host delivered it.
+export async function logDayLowAlerts(db, due, nowIso, outboxId = null) {
   const rows = due.filter(d => d.side === 'bottom');
   if (!rows.length) return 0;
-  await db.batch(rows.map(d => db.prepare('INSERT OR IGNORE INTO day_low_alerts (alert_date, symbol, stage, sent_at, price, day_low_so_far, forecast_low, day_open, source, day_ratio, hour_ratio, minutes_left) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+  await db.batch(rows.map(d => db.prepare('INSERT OR IGNORE INTO day_low_alerts (alert_date, symbol, stage, sent_at, price, day_low_so_far, forecast_low, day_open, source, day_ratio, hour_ratio, minutes_left, outbox_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .bind(nowIso.slice(0, 10), d.symbol, d.stage, nowIso, d.price, d.dayLow ?? null, d.level ?? null, d.price / (1 + d.movePct / 100), d.source ?? null,
-      Number.isFinite(d.dayRatio) ? d.dayRatio : null, Number.isFinite(d.hourRatio) ? d.hourRatio : null, d.minutesLeft)));
+      Number.isFinite(d.dayRatio) ? d.dayRatio : null, Number.isFinite(d.hourRatio) ? d.hourRatio : null, d.minutesLeft, outboxId)));
   return rows.length;
 }
 
@@ -7682,7 +7704,9 @@ export async function dispatchDayZoneAlerts(env, cached, live, nowIso, loadQuote
     } catch (error) { console.error('Day-low record unavailable:', error.message); }
   }
   const n = dayZoneNotification(due, record);
-  if (!await sendPush(env, { ...n, click: 'https://frontiercapitalsignals.com/signals/' }, nowIso)) return 0;
+  const pushed = await sendPush(env, { ...n, click: 'https://frontiercapitalsignals.com/signals/' }, nowIso,
+    { key: `day-zone|${zones.date}|${due.flatMap(d => d.claims).sort().join(',')}` });
+  if (!pushed) return 0;
   // Retry only while the *current* quote still qualifies. If the receiver
   // accepted but the acknowledgement or KV write was lost, a duplicate is possible.
   for (const d of due) for (const k of d.claims) fired[k] = { price: d.price, at: nowIso };
@@ -7690,7 +7714,7 @@ export async function dispatchDayZoneAlerts(env, cached, live, nowIso, loadQuote
     await env.FCS_CACHE.put(DAY_ZONE_ALERT_STATE_KEY, JSON.stringify({ fired }), { expirationTtl: DAY_ZONE_ALERT_TTL_SECONDS });
   } catch (error) { console.error('Unable to persist accepted day-zone push:', error.message); }
   if (env.FCS_DB) {
-    try { await logDayLowAlerts(env.FCS_DB, due, nowIso); } catch (error) { console.error('Unable to log day-low push:', error.message); }
+    try { await logDayLowAlerts(env.FCS_DB, due, nowIso, pushed.id ?? null); } catch (error) { console.error('Unable to log day-low push:', error.message); }
   }
   return due.length;
 }

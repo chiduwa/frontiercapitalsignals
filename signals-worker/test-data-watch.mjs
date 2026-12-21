@@ -4,7 +4,9 @@ import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { observeRelayFinish, COINS, DW, JOBS, UNWATCHED, advance, checkBars, compareSources, formatPush, historyProblems, jobProblems, lastRecorderLine, loadDataHealth, marketRef, parseUnits, recorderProblem, runDataWatch, siteProblems, systemdTime } from './scripts/data-watch.mjs';
+import { RELAY_COINS } from './scripts/quote-relay.mjs';
+import { FAVORITE_SYMBOLS } from './worker.js';
+import { observeRelayFinish, ALWAYS_SHOWN, COINS, DW, JOBS, UNWATCHED, advance, checkBars, compareSources, formatPush, historyProblems, jobProblems, lastRecorderLine, loadDataHealth, marketRef, parseUnits, recorderProblem, runDataWatch, siteProblems, systemdTime } from './scripts/data-watch.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR, NOW = Date.parse('2026-12-20T17:49:45Z');
 const stamp = (t) => `Sun ${new Date(t).toISOString().slice(0, 19).replace('T', ' ')} UTC`;
@@ -94,7 +96,8 @@ test('exchanges: the odd one out is named; two sources never convict each other'
 
 test('the site: the faults found on 2026-12-20 are each caught', () => {
   const ref = { BTC: 100, ARB: 1, EIGEN: 1, ORCA: 1, AI: 0.01, A: 1, B: 1, C: 1 };
-  const site = (crypto, over = {}) => siteProblems({ signals: { generated_at: new Date(NOW - HOUR).toISOString() }, prices: { generated_at: new Date(NOW - MIN).toISOString(), crypto, ...over } }, ref, NOW);
+  const fav = Object.fromEntries(ALWAYS_SHOWN.map((s) => [s, { price: ref[s] || 1 }]));
+  const site = (crypto, over = {}) => siteProblems({ signals: { generated_at: new Date(NOW - HOUR).toISOString() }, prices: { generated_at: new Date(NOW - MIN).toISOString(), crypto: { ...fav, ...crypto }, ...over } }, ref, NOW);
   const keys = (r) => r.problems.map((p) => p.key);
   assert.deepEqual(keys(site({ BTC: { price: 100.4 }, EIGEN: { price: 1.01 }, AI: { price: 0.034 } })), [], 'small gaps and another coin with the same ticker are not faults');
   assert.deepEqual(keys(site({ BTC: { price: 100 }, ORCA: { price: 0 } })), ['site:zero']);
@@ -102,12 +105,20 @@ test('the site: the faults found on 2026-12-20 are each caught', () => {
   assert.deepEqual(keys(site({ EIGEN: { price: 1.11 }, A: { price: 1 }, B: { price: 1 }, C: { price: 1 } })), [], 'one small coin off does not');
   assert.deepEqual(keys(site({ BTC: { price: 100 } }, { generated_at: new Date(NOW - HOUR).toISOString() })), ['site:prices-old']);
   assert.deepEqual(keys(siteProblems({ signals: null, prices: null }, ref, NOW)), ['site:build', 'site:prices-old']);
+  const part = siteProblems({ signals: { generated_at: new Date(NOW - HOUR).toISOString() }, prices: { generated_at: new Date(NOW - MIN).toISOString(), crypto: { BTC: { price: 100 } } } }, ref, NOW);
+  assert.deepEqual(part.problems.map((p) => [p.key, p.coins]), [['site:copied', ['ETH', 'SOL', 'XRP', 'XLM', 'HBAR', 'ARB', 'HYPE']]], 'an answer missing a favourite is a partial one, Codex review 2026-12-21');
+});
+
+test('the favourites the watch assumes are the ones the site always shows', () => {
+  assert.deepEqual([...ALWAYS_SHOWN].sort(), [...FAVORITE_SYMBOLS].sort());
+  assert.ok(RELAY_COINS.every((c) => COINS.includes(c)));
 });
 
 test('times in the future and empty answers are faults, not fresh data (reproduced by Codex, 2026-12-20)', () => {
   const at = (ms) => new Date(NOW + ms).toISOString(), keys = (p) => siteProblems(p, { BTC: 100 }, NOW).problems.map((x) => x.key);
   assert.deepEqual(keys({ signals: { generated_at: at(DAY) }, prices: { generated_at: at(DAY), crypto: {} } }), ['site:build', 'site:prices-old', 'site:zero']);
-  assert.deepEqual(keys({ signals: { generated_at: at(-HOUR) }, prices: { generated_at: at(30_000), crypto: { BTC: { price: 100 } } } }), [], 'a clock half a minute off is not a fault');
+  const fav = Object.fromEntries(ALWAYS_SHOWN.map((s) => [s, { price: s === 'BTC' ? 100 : 1 }]));
+  assert.deepEqual(keys({ signals: { generated_at: at(-HOUR) }, prices: { generated_at: at(30_000), crypto: fav } }), [], 'a clock half a minute off is not a fault');
   assert.match(checkBars([{ t: Math.floor(NOW / HOUR) * HOUR + HOUR, o: 10, h: 11, l: 9, c: 10 }], { stepMs: HOUR, now: NOW, minBars: 1 })[0], /future/);
   assert.deepEqual(keys({ signals: { generated_at: at(-HOUR) }, prices: { generated_at: at(-MIN), crypto: { BTC: { price: 100, copied_from: at(-HOUR) }, ZZZ: { price: 1, copied_from: at(-HOUR) } } } }), ['site:copied'], 'a followed coin without a live price is named');
 });
@@ -168,14 +179,16 @@ async function series(opts, looks, step = 10 * MIN) {
   const out = [];
   for (let i = 0; i < looks; i++, now += step) {
     const o = typeof opts.at === 'function' ? { ...opts, ...opts.at(i, d.db) } : opts;
-    for (const n of o.noRelay ? [] : ['spot-quotes', 'spot-bars']) d.db.prepare("INSERT OR REPLACE INTO live_quotes VALUES (?, ?, '{}')").run(n, new Date(now - (o.relayAge || 30_000)).toISOString());
+    const held = RELAY_COINS.filter((c) => !(o.relayMissing || []).includes(c));
+    const body = { 'spot-quotes': { quotes: Object.fromEntries(RELAY_COINS.map((c) => [c, [100, 0, now]])) }, 'spot-bars': { bars: Object.fromEntries(held.map((c) => [c, [[now - 5 * MIN, 99, 100, 1e6, 10]]])) } };
+    for (const n of o.noRelay ? [] : ['spot-quotes', 'spot-bars']) d.db.prepare('INSERT OR REPLACE INTO live_quotes VALUES (?, ?, ?)').run(n, new Date(now - (o.relayAge || 30_000)).toISOString(), JSON.stringify(body[n]));
     d.db.exec('DELETE FROM push_outbox');
     for (const m of o.pushes || []) d.db.prepare("INSERT INTO push_outbox (queued_at, expires_at, body) VALUES (?, '', '{}')").run(new Date(now - m * MIN).toISOString());
     d.db.exec('DELETE FROM oi_tick'); d.db.prepare('INSERT INTO oi_tick VALUES (?,?)').run('BTC', now - (o.oiAge || MIN));
     const units = Object.fromEntries(Object.keys(JOBS).map((j) => [j, unit({ ExecMainExitTimestamp: stamp(now - MIN), ...(o.units?.[j] || {}) })]));
     const at = now;
     out.push(await runDataWatch({ fetchJson: world({ ...o, now: () => at }), readUnits: async () => { if (o.noUnits) throw new Error('no bus'); return units; },
-      query: o.noD1 ? async () => { throw new Error('D1 down'); } : d.query, post: o.muted ? null : o.noPush ? async () => { throw new Error('ntfy down'); } : async (m) => sent.push(m),
+      query: o.noD1 ? async () => { throw new Error('D1 down'); } : o.unread ? async (sql, p) => { if (o.unread.test(sql)) throw new Error('D1 7429'); return d.query(sql, p); } : d.query, post: o.muted ? null : o.noPush ? async () => { throw new Error('ntfy down'); } : async (m) => sent.push(m),
       dataDir, recorderLast: () => ({ r: at - MIN, state: 'open', storageGap: null, lastWrittenMs: at - (o.recorderQuiet || MIN) }), now: at, clock: () => at, groupMs: o.groupMs || 5000, log: () => {} }));
   }
   return { out, sent, d };
@@ -219,6 +232,7 @@ test('an exchange outage, a drifting clock, old site prices and a bad stored clo
   assert.match(await text({ pushes: [9, 30] }), /2 alerts from the site did not reach your phone/);
   assert.doesNotMatch(await text({ pushes: [1, 1500], relayAge: 25 * MIN }), /did not reach your phone/);
   assert.match(await text({ noRelay: true }), /price feed to the site is empty/);
+  assert.match(await text({ relayMissing: ['XLM'] }), /price feed has nothing for XLM\. The Buy watch cannot alert on it\./);
   assert.match(await text({ noUnits: true }), /cannot say whether its jobs are running/);
   assert.match(await text({ down: (u) => /fapi.*klines/.test(u) }), /Hourly candles could not be read for BTC futures/);
   assert.match(await text({ storedClose: 104 }), /Stored daily prices differ from the exchange: BTC/);
@@ -262,10 +276,26 @@ test('a fault clears only when the same coin, candle, job or day has been seen h
   const without = (u, b) => { const x = board(u, b); if (u.endsWith('/prices')) delete x.crypto.BTC; return x; };
   const g = await series({ at: (i) => ({ sitePx: i < 3 ? 1.05 : 1, edit: i < 3 ? board : without }) }, 8);
   assert.ok(still(g, 'site:wrong')); assert.equal(fixes(g), 0); assert.ok(g.sent.some((m) => /no live price for BTC/.test(m.message)));
+  // BTC wrong on the site, then left out of the prices while the boards list other coins: a favourite never leaves.
+  const others = (u, b) => (u.endsWith('/signals') ? { ...b, crypto: { movers: [{ symbol: 'NEAR' }] } } : b);
+  const dropped = (u, b) => { const x = others(u, b); if (u.endsWith('/prices')) delete x.crypto.BTC; return x; };
+  const h = await series({ at: (i) => ({ sitePx: i < 3 ? 1.05 : 1, edit: i < 3 ? others : dropped }) }, 8);
+  assert.ok(still(h, 'site:wrong')); assert.equal(fixes(h), 0); assert.ok(h.sent.some((m) => /no live price for BTC/.test(m.message)));
+  // A Buy watch coin missing from the candles is fixed only once its candles are back.
+  const m = await series({ at: (i) => ({ relayMissing: i < 3 ? ['NEAR'] : [] }) }, 8);
+  assert.match(m.sent[0].message, /nothing for NEAR/); assert.equal(m.sent[1].title, 'Data check: fixed');
   // A hole eleven days back must not be fixed by falling out of the ten-day window.
   const hole = (i, db) => { if (i === 0) db.prepare("DELETE FROM asset_daily_bars WHERE symbol = 'XLM' AND date = '2026-12-10'").run(); return {}; };
   const e = await series({ at: hole }, 5, 9 * HOUR);
   assert.match(e.sent[0].message, /XLM 12-10/); assert.equal(fixes(e), 0); assert.ok(still(e, 'history:missing'));
+});
+
+test('a feed or queue the monitor cannot read is a fault of its own, and clears nothing (Codex review, 2026-12-21)', async () => {
+  const r = await series({ at: (i) => ({ relayAge: 25 * MIN, pushes: [30], unread: i >= 3 ? /live_quotes|push_outbox/ : null }) }, 8);
+  const open = r.out.at(-1).state.open;
+  assert.ok(open['site:feed'] && open['site:pushes'], 'old faults stay open while they cannot be checked');
+  assert.ok(open['site:feed-unread'] && open['site:pushes-unread']); assert.equal(r.sent.filter((x) => /Fixed/.test(x.message)).length, 0);
+  assert.ok(r.sent.some((x) => /could not read the stored price feed/.test(x.message)));
 });
 
 test('an answer with too little in it is an unread one, never a healthy one', async () => {

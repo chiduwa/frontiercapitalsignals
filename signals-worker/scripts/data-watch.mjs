@@ -23,12 +23,16 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { execFile } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { RELAY_COINS } from './quote-relay.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const isoDay = (t) => new Date(t).toISOString().slice(0, 10);
 const finite = Number.isFinite;
 
 export const COINS = Object.freeze(['BTC', 'ETH', 'SOL', 'XRP', 'XLM', 'HBAR', 'ARB', 'NEAR', 'BNB', 'TRX', 'ZEC', 'DOGE', 'LINK', 'HYPE']);
+// Always on the site (FAVORITE_SYMBOLS in worker.js; test-data-watch.mjs keeps them equal). One missing from an answer
+// is a fault in that answer: it cannot have left the boards, so it can never count as fixed by being absent.
+export const ALWAYS_SHOWN = Object.freeze(['BTC', 'ETH', 'SOL', 'XLM', 'XRP', 'HYPE', 'HBAR', 'ARB']);
 
 export const DW = Object.freeze({
   confirm: 2,             // consecutive looks before a push
@@ -208,7 +212,7 @@ export function siteProblems({ signals, prices }, ref, now) {
   const wrong = gaps.filter(([, g]) => Math.abs(g) > DW.sitePricePct), right = gaps.filter(([, g]) => Math.abs(g) <= DW.sitePricePct).map(([s]) => s);
   // A followed coin on the boards that has no live price of its own is a feed fault, whether it is marked as a copy or left out.
   const board = boardCoins(signals), given = new Set(rows.map(([s]) => s));
-  const copies = COINS.filter((s) => (given.has(s) ? prices.crypto[s]?.copied_from !== undefined : rows.length && board.has(s)));
+  const copies = COINS.filter((s) => (given.has(s) ? prices.crypto[s]?.copied_from !== undefined : rows.length && (board.has(s) || ALWAYS_SHOWN.includes(s))));
   Object.assign(stats, { compared: gaps.length, wrong: wrong.length, worst: gaps[0] ? `${gaps[0][0]} ${pct(gaps[0][1])}` : null, copied: prices?.feed?.copied?.length ?? null });
   if (prices && (zero.length || !rows.length)) out.push({ key: 'site:zero', coins: zero, text: rows.length ? `The site shows no price for ${listed(zero)}.` : 'The site shows no crypto prices at all.' });
   if (copies.length) out.push({ key: 'site:copied', coins: copies, text: `The site has no live price for ${listed(copies)} and shows the one from its last hourly update.` });
@@ -324,7 +328,9 @@ export async function runDataWatch({ fetchJson, readUnits, query, post, dataDir,
     const a = clock(), t = (await fetchJson('https://fapi.binance.com/fapi/v1/time')).serverTime, b = clock();
     return t - (a + b) / 2;
   };
-  const relaySince = query ? attempt('price feed', () => query("SELECT name, observed_at FROM live_quotes WHERE name IN ('spot-quotes', 'spot-bars')")) : null;
+  // With the Buy watch coins the candle row holds: a fresh row can still lack a coin whose candles failed (Codex review, 2026-12-21).
+  const relaySince = query ? attempt('price feed', () => query(`SELECT name, observed_at, CASE name WHEN 'spot-bars' THEN (SELECT group_concat(key) FROM json_each(live_quotes.body, '$.bars')
+    WHERE key IN (${RELAY_COINS.map((c) => `'${c}'`).join(', ')})) END AS coins FROM live_quotes WHERE name IN ('spot-quotes', 'spot-bars')`)) : null;
   const stuck = query ? attempt('phone pushes', () => query('SELECT COUNT(*) AS n FROM push_outbox WHERE sent_at IS NULL AND queued_at < ? AND queued_at > ?', [new Date(clock() - DW.pushMinutes * MIN).toISOString(), new Date(clock() - DAY).toISOString()])) : null;
   const oiSince = query ? attempt('open interest', async () => Number((await query("SELECT MAX(ts) AS ts FROM oi_tick WHERE symbol = 'BTC'"))[0]?.ts)) : null;
   const [perp, spot, okx, bybit, skew] = await Promise.all([
@@ -402,7 +408,7 @@ export async function runDataWatch({ fetchJson, readUnits, query, post, dataDir,
     problems.push(...r.problems); checks.site = r.stats;
     for (const key of ['site:build', 'site:prices-old']) if (!seen.has(key)) good.set(key, true);
     // A coin that left both the boards and the prices is no longer shown wrong. One that is still on a board is.
-    const given = Object.keys(prices?.crypto || {}), board = boardCoins(signals), left = (key) => (board.size ? st.open[key]?.coins || [] : []).filter((c) => !given.includes(c) && !board.has(c));
+    const given = Object.keys(prices?.crypto || {}), board = boardCoins(signals), left = (key) => (board.size ? st.open[key]?.coins || [] : []).filter((c) => !given.includes(c) && !board.has(c) && !ALWAYS_SHOWN.includes(c));
     if (given.length) for (const [key, coins] of Object.entries(r.checked)) if (!seen.has(key)) good.set(key, [...coins, ...left(key)]);
   }
 
@@ -413,6 +419,9 @@ export async function runDataWatch({ fetchJson, readUnits, query, post, dataDir,
       const ages = ['spot-quotes', 'spot-bars'].map((n) => (clock() - Date.parse(feed.find((r) => r.name === n)?.observed_at)) / MIN), worst = ages.some((a) => !finite(a)) ? NaN : Math.max(...ages);
       checks.relay = { minutes: finite(worst) ? Math.round(worst * 10) / 10 : null };
       judge('site:feed', !ages.every((a) => recentAge(a, DW.relayMinutes)), `The server's price feed to the site is ${finite(worst) ? `${span(worst)} old` : 'empty'}. Live prices and the Buy watch push depend on it.`, { important: true });
+      const held = new Set(String(feed.find((r) => r.name === 'spot-bars')?.coins || '').split(','));
+      const lacking = RELAY_COINS.filter((c) => !held.has(c));
+      judge('site:feed-coins', lacking.length, `The server's price feed has nothing for ${listed(lacking)}. The Buy watch cannot alert on ${lacking.length === 1 ? 'it' : 'them'}.`, { important: true, coins: lacking, checked: RELAY_COINS.filter((c) => held.has(c)) });
     }
     const waiting = (await stuck)?.[0]?.n;
     judge('site:pushes-unread', !finite(waiting), 'The monitor could not check the notification queue.');
