@@ -310,11 +310,20 @@ async function yahooDaily(fetchJson, ticker, nowMs) {
 }
 const YAHOO = { SPX: '^GSPC', IXIC: '^IXIC', RUT: '^RUT' };
 
+// A daily close is known only after its UTC date ends. Check cached and
+// newly downloaded rows alike, before choosing a fetch cursor or scoring.
+function completedDay(d, today) {
+  return typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && d < today &&
+    finite(dayNum(d)) && isoDay(dayNum(d)) === d;
+}
+
 // Closes cache per asset in dataDir/closes/<ASSET>.json; each run refetches only the last 40 days.
 async function loadCloses(asset, { fetchJson, postJson, dataDir, nowMs }) {
   const dir = join(dataDir, 'closes'); mkdirSync(dir, { recursive: true });
   const f = join(dir, `${asset}.json`);
-  let have = existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : [];
+  const today = new Date(nowMs).toISOString().slice(0, 10);
+  const usable = x => completedDay(x?.day, today) && finite(x.c) && x.c > 0;
+  let have = existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')).filter(usable) : [];
   const since = have.length ? isoDay(dayNum(have[have.length - 1].day) - 40) : '2017-01-01';
   let fresh;
   if (YAHOO[asset]) fresh = await yahooDaily(fetchJson, YAHOO[asset], nowMs);
@@ -322,7 +331,7 @@ async function loadCloses(asset, { fetchJson, postJson, dataDir, nowMs }) {
   else if (SYMBOL_SOURCE[asset] === 'hyperliquid') fresh = await hyperliquidDaily(postJson, asset, have.length ? since : '2024-11-01', nowMs);
   else fresh = await binanceDaily(fetchJson, asset, since, nowMs);
   const m = new Map(have.map((x) => [x.day, x.c]));
-  for (const x of fresh) if (x.c > 0) m.set(x.day, x.c);
+  for (const x of fresh) if (usable(x)) m.set(x.day, x.c);
   have = [...m.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([day, c]) => ({ day, c }));
   const tmp = f + '.tmp'; writeFileSync(tmp, JSON.stringify(have)); renameSync(tmp, f);
   return have;
@@ -456,16 +465,19 @@ export function buildDigest({ nowMs, settled, reads, evidence = null }) {
   };
   // By the day each simulation ended, not the day it was scored: a late catch-up is not this week's news.
   const today = new Date(nowMs).toISOString().slice(0, 10);
-  const week = tally(settled.filter((s) => { const d = s.closeDay || s.target; return d > weekAgo && d <= today; })), all = tally(settled);
+  // A Monday digest covers last Monday through Sunday. Today's candle
+  // is unfinished. Future ledger entries cannot affect family selection.
+  const closed = settled.filter(s => completedDay(s.closeDay || s.target, today));
+  const week = tally(closed.filter(s => (s.closeDay || s.target) >= weekAgo)), all = tally(closed);
   // A reading on an old close (a feed that missed days) is left out, not shown as today's. Stock indexes skip weekends.
   const live = reads.filter(({ r }) => r.nextTarget && finite(r.pct));
-  const fresh = live.filter(({ sim, r }) => dayNum(today) - dayNum(r.latestDay) <= (YAHOO[sim.asset] ? 4 : 2));
+  const fresh = live.filter(({ sim, r }) => completedDay(r.latestDay, today) && dayNum(today) - dayNum(r.latestDay) <= (YAHOO[sim.asset] ? 4 : 2));
   const open = fresh.map(({ r }) => r.pct);
   const running = { n: open.length, below: open.filter((p) => p < 0.5).length, above: open.filter((p) => p >= 0.5).length,
     under: open.filter((p) => p < 0.1).length, over: open.filter((p) => p > 0.9).length, inside: open.filter((p) => p >= 0.1 && p <= 0.9).length,
     stale: live.length - fresh.length };
   // Ranges from the latest weekly issue of the family whose ranges have held best (plain history until enough have ended).
-  const best = bestFamily(familyRecord(settled.filter((s) => s.lab === 'weekly')), evidence);
+  const best = bestFamily(familyRecord(closed.filter((s) => s.lab === 'weekly')), evidence);
   const latestRef = lastSundayClose(nowMs), weekly = reads.filter(({ sim }) => sim.lab === 'weekly' && sim.ref_day === latestRef);
   const ranges = [];
   if (weekly.length) for (const a of SIM.assets) {

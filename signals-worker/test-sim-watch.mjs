@@ -280,3 +280,27 @@ test('the digest counts what ended this week by its end date, and leaves out rea
   const m = buildDigest({ nowMs: now, settled, reads }).message;
   assert.match(m, /^Prices are lower than all 2 running simulations expected, and outside the simulated range in 1\.\n1 simulation left out: no recent price\.\nFinished this week: 1 of 1 simulation ended inside their simulated range\.\nSo far: 1 of 2 inside\./);
 });
+
+test('Monday counts seven finished UTC dates and rejects unfinished and future observations', () => {
+  const nowMs = Date.parse('2026-12-21T00:41:00Z');
+  const settled = Array.from({length:10},(_,i)=>({closeDay:iso(nowMs+(i-8)*DAY),held:true,pct:0.5}));
+  const reads=['2026-12-20','2026-12-21','2026-12-22'].map(latestDay=>({sim:{asset:'BTC'},r:{pct:.3,nextTarget:'2026-12-30',latestDay}}));
+  const m=buildDigest({nowMs,settled,reads}).message;
+  assert.match(m,/Finished this week: 7 of 7/);
+  assert.match(m,/So far: 8 of 8/);
+  assert.match(m,/2 simulations left out/);
+});
+
+test('a bad cached date cannot advance the close cursor or settle an open target', async () => {
+  const now = Date.parse('2026-12-21T00:41:00Z'), dataDir=mkdtempSync(join(tmpdir(),'sim-date-'));
+  try {
+    const m=fakeMarket(now), opts={...m,now,dataDir,registry:{sims:[]},post:null,log:()=>{}};
+    await runSimWatch(opts);
+    const file=join(dataDir,'closes','BTC.json'), before=JSON.parse(readFileSync(file,'utf8'));
+    writeFileSync(file,JSON.stringify([...before,{day:'2036-12-22',c:987654},{day:'2026-12-21',c:1},{day:'2026-11-31',c:1}]));
+    m.calls.length=0;
+    await runSimWatch(opts);
+    assert.deepEqual(JSON.parse(readFileSync(file,'utf8')),before);
+    assert.ok(m.calls.some(url=>url.includes('BTCUSDT')&&url.includes('startTime='+Date.parse('2026-11-10T00:00Z'))));
+  } finally { rmSync(dataDir,{recursive:true,force:true}); }
+});
