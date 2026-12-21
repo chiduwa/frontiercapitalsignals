@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { invNorm, quantileSorted, toDaily, prepare, issueAt, engineVH, engineAN, engineZ0, pitOf, pinball, cover80, trackLabel, scaleBack,
+import { buildDigest, formatDigest, invNorm, quantileSorted, toDaily, prepare, issueAt, engineVH, engineAN, engineZ0, pitOf, pinball, cover80, trackLabel, scaleBack,
   readSim, liveSims, bestFamily, runSimWatch, replay, QS, SIM } from './scripts/sim-watch.mjs';
 
 const DAY = 86_400_000;
@@ -147,7 +147,8 @@ test('job: Monday issues once, settles once, posts the digest once, retries a fa
     r = await runSimWatch({ ...mk, post, dataDir: dir, registry, evidence: { replay_best: 'VH' }, now: monday + 3_600_000, log: () => {} });
     assert.equal(r.issued.length, 0); assert.equal(r.newlySettled.length, 0); assert.equal(r.sent, true); assert.equal(posts.length, 1);
     assert.ok(Buffer.byteLength(posts[0].message) < 4096, `digest ${Buffer.byteLength(posts[0].message)} bytes`);
-    assert.match(posts[0].message, /Next 7 \/ 14 \/ 30 days/); assert.match(posts[0].message, /E048 BTC/);
+    assert.match(posts[0].message, /next 7 days \/ 30 days:\nBTC [0-9.k]+-[0-9.k]+ \/ [0-9.k]+-[0-9.k]+\n/); assert.match(posts[0].message, /Finished this week: [01] of 1 simulation ended inside/);
+    assert.ok(posts[0].message.length < 900, 'short enough to read on a phone'); assert.doesNotMatch(posts[0].message, /percentile|\bpct\b|E0[0-9]{2}|vol-scaled|views/);
     r = await runSimWatch({ ...mk, post, dataDir: dir, registry, evidence: null, now: monday + 7_200_000, log: () => {} });
     assert.equal(r.sent, false); assert.equal(posts.length, 1);
     const issues = readdirSync(dir).filter((f) => f.startsWith('issues-'));
@@ -248,4 +249,34 @@ test('full registry digest resumes after an interrupted delivery on the next dai
     assert.equal(delivered.map((m) => m.message).join('\n'), original.digest.message);
     assert.equal((await run(now + DAY, async () => assert.fail())).digest, null);
   } finally { rmSync(dataDir, { recursive: true, force: true }); }
+});
+
+test('the weekly digest is a few plain sentences, with the numbers that matter', () => {
+  const ranges = [{ asset: 'XLM', short: '0.104-0.130', long: '0.0916-0.150' }, { asset: 'NEAR', missing: true }];
+  const d = formatDigest({ running: { n: 39, below: 39, above: 0, under: 26, over: 0 }, week: { n: 13, held: 4, lower: 9, higher: 0 }, all: { n: 61, held: 21, lower: 38, higher: 2 }, ranges });
+  assert.equal(d.title, 'Simulations this week');
+  assert.equal(d.message, [
+    'Prices are lower than all 39 running simulations expected, and outside the simulated range in 26.',
+    'Finished this week: 4 of 13 simulations ended inside their simulated range. The other 9 all ended lower.',
+    'So far: 21 of 61 inside. If the ranges were right, about 49 would be.',
+    '', 'Range covering 8 in 10 simulated paths, next 7 days / 30 days:', 'XLM 0.104-0.130 / 0.0916-0.150', 'NEAR unavailable this week',
+    '', 'These show how far prices may move, not which way. So far real prices have left the ranges more often than that. Not financial advice.'].join('\n'));
+  // Half far above and half far below is mixed, never "close".
+  const mixed = formatDigest({ running: { n: 10, below: 5, above: 5, under: 4, over: 4, inside: 2, stale: 1 }, week: { n: 3, held: 1, lower: 1, higher: 1 }, all: { n: 3, held: 1, lower: 1, higher: 1 }, ranges: [] });
+  assert.match(mixed.message, /^Mixed: prices are lower than 5 of 10 running simulations expected and higher than 5\. 2 of 10 are still inside their simulated range\.\n1 simulation left out: no recent price\.\nFinished this week: 1 of 3 simulations ended inside their simulated range\. Of the other 2, 1 ended lower and 1 higher\.\n\nThese show how far prices may move, not which way\. Not financial advice\.$/);
+  assert.doesNotMatch(mixed.message, /close|chance/);
+  assert.match(formatDigest({ running: { n: 39, below: 39, above: 0, under: 26, over: 0 }, week: { n: 61, held: 21, lower: 39, higher: 1 }, all: { n: 61, held: 21, lower: 39, higher: 1 }, ranges: [] }).message,
+    /Of the other 40, 39 ended lower and 1 higher\.\nIf the ranges were right, about 49 would be inside\.\n/);
+  assert.doesNotMatch(formatDigest({ running: { n: 39, below: 39, above: 0, under: 26, over: 0 }, week: { n: 61, held: 21, lower: 39, higher: 1 }, all: { n: 61, held: 21, lower: 39, higher: 1 }, ranges: [] }).message, /likely|chance|close/);
+  assert.match(formatDigest({ running: { n: 0 }, week: { n: 0, held: 0 }, all: { n: 0, held: 0 }, ranges: [] }).message, /^Nothing finished this week\./);
+});
+
+test('the digest counts what ended this week by its end date, and leaves out readings on an old close', () => {
+  const now = Date.parse('2026-12-21T00:41:00Z'), weekly = (asset, H, latestDay, pct) => ({ sim: { lab: 'weekly', asset, H, family: 'VH', ref_day: '2026-12-20', ref: 1, q: [] }, r: { nextTarget: '2027-01-01', latestDay, pct } });
+  const settled = [
+    { closeDay: '2026-12-19', target: '2026-12-19', settled_at: '2026-12-20T00:41:00Z', held: true, pct: 0.5 },
+    { closeDay: '2026-11-24', target: '2026-11-24', settled_at: '2026-12-17T10:00:00Z', held: false, pct: 0.01 }];
+  const reads = [weekly('BTC', 7, '2026-12-20', 0.05), weekly('ETH', 7, '2026-12-14', 0.95), { sim: { lab: 'E011', asset: 'SPX' }, r: { nextTarget: '2026-12-31', latestDay: '2026-12-18', pct: 0.2 } }];
+  const m = buildDigest({ nowMs: now, settled, reads }).message;
+  assert.match(m, /^Prices are lower than all 2 running simulations expected, and outside the simulated range in 1\.\n1 simulation left out: no recent price\.\nFinished this week: 1 of 1 simulation ended inside their simulated range\.\nSo far: 1 of 2 inside\./);
 });

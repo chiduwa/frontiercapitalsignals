@@ -247,33 +247,36 @@ export function bestFamily(rec, evidence, min = 20) {
   return { family: evidence?.replay_best || 'VH', basis: evidence?.replay_best ? 'replay 2021-26' : 'default' };
 }
 
-export function formatDigest({ nowMs, matured, record, running, outlook, evidence, best, plain = null }) {
-  const L = [];
-  if (plain) L.push(plain);
-  const fam = (f) => SIM.families[f] || f;
-  if (matured.length) {
-    L.push('Scored this week:');
-    for (const m of matured) L.push(`- ${m.text}`);
+// Kwame, 2026-12-21: "can they be concise and use simple words". One short push: where prices sit against the
+// simulations still running, what finished this week, and each coin's likely range. Per-simulation detail stays in
+// snapshot.json and the lab. A "simulated range" is a simulation's 80% range (10th to 90th percentile): what the
+// model expects 8 in 10 times, which is not what has happened (Codex review, 2026-12-21).
+export function formatDigest({ running, week, all, ranges }) {
+  const L = [], n = running.n, plural = (k, w) => `${k} ${w}${k === 1 ? '' : 's'}`;
+  if (n) {
+    const side = running.below >= (2 / 3) * n ? ['lower', running.below, running.under] : running.above >= (2 / 3) * n ? ['higher', running.above, running.over] : null;
+    // Mixed signs are not "close": half could be far above and half far below.
+    L.push(side ? `Prices are ${side[0]} than ${side[1] === n ? `all ${n}` : `${side[1]} of ${n}`} running simulations expected${side[2] ? `, and outside the simulated range in ${side[2]}` : ''}.`
+      : `Mixed: prices are lower than ${running.below} of ${n} running simulations expected and higher than ${running.above}. ${running.inside} of ${n} are still inside their simulated range.`);
   }
-  L.push('Record of 80% ranges at their end dates (held / ended):');
-  const keys = Object.keys(record).sort((a, b) => record[b].n - record[a].n);
-  for (const f of keys) {
-    const r = record[f], side = r.n >= 5 ? (r.below / r.n >= 0.7 ? '; most outcomes BELOW the middle of the spread' : r.below / r.n <= 0.3 ? '; most outcomes ABOVE the middle of the spread' : '') : '';
-    const rp = evidence?.replay?.[f] ? `; replay 2021-26 ${Math.round(100 * evidence.replay[f].cover80)}% of ${evidence.replay[f].n}` : '';
-    L.push(`- ${fam(f)}: ${r.held}/${r.n}${side}${rp}`);
+  if (running.stale) L.push(`${plural(running.stale, 'simulation')} left out: no recent price.`);
+  const misses = (r) => {
+    const out = r.n - r.held;
+    if (!out) return '';
+    if (!r.higher) return out === 1 ? ' The other one ended lower.' : ` The other ${out} all ended lower.`;
+    if (!r.lower) return out === 1 ? ' The other one ended higher.' : ` The other ${out} all ended higher.`;
+    return ` Of the other ${out}, ${r.lower} ended lower and ${r.higher} higher.`;
+  };
+  L.push(week.n ? `Finished this week: ${week.held} of ${plural(week.n, 'simulation')} ended inside their simulated range.${misses(week)}` : 'Nothing finished this week.');
+  if (all.n > week.n) L.push(`So far: ${all.held} of ${all.n} inside. If the ranges were right, about ${Math.round(0.8 * all.n)} would be.`);
+  else if (week.n >= 5) L.push(`If the ranges were right, about ${Math.round(0.8 * week.n)} would be inside.`);
+  if (ranges.length) {
+    L.push('', 'Range covering 8 in 10 simulated paths, next 7 days / 30 days:');
+    for (const r of ranges) L.push(r.missing ? `${r.asset} unavailable this week` : `${r.asset} ${r.short} / ${r.long}`);
   }
-  if (!keys.length) L.push('- none ended yet');
-  if (running.length) {
-    L.push('Running now (where price sits inside each simulation\'s spread today):');
-    for (const r of running) L.push(`- ${r}`);
-  }
-  if (outlook.length) {
-    L.push(`Next 7 / 14 / 30 days, median [80% range], ${fam(best.family)} (${best.basis}):`);
-    for (const o of outlook) L.push(`- ${o}`);
-  }
-  L.push('Ranges say how far, not which way. The simulation that tracked best so far has not been a better guide to the rest (lab E048, 0 of 24); the family record above is what counts. Not financial advice.');
-  const d = new Date(nowMs).toISOString().slice(0, 10);
-  return { title: `Simulations: what is playing out (${d})`, message: L.join('\n') };
+  const poor = all.n >= 20 && all.held / all.n < 0.7;
+  L.push('', `These show how far prices may move, not which way.${poor ? ' So far real prices have left the ranges more often than that.' : ''} Not financial advice.`);
+  return { title: 'Simulations this week', message: L.join('\n') };
 }
 
 // ---- I/O --------------------------------------------------------------------------------------------
@@ -419,7 +422,7 @@ export async function runSimWatch({ fetchJson, postJson, post, dataDir, registry
   // Resume the identical digest after delivery failures, including on the next daily timer.
   if (state.pending && (dayNum(today) - dayNum(state.pending.day) >= 7 || (isDigestDay && state.pending.day !== today))) delete state.pending;
   if ((isDigestDay && !state.digests.includes(today)) || forceDigest || state.pending) {
-    digest = state.pending?.digest || buildDigest({ nowMs, settled, reads, prices, evidence });
+    digest = state.pending?.digest || buildDigest({ nowMs, settled, reads, evidence });
     if (post) {
       const batch = state.pending ||= { day: today, digest, parts: splitMessage(digest), sent: 0 };
       save();
@@ -440,68 +443,40 @@ export async function runSimWatch({ fetchJson, postJson, post, dataDir, registry
   return { issued, newlySettled, reads, digest, sent, errors };
 }
 
-export function buildDigest({ nowMs, settled, reads, prices, evidence }) {
+export function buildDigest({ nowMs, settled, reads, evidence = null }) {
   const weekAgo = new Date(nowMs - 7 * DAY).toISOString().slice(0, 10);
-  // record per family: weekly engines by their own name, lab ones grouped by family across labs
-  const liveRec = familyRecord(settled.filter((s) => s.lab === 'weekly'));
-  const labRec = familyRecord(settled.filter((s) => s.lab !== 'weekly' && s.pct != null).map((s) => ({ ...s, family: `lab ${s.family.split(':')[1]}` })));
-  const record = { ...liveRec, ...labRec };
-  // matured this week: group lab sims by lab+asset; weekly by horizon+family
-  const recent = settled.filter((s) => (s.settled_at || s.target).slice(0, 10) > weekAgo && s.pct != null);
-  const byKey = new Map();
-  for (const s of recent) { const k = s.lab === 'weekly' ? `weekly ${s.id.split('|')[3]}d ${s.family}` : `${s.lab} ${s.asset} to ${s.target}`; if (!byKey.has(k)) byKey.set(k, []); byKey.get(k).push(s); }
-  const matured = [...byKey.entries()].map(([k, rows]) => {
-    if (k.startsWith('weekly')) return { text: `${k}: 80% range held ${rows.filter((r) => r.held).length}/${rows.length} coins; median percentile ${pctTxt(median(rows.map((r) => r.pct)))}` };
-    // one line per lab, asset and date: how many views held and the spread of their final percentiles
-    const ps = rows.map((r) => r.pct).filter(finite), lo = Math.min(...ps), hi = Math.max(...ps);
-    const range = pctTxt(lo) === pctTxt(hi) ? pctTxt(lo) : `${pctTxt(lo)} to ${pctTxt(hi)}`;
-    return { text: `${k}: ${rows.filter((r) => r.held).length} of ${rows.length} views held; final percentile ${range}` };
-  });
-  // running: lab sims grouped by lab+asset+next target; weekly sims summarised per family
-  const groups = new Map();
-  for (const { sim, r } of reads) {
-    if (!r.nextTarget) continue;
-    const k = sim.lab === 'weekly' ? null : `${sim.lab} ${sim.asset} to ${sim.kind === 'per-day' ? sim.days[sim.days.length - 1] : r.nextTarget}`;
-    if (!k) continue;
-    if (!groups.has(k)) groups.set(k, []); groups.get(k).push({ sim, r });
-  }
-  const labRunning = [...groups.entries()].map(([k, xs]) => {
-    if (xs[0].sim.kind === 'point') return `${k}: price ${fmtPrice(xs[0].r.price)} vs mirror level ${fmtPrice(xs[0].sim.levels[xs[0].sim.days.indexOf(xs[0].r.nextTarget)])} (${(100 * xs[0].r.gapToNext).toFixed(0)}%)`;
-    const ps = xs.map((x) => x.r.pct).filter(finite);
-    if (!ps.length) return `${k}: not started`;
-    const lo = Math.min(...ps), hi = Math.max(...ps), approx = xs.some((x) => x.r.approx) ? ' (approx.)' : '';
-    const fams = [...new Set(xs.map((x) => x.sim.family))];
-    const span = pctTxt(lo) === pctTxt(hi) ? pctTxt(lo) : `${pctTxt(lo)}-${pctTxt(hi)}`;
-    return `${k}: ${fams.length > 1 ? `${xs.length} views ` : ''}${span} pct${approx}, ${trackLabel(median(ps))}`;
-  });
-  const weeklyOpen = reads.filter(({ sim, r }) => sim.lab === 'weekly' && r.nextTarget && finite(r.pct));
-  const running = [];
-  for (const f of ['VH', 'AN', 'Z0']) {
-    const xs = weeklyOpen.filter(({ sim }) => sim.family === f); if (!xs.length) continue;
-    const on = xs.filter(({ r }) => r.pct >= 0.1 && r.pct <= 0.9).length;
-    running.push(`weekly ${SIM.families[f]}: ${on}/${xs.length} open ranges inside 10-90 today`);
-  }
-  running.push(...labRunning);
-  // plain reading: where price sits across every open simulation with a percentile today
-  const open = reads.filter(({ r }) => r.nextTarget && finite(r.pct)).map(({ r }) => r.pct);
-  const plain = open.length ? `Plain reading: price is below the middle of ${open.filter((p) => p < 0.5).length} of ${open.length} open simulations (under the 10th percentile in ${open.filter((p) => p < 0.1).length}), above it in ${open.filter((p) => p >= 0.5).length}.` : null;
-  const best = bestFamily(liveRec, evidence);
-  // outlook from the latest weekly issue of the best family; price levels from that issue's reference
-  const latestRef = lastSundayClose(nowMs);
-  const outlook = [];
-  const weekly = reads.filter(({ sim }) => sim.lab === 'weekly' && sim.ref_day === latestRef);
+  const tally = (rows) => {
+    const r = { n: 0, held: 0, lower: 0, higher: 0 };
+    for (const s of rows) {
+      if (s.held == null) continue;
+      r.n++;
+      if (s.held) r.held++; else if (finite(s.pct) && s.pct >= 0.5) r.higher++; else r.lower++;
+    }
+    return r;
+  };
+  // By the day each simulation ended, not the day it was scored: a late catch-up is not this week's news.
+  const today = new Date(nowMs).toISOString().slice(0, 10);
+  const week = tally(settled.filter((s) => { const d = s.closeDay || s.target; return d > weekAgo && d <= today; })), all = tally(settled);
+  // A reading on an old close (a feed that missed days) is left out, not shown as today's. Stock indexes skip weekends.
+  const live = reads.filter(({ r }) => r.nextTarget && finite(r.pct));
+  const fresh = live.filter(({ sim, r }) => dayNum(today) - dayNum(r.latestDay) <= (YAHOO[sim.asset] ? 4 : 2));
+  const open = fresh.map(({ r }) => r.pct);
+  const running = { n: open.length, below: open.filter((p) => p < 0.5).length, above: open.filter((p) => p >= 0.5).length,
+    under: open.filter((p) => p < 0.1).length, over: open.filter((p) => p > 0.9).length, inside: open.filter((p) => p >= 0.1 && p <= 0.9).length,
+    stale: live.length - fresh.length };
+  // Ranges from the latest weekly issue of the family whose ranges have held best (plain history until enough have ended).
+  const best = bestFamily(familyRecord(settled.filter((s) => s.lab === 'weekly')), evidence);
+  const latestRef = lastSundayClose(nowMs), weekly = reads.filter(({ sim }) => sim.lab === 'weekly' && sim.ref_day === latestRef);
+  const ranges = [];
   if (weekly.length) for (const a of SIM.assets) {
-    const bands = (family) => SIM.horizons.map((H) => weekly.find(({ sim }) => sim.asset === a && sim.H === H && sim.family === family));
-    let rows = bands(best.family), fallback = '';
-    if (!rows.every(Boolean) && best.family !== 'VH') { rows = bands('VH'); fallback = ' (plain history)'; }
-    if (!rows.every(Boolean)) { outlook.push(`${a} unavailable this week`); continue; }
-    const band = ({ sim }) => {
-      const q = sim.q[sim.H - 1], price = (i) => fmtPrice(sim.ref * Math.exp(q[i]));
-      return `${price(9)} [${price(1)}-${price(17)}]`;
-    };
-    outlook.push(`${a}${fallback} ${rows.map(band).join(' / ')}`);
+    const pick = (family) => [7, 30].map((H) => weekly.find(({ sim }) => sim.asset === a && sim.H === H && sim.family === family));
+    let rows = pick(best.family);
+    if (!rows.every(Boolean)) rows = pick('VH');
+    if (!rows.every(Boolean)) { ranges.push({ asset: a, missing: true }); continue; }
+    const band = ({ sim }) => { const q = sim.q[sim.H - 1]; return `${fmtPrice(sim.ref * Math.exp(q[1]))}-${fmtPrice(sim.ref * Math.exp(q[17]))}`; };
+    ranges.push({ asset: a, short: band(rows[0]), long: band(rows[1]) });
   }
-  return formatDigest({ nowMs, matured, record, running, outlook, evidence, best, plain });
+  return formatDigest({ running, week, all, ranges });
 }
 function median(xs) { const s = xs.filter(finite).sort((a, b) => a - b); return s.length ? quantileSorted(s, 0.5) : NaN; }
 
