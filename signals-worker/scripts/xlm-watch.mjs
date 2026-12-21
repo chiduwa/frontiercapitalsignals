@@ -5,7 +5,7 @@ import { context, summarize } from './xlm-context.mjs';
 
 const watch = createWatch({
   symbol: 'XLM', digits: 5, model, context, summarize,
-  replay: '74/495 alerts reached midpoint. Average move in that direction was -0.028% before costs.'
+  past: { n: 495, reached: 74, failed: 259, expired: 162 }
 });
 export const { checked, hourlyBand, forecast, reference, signal, settle, advance, statements, run } = watch;
 

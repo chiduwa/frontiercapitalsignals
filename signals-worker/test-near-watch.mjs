@@ -46,12 +46,12 @@ test('wait for a reclaim or rejection, then track the frozen midpoint and invali
   for(const [bar,sign] of [[green,1],[red,-1]]) {
     const {state,push}=next(before,bar);
     assert.equal(state.active.sign,sign);
-    assert.match(push.message,/Invalid on a 5m close/);
+    assert.match(push.message,/It fails if a 5-minute candle closes at or (under|over) /);
     const failed=next(state,{c:state.active.invalid});
-    assert.match(failed.push.title,/Invalidated/);
+    assert.match(failed.push.title,/Setup failed/);
     assert.equal(failed.state.active,null);
     assert.equal(next(failed.state,bar).state.active,null);
-    assert.match(next(state,{c:100}).push.title,/Midpoint reached/);
+    assert.match(next(state,{c:100}).push.title,/Setup reached its mark/);
     const later=rows(state.at+H,12).map(b=>({...b,c:bar.c}));
     assert.equal(settle(state.active,later,state.at+H).status,'Expired');
     assert.equal(settle(state.active,[],state.at+H).status,'History gap');
@@ -67,10 +67,34 @@ test('non-extreme setups stay quiet, separate daily limits for price and setup p
   assert.equal(quiet.push,undefined);
   assert.equal(next(quiet.state,{c:100}).push,undefined);
   const hit=next(before,{l:92});
-  assert.match(hit.push.title,/level touched/);
+  assert.match(hit.push.title,/Touched 93\.000/);
   assert.equal(next(hit.state,{l:92}).push,undefined);
   before.sent=['setup1'];
   assert.equal(next(before,green).push,undefined);
+});
+
+test('phone wording is short, plain and true to where price is',()=>{
+  const before=init(), first=(bar)=>{const b=rows(t); Object.assign(b.at(-1),bar); const f={...make(),ref:b.at(-1).c}; return advance(null,f,b,t+12000).push;};
+  const calm=first({});
+  assert.equal(calm.title,'NEAR | Daily watch');
+  assert.equal(calm.priority,'low');
+  assert.match(calm.message,/Watch for a dip under 95\.000 that closes back above it, or a rise over 105\.000 that closes back under it/);
+  assert.match(calm.message,/low 93\.000, high 107\.000\. Each is reached about 1 day in 5/);
+  // The reference is the previous four-hour candle, so price can already be past it.
+  const past=(price)=>{const s=init(); return next({...s,active:null,sent:[]},{o:price,c:price,l:Math.min(price,92),h:Math.max(price,97)}).push.message;};
+  assert.match(past(92.5),/Already under 95\.000\. Watch for a 5-minute candle that closes back above it/);
+  assert.doesNotMatch(past(92.5),/Watch for a dip/);
+  const up=next(before,green).push, down=next(before,red).push;
+  assert.equal(up.title,'NEAR | Back above 95.000 after a dip');
+  assert.equal(down.title,'NEAR | Back under 105.000 after a spike');
+  assert.equal(up.priority,'default');
+  assert.match(up.message,/527 alerts like this: 79 reached the mark, 278 failed first, 170 ran out of time/);
+  const open=next(before,green).state, end=next(open,{c:94}).push;
+  assert.match(end.message,/^The 00:05 UTC setup \(back above 95\.000\) ended at 00:10 UTC, price 94\.000/);
+  for (const p of [calm,up,down,end,next(before,{l:92}).push]) {
+    assert.ok(p.message.length<420,p.message);
+    assert.doesNotMatch(p.message,/undefined|null|NaN|\bpp\b|\b5m\b|close band|[Mm]idpoint|[Ii]nvalid/);
+  }
 });
 
 test('duplicate runs cannot double-count. Skipped and partial hours earn no credit',()=>{

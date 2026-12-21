@@ -45,7 +45,11 @@ export async function context(hours, at, load) {
 }
 
 export function summarize(x) {
-  const show = v => v==null ? 'n/a' : v.toFixed(2)+'x';
-  const diff = p => p ? (p.day>0?'+':'')+p.day.toFixed(2)+' pp' : 'n/a';
-  return '24h range '+show(x.rangeRatio)+' normal · Last hour volume '+show(x.volumeRatio)+' usual. 24h vs BTC '+diff(x.btc)+' · vs XRP '+diff(x.xrp)+'.';
+  const times = v => v.toFixed(1) + 'x';
+  const size = [x.rangeRatio == null ? '' : '24 h range ' + times(x.rangeRatio) + ' its usual size', x.volumeRatio == null ? '' : 'last hour\'s volume ' + times(x.volumeRatio) + ' usual'].filter(Boolean).join(', ');
+  const gaps = [['BTC', x.btc], ['XRP', x.xrp]].filter(([, p]) => p).map(([name, p]) => {
+    const gap = Math.abs(p.day).toFixed(1);
+    return gap === '0.0' ? 'level with ' + name : gap + ' points ' + (p.day > 0 ? 'ahead of ' : 'behind ') + name;
+  });
+  return [size && size[0].toUpperCase() + size.slice(1) + '.', gaps.length && 'Over 24 h, ' + gaps.join(' and ') + '.'].filter(Boolean).join(' ');
 }

@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import * as xlm from './scripts/xlm-watch.mjs';
 import * as near from './scripts/near-watch.mjs';
-import { context } from './scripts/xlm-context.mjs';
+import { context, summarize } from './scripts/xlm-context.mjs';
 import { xlmPage, nearPage } from './near-page.js';
 import { practiceScript } from './xlm-study.js';
 
@@ -54,6 +54,13 @@ test('comparable UTC hours, prior windows and optional peer failure',async()=>{
   assert.equal(missing.xrp,null);
 });
 
+test('peer and size line reads plainly and drops only what is missing',()=>{
+  const x={rangeRatio:1.359,volumeRatio:.549,btc:{day:-1.47},xrp:{day:.78}};
+  assert.equal(summarize(x),"24 h range 1.4x its usual size, last hour's volume 0.5x usual. Over 24 h, 1.5 points behind BTC and 0.8 points ahead of XRP.");
+  assert.equal(summarize({...x,btc:null,volumeRatio:null}),'24 h range 1.4x its usual size. Over 24 h, 0.8 points ahead of XRP.');
+  assert.equal(summarize({rangeRatio:null,volumeRatio:null,btc:null,xrp:null}),'');
+});
+
 test('separate queues and stale/other-asset guards, including simultaneous candles',async()=>{
   const db=new DatabaseSync(':memory:');
   for(const n of ['0067_live_quotes','0068_push_outbox']) db.exec(readFileSync(new URL('./migrations/'+n+'.sql',import.meta.url),'utf8'));
@@ -64,8 +71,8 @@ test('separate queues and stale/other-asset guards, including simultaneous candl
   assert.equal(db.prepare('SELECT count(*) n FROM live_quotes').get().n,2);
   const push=x.output.push;
   assert.equal(push.click,'https://frontiercapitalsignals.com/signals/xlm');
-  assert.match(push.message,/0\.10000 USDT/);
-  assert.match(push.message,/vs XRP/);
+  assert.match(push.message,/Now 0\.10000 on Binance futures/);
+  assert.match(push.message,/Over 24 h, level with BTC and level with XRP\./);
   assert.match(push.title,/XLM/);
   assert.doesNotMatch(push.message,/NEAR/);
   const view={prepare:sql=>({first:()=>db.prepare(sql).get()})};
@@ -88,12 +95,12 @@ test('XLM setup alert includes replay evidence, then follows the same original e
   const rows=bars(S,t+S,96);
   Object.assign(rows.at(-1),{o:.0978,l:.097,c:.0983,h:.0985});
   const result=xlm.advance(state,state.forecast,rows,t+S+21000);
-  assert.match(result.push.message,/74\/495/);
+  assert.match(result.push.message,/495 alerts like this: 74 reached the mark/);
   assert.match(result.push.message,/0\.09700/);
   const follow=bars(S,t+2*S,96);
   Object.assign(follow.at(-2),rows.at(-1));
   Object.assign(follow.at(-1),{l:.0969,c:.097});
-  assert.match(xlm.advance(result.state,state.forecast,follow,t+2*S+21000).push.title,/Invalidated/);
+  assert.match(xlm.advance(result.state,state.forecast,follow,t+2*S+21000).push.title,/Setup failed/);
 });
 
 test('browser practice locks one choice, scores the correct hour after a delay and excludes skipped calls',()=>{

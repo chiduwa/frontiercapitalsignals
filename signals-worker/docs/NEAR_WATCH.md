@@ -9,7 +9,7 @@ The FCS overview links to /signals/near. It uses only Binance USD-M NEARUSDT per
 - The latest reading, cumulative close coverage and last 30 ended watches live in one live_quotes row named near-watch. A matching push_outbox row queues an alert in the same D1 batch. One deduplication key per candle. The relay uses the existing ntfy topic and checks expiry again on send. Acknowledgment means the phone service accepted the message. An individual device can be offline.
 - The page hides expired reads, including at the hour change. Its hourly coverage counts only complete intervals with the starting forecast recorded on the first scan and an observed close at the next hour. There is no model refit.
 - A quiet brief at startup and the first scan each UTC day. Quiet price alerts at the outer levels fixed at 00, 04, 08, 12, 16 and 20 UTC, limited to once per side per UTC day. Setup notifications and their endings take precedence. One message maximum per scan.
-- Setup alerts need the wick to reach the preexisting hourly band edge on the relevant side, limited to one per side per UTC day. Other qualifying setups appear on the page. A starting or ending notice can be missed if the feed or delivery channel is down. Check the current page before acting.
+- Wording is described in [XLM_WATCH](XLM_WATCH.md#phone-wording). Setup alerts need the wick to reach the preexisting hourly band edge on the relevant side, limited to one per side per UTC day. Other qualifying setups appear on the page. A starting or ending notice can be missed if the feed or delivery channel is down. Check the current page before acting.
 
 ## Evidence
 

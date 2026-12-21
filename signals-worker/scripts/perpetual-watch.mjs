@@ -8,7 +8,7 @@ const iso = t => new Date(t).toISOString();
 const hm = t => iso(t).slice(11, 16);
 const mean = a => a.reduce((s, v) => s + v, 0) / a.length;
 
-export function createWatch({symbol, model, digits, replay, context, summarize}) {
+export function createWatch({symbol, model, digits, past, context, summarize}) {
   if (!['NEAR','XLM'].includes(symbol)) throw Error('Unsupported watch');
   const key = symbol.toLowerCase(), feed = key+'-watch';
   const url = 'https://frontiercapitalsignals.com/signals/' + key;
@@ -87,11 +87,14 @@ export function createWatch({symbol, model, digits, replay, context, summarize})
     return end === active.until ? {status:'Expired', at:end, close:since.at(-1)?.c} : null;
   }
 
-  function describe(s) {
-    return s.kind + ' at ' + price(s.level) + '. 5m close ' + price(s.trigger) + '. Watch midpoint ' + price(s.target)
-      + '. Invalid on a 5m close ' + (s.sign > 0 ? 'at/below ' : 'at/above ') + price(s.invalid)
-      + '. Expires ' + hm(s.until) + ' UTC.';
-  }
+  // Phone wording. Plain words only: what happened, the next price, what ends it.
+  const back = a => a.sign > 0 ? 'back above ' + price(a.level) : 'back under ' + price(a.level);
+  const running = a => 'Next mark ' + price(a.target) + ', the middle of the range it came back into.\nIt fails if a 5-minute candle closes at or '
+    + (a.sign > 0 ? 'under ' : 'over ') + price(a.invalid) + '. Ends ' + hm(a.until) + ' UTC.';
+  const waiting = (now, ref) => now < ref.low ? 'Already under ' + price(ref.low) + '. Watch for a 5-minute candle that closes back above it.'
+    : now > ref.high ? 'Already over ' + price(ref.high) + '. Watch for a 5-minute candle that closes back under it.'
+    : 'Watch for a dip under ' + price(ref.low) + ' that closes back above it, or a rise over ' + price(ref.high) + ' that closes back under it.';
+  const ENDED = {'Midpoint reached':'Setup reached its mark', Invalidated:'Setup failed', Expired:'Setup ran out of time', 'History gap':'Setup closed, data gap'};
 
   function advance(prev, f, bars, now) {
     const at = floor(now,M5), last = bars.at(-1);
@@ -110,14 +113,14 @@ export function createWatch({symbol, model, digits, replay, context, summarize})
     const prior = old?.at === floor(last.t,H) ? old : null;
     const anchor = f.at === ref.start ? f.levels[0] : prev?.ref.start === ref.start ? prev.anchor : null;
     const sent = prev && floor(prev.at,DAY) === floor(at,DAY) ? [...prev.sent] : [];
-    let active = prev?.active || null, history = prev?.history || [], title, detail;
+    let active = prev?.active || null, history = prev?.history || [], title, detail, quiet = false;
     const result = settle(active,bars,at);
     let seen = prev?.ref.start === ref.start ? [...prev.seen] : [];
     if (result) {
       history = [{...active, result}, ...history].slice(0,30);
-      if (active.notify) title = result.status;
-      detail = active.kind + ' from ' + hm(active.at) + ' UTC ended at ' + hm(result.at)
-        + ' UTC' + (result.close ? ' at ' + price(result.close) : '') + '. Stand aside.';
+      if (active.notify) title = ENDED[result.status];
+      detail = 'The ' + hm(active.at) + ' UTC setup (' + back(active) + ') ended at ' + hm(result.at) + ' UTC'
+        + (result.close ? ', price ' + price(result.close) : '') + '.\nNothing to act on now.';
       active = null;
     } else if (!active) {
       const s = signal(last,ref,at);
@@ -128,8 +131,9 @@ export function createWatch({symbol, model, digits, replay, context, summarize})
         s.notify = Boolean(prior && !sent.includes(key) && (s.sign > 0 ? last.l <= prior.lo : last.h >= prior.hi));
         if (s.notify) {
           sent.push(key);
-          title = s.kind;
-          detail = describe(s) + ' Crossed the hourly close band. Replay: ' + replay + ' Watch only.';
+          title = 'B' + back(s).slice(1) + (s.sign > 0 ? ' after a dip' : ' after a spike');
+          detail = 'Now ' + price(last.c) + '. ' + running(s) + '\nPast ' + past.n + ' alerts like this: ' + past.reached + ' reached the mark, '
+            + past.failed + ' failed first, ' + past.expired + ' ran out of time. Watch it, not a trade signal.';
         }
       }
     }
@@ -141,28 +145,30 @@ export function createWatch({symbol, model, digits, replay, context, summarize})
       for (const [side,hit,value] of [['low',last.l <= low,low],['high',last.h >= high,high]]) {
         if (hit && !sent.includes(side)) {
           sent.push(side);
-          touched.push(side+' '+price(value));
+          touched.push([side,price(value)]);
         }
       }
       if (touched.length) {
-        title = '4h level touched';
-        detail = 'From ' + hm(prev.ref.start) + ' UTC: ' + touched.join(' and ') + '. A touch alone gives no reversal signal.'
-          + (active ? ' ' + describe(active) : ' Watch ' + price(ref.low) + ' / ' + price(ref.high) + ' for a reclaim or rejection.');
+        quiet = true;
+        title = 'Touched ' + touched.map(x => x[1]).join(' and ');
+        detail = touched.map(([side,value]) => 'About 1 in 5 four-hour windows reach a ' + side + ' like ' + value).join('. ')
+          + '. This window began ' + hm(prev.ref.start) + ' UTC. Now ' + price(last.c) + '.\nA touch does not mean price turns here. '
+          + (active ? 'Setup still running, ' + back(active) + '. ' + running(active) : waiting(last.c, ref));
       }
     }
     const state = {symbol, at, price:last.c, forecast:f, ref, stats, active, history, seen, anchor, sent};
     const brief = !prev || floor(prev.at,DAY) !== floor(at,DAY);
     if (!title && !brief) return {state};
-    const [four, day] = f.levels;
-    const message = [
-      'Binance perpetual · ' + hm(at) + ' UTC · ' + price(last.c) + ' USDT',
-      (title && detail) || (active ? describe(active) : 'Wait for a dip below ' + price(ref.low) + ' and a green 5m reclaim, or a red 5m rejection from above ' + price(ref.high) + ', closing back inside.'),
-      hm(f.at+H) + ' UTC close band ' + price(f.lo) + '–' + price(f.hi) + '.',
-      'Outer levels from ' + hm(f.at) + ' UTC · 4h ' + price(four.low) + '–' + price(four.high) + ' · 24h ' + price(day.low) + '–' + price(day.high) + '.',
+    const day = f.levels[1], pct = v => (v > 0 ? '+' : '') + v.toFixed(1) + '%';
+    const message = title ? detail : [
+      'Now ' + price(last.c) + ' on Binance futures. 24 h ' + pct(f.day) + ', 7 days ' + pct(f.week) + '.',
+      active ? 'Setup running, ' + back(active) + '. ' + running(active) : waiting(last.c, ref),
+      'Next 24 h: low ' + price(day.low) + ', high ' + price(day.high) + '. Each is reached about 1 day in 5.',
+      'The ' + hm(f.at+H) + ' UTC close lands between ' + price(f.lo) + ' and ' + price(f.hi) + ' about 8 times in 10.',
       ...(summarize && f.context ? [summarize(f.context)] : []),
-      '24h ' + f.day.toFixed(1) + '% · 7d ' + f.week.toFixed(1) + '%. Research only. No proven direction.'
-    ].join('\n');
-    return {state, push:{title:symbol+' | ' + (title || 'Daily watch'), message, click:url, priority:title && title !== '4h level touched'?'default':'low', tags:['chart_with_upwards_trend']}};
+      'This does not say up or down.'
+    ].filter(Boolean).join('\n');
+    return {state, push:{title:symbol + ' | ' + (title || 'Daily watch'), message, click:url, priority:title && !quiet ? 'default' : 'low', tags:['chart_with_upwards_trend']}};
   }
 
   async function getBars(step,end,n,pair=symbol) {

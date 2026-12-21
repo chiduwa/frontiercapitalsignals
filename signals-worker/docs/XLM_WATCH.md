@@ -26,6 +26,12 @@ The descriptive replay used complete UTC 5-minute bars from the E027 XLM perpetu
 
 These compare trigger and ending closes. They omit execution delays, spread, fees and funding. The alerts identify conditions to study, with no demonstrated profitable directional advantage.
 
+## Phone wording
+
+Messages use plain words: what happened, the next price, what ends it. Only the daily brief lists the 24-hour levels, the hourly close range and the size of the move. The page keeps the names Low reclaimed, High rejected, Midpoint reached, Invalidated and Expired; the phone says back above, back under, reached its mark, failed and ran out of time. When price is already past the previous four-hour low or high, the message says so. Wording never changes a trigger: a replay of 2025-01-01 to 2026-11-30 gives the same state after every candle, with 2,561 XLM and 2,655 NEAR messages, about 3.7 and 3.8 a day.
+
+On the perpetual over the same period, the four-hour outer levels were reached 18.8% (low) and 20.6% (high) of 4,194 windows for XLM, 19.7% and 22.7% for NEAR. The 24-hour outer levels: 17.7% and 19.7% of 699 days for XLM, 19.0% and 22.3% for NEAR. The aim is 20%.
+
 ## Operation
 
 The existing staged host updater installs the service. Start or stop the timer with `sudo systemctl enable --now fcs-xlm-watch.timer` or `sudo systemctl disable --now fcs-xlm-watch.timer`. It checks every five minutes at 21 seconds UTC. The data watchdog checks this timer. No new secrets or database migrations. Each watch has separate history, deduplication and scoring in live_quotes and push_outbox. The XLM row is xlm-watch and its push key starts with xlm:. Missing BTC or XRP history hides only that comparison. Bad or missing XLM candles withhold the update. The Worker hides expired prices. The relay expires unsent pushes at the next candle.
