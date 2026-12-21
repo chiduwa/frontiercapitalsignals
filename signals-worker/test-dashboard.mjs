@@ -107,7 +107,7 @@ function payload({ cryptoProven = false, stockProven = false, cryptoRows = null 
   };
 }
 
-const LIVE_TICK = { generated_at: iso(5000), crypto: { BTC: { price: 64999.99, chg24h: 2.5 } }, stocks: {} };
+const LIVE_TICK = { generated_at: iso(5000), crypto: { BTC: { price: 64999.99, chg24h: 2.5, at: NOW - 5000 } }, stocks: {} };
 
 // ---- harness ---------------------------------------------------------------
 // Renders the real page against a payload and hands back the window plus
@@ -176,6 +176,17 @@ check('a fallback keeps the displayed observation time on its own row', aged.doc
 const verified=await render(pricedBoard,{tick:{...LIVE_TICK,feed:{live:1},crypto:{BTC:{price:64999.99,at:NOW-45000}}}});
 check('a live tick shows the provider time, independently of the feed time',verified.doc.querySelector('tr[data-symbol="BTC"] .quote-time')?.getAttribute('data-at')===String(NOW-45000));
 aged.dom.window.close(); verified.dom.window.close();
+const currentBoard=payload();
+currentBoard.crypto.breakout[0].price_at=iso(30000);
+currentBoard.stocks.breakout[0].price_at=iso(30000);
+const delayedBoard=await render(currentBoard,{tick:{generated_at:iso(1000),crypto:{
+  BTC:{price:59999.99,at:NOW-60000},ETH:{price:2999.99,at:NOW+3600000}
+},stocks:{NVDA:{price:9999.99,traded_at:NOW-60000}}}});
+check('a fresh envelope cannot roll back a row or overview or insert a future price',
+  !/59,999.99|2,999.99|9,999.99/.test(delayedBoard.doc.body.textContent) && !delayedBoard.pageErrors.length, delayedBoard.pageErrors.join(' | '));
+delayedBoard.sortBy('score');
+check('a sort replay cannot revive a tick older than the board', delayedBoard.doc.querySelector('tr[data-symbol="BTC"] .live-price').textContent==='64,210.50');
+delayedBoard.dom.window.close();
 check('while a live one does', withheld.doc.body.textContent.includes('64,999.99') || withheld.doc.body.textContent.includes('65,000'));
 
 // ===================== the withholding gate, at runtime ====================

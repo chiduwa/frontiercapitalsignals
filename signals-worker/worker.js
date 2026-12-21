@@ -6956,6 +6956,10 @@ export function attachDayRange(payload, live, session) {
     const tick = liveTable && liveTable[symbol];
     const price = tick && tick.copied_from === undefined ? tick.price : NaN;
     if (!Number.isFinite(price)) continue;
+    const observed = tick.at ?? tick.traded_at;
+    if (observed != null && (!Number.isSafeInteger(observed) || observed < 0 || observed > 8640000000000000 ||
+        observed < Date.parse(rows[key]?.price_at || sectionBuiltAt(payload, assetClass === 'crypto' ? 'crypto' : 'stocks')) ||
+        new Date(observed).toISOString().slice(0, 10) !== session.date)) continue;
     const sig = dayRangeSignal(symbol, price, session.bySymbol[key], payload.dailyRange, rows[key]);
     if (sig) out[key] = { ...sig, symbol, asset_class: assetClass };
   }
@@ -6965,7 +6969,8 @@ export function attachDayRange(payload, live, session) {
 
 function isFresh(payload, nowMs = Date.now()) {
   if (!payload || !payload.generated_at) return false;
-  return (nowMs - new Date(payload.generated_at).getTime()) < CACHE_SECONDS * 1000;
+  const age = nowMs - Date.parse(payload.generated_at);
+  return age >= -LIVE_QUOTE_MAX_AHEAD_MS && age < CACHE_SECONDS * 1000;
 }
 
 // GitHub's body distinguishes failure causes the status code alone does not:
@@ -10039,7 +10044,7 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
         h+='<tr class="in" style="animation-delay:'+(i*30)+'ms" data-symbol="'+esc(r.symbol)+'" data-name="'+esc(String(r.name||'').toLowerCase())+'" data-tags="'+esc(tagText)+'" data-class="'+cfg.assetClass+'">'
           +'<td class="rk">#'+(i+1)+'</td>'
           +'<td class="asset">'+symHtml+name+utags+flipNote+'<details class="asset-details"><summary>Asset details</summary><div>'+why+topInd+coil+quality+rotation+ltpNote+profitNote+moveNote+'</div></details></td>'
-          +'<td class="live-price-cell" data-label="Price"><span class="live-price">'+fmtPrice(r.price)+'</span>'+(cfg.assetClass==='crypto'?quoteTime(r):'')+'</td>'
+          +'<td class="live-price-cell" data-at="'+boardObservation(r)+'" data-label="Price" ><span class="live-price">'+fmtPrice(r.price)+'</span>'+(cfg.assetClass==='crypto'?quoteTime(r):'')+'</td>'
           +'<td class="live-chg-cell '+pctCls(r.chg24h)+'" data-label="24h"><span class="live-chg">'+fmtPct(r.chg24h)+'</span></td>'
           +'<td class="'+pctCls(r.chg7d)+'" data-label="7d">'+fmtPct(r.chg7d)+'</td>'
           +'<td class="'+rsiCls(r.rsi)+'" data-label="RSI">'+(r.rsi!=null?r.rsi.toFixed(0):'—')+'</td>'
@@ -10906,6 +10911,52 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
   // hourly reload) can replay the last tick instead of visibly rolling prices
   // back to whatever the hourly payload carried. "silent" suppresses the
   // flash on that replay: nothing actually ticked, the DOM was just rebuilt.
+  // A new HTTP response can contain an older observation. Decide once
+  // per symbol, including for tiles, overlapping fetches and sort replays.
+  function liveObservation(tick,kind){
+    if(!tick || tick.copied_from!==undefined || !measuredNumber(tick.price) || tick.price<=0) return 0;
+    var at=kind==='crypto'?tick.at:tick.traded_at;
+    if(!Number.isSafeInteger(at)||at<=0||at-Date.now()>120000) return 0;
+    return kind==='crypto' && Date.now()-at>900000 ? 0 : at;
+  }
+  function boardObservation(r){
+    var t=Date.parse(r&&r.price_at);
+    if(isFinite(t)) return t;
+    var d=state.data||{};
+    return Date.parse(d.generated_at)||0;
+  }
+  function mergeBrowserTicks(incoming){
+    var next=Object.assign({},incoming);
+    ['crypto','stocks'].forEach(function(kind){
+      var prev=state.live&&state.live[kind]||{}, table=Object.assign({},incoming[kind]||{});
+      Object.keys(table).forEach(function(sym){
+        if(liveObservation(table[sym],kind) && liveObservation(prev[sym],kind)>liveObservation(table[sym],kind)) table[sym]=prev[sym];
+      });
+      next[kind]=table;
+    });
+    return next;
+  }
+  function priceOverview(d){
+    if(!d.overview) return d.overview;
+    var overview=Object.assign({},d.overview);
+    [['btc','crypto','BTC'],['eth','crypto','ETH'],['spy','stocks','SPY']].forEach(function(key){
+      var kind=key[1],sym=key[2],base=overview[key[0]]||{};
+      var at=boardObservation(base), chosen;
+      Object.values(d[kind]||{}).forEach(function(rows){
+        if(!Array.isArray(rows)) return;
+        rows.forEach(function(r){
+          if(r&&r.symbol===sym&&r.price_at&&measuredNumber(r.price)&&r.price>0&&boardObservation(r)>=at){
+            chosen=r; at=boardObservation(r);
+          }
+        });
+      });
+      var tick=state.live&&state.live[kind]&&state.live[kind][sym];
+      var time=liveObservation(tick,kind);
+      if(time&&time>=at) chosen=tick;
+      if(chosen) overview[key[0]]=Object.assign({},base,{price:chosen.price,chg24h:chosen.chg24h});
+    });
+    return overview;
+  }
   function applyLivePrices(d,silent){
     if(!d || (!d.crypto && !d.stocks)) return;
     var rows = document.querySelectorAll('#boards tr[data-symbol]');
@@ -10914,21 +10965,19 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
       var map = cls==='crypto' ? d.crypto : cls==='stock' ? d.stocks : null;
       var v = map && map[sym];
       // A copy is an earlier build's price, not a tick; the board's own stands.
-      var label=row.querySelector('.quote-time');
+      var label=row.querySelector('.quote-time'), cell=row.querySelector('.live-price-cell');
+      var at=liveObservation(v,cls), last=Number(cell&&cell.getAttribute('data-at'));
+      if(!at){
+        if(label&&last>0){label.classList.add('delayed');label.textContent=quoteLabel(last,true);}
+        return;
+      }
+      if(last>at) return;
+      if(cell) cell.setAttribute('data-at',String(at));
       if(label){
-        var at=v&&measuredNumber(v.at)?v.at:!d.feed?Date.parse(d.generated_at):NaN;
-        var last=Number(label.getAttribute('data-at'));
-        if(!v || v.copied_from!==undefined || !measuredNumber(v.price) || v.price<=0 ||
-            !isFinite(at) || at-Date.now()>120000 || Date.now()-at>900000){
-          if(last>0){label.classList.add('delayed');label.textContent=quoteLabel(last,true);}
-          return;
-        }
-        if(last>at) return;
         label.setAttribute('data-at',String(at));
         label.classList.remove('delayed');
         label.textContent=quoteLabel(at,false);
       }
-      if(!v || v.copied_from!==undefined) return;
       var priceEl = row.querySelector('.live-price');
       if(priceEl && v.price!=null){
         var newPrice = fmtPrice(v.price);
@@ -10953,20 +11002,16 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
       .then(function(r){ if(!r.ok) throw new Error('HTTP '+r.status); return r.json(); })
       .then(function(d){
         if(!d || (!d.crypto && !d.stocks)) return;
-        state.live=d;
-        applyLivePrices(d,false);
+        var t=new Date(d.generated_at);
+        if(!d.generated_at||!isFinite(t.getTime())||t.getTime()>Date.now()+120000) return;
+        state.live=mergeBrowserTicks(d);
+        applyLivePrices(state.live,false);
         if(state.data&&state.data.overview){
-          var liveOverview=Object.assign({},state.data.overview);
-          [['btc','crypto','BTC'],['eth','crypto','ETH'],['spy','stocks','SPY']].forEach(function(key){
-            var tick=d[key[1]]&&d[key[1]][key[2]];
-            if(tick&&tick.copied_from===undefined&&measuredNumber(tick.price)) liveOverview[key[0]]=Object.assign({},liveOverview[key[0]]||{},tick);
-          });
+          var liveOverview=priceOverview(state.data);
           renderOverview(liveOverview);
           renderDashboard(Object.assign({},state.data,{overview:liveOverview}),true);
         }
-        var t=d.generated_at?new Date(d.generated_at):null;
-        if(!t||!isFinite(t.getTime())) return;
-        state.stamps.prices=t;
+        if(!state.stamps.prices||t>state.stamps.prices) state.stamps.prices=t;
         renderFreshness();
       })
       .catch(function(){ /* silent: a missed live tick isn't a feed error, load() already surfaces those */ });
@@ -10986,7 +11031,7 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
         // mutation-testing test-dashboard.mjs, which is exactly the class of
         // bug that suite exists to make impossible to ship quietly.
         try{
-          renderStatus(d); renderOverview(d.overview); renderDashboard(d); renderBoards(d); applyScreenFilters(); if(state.live) applyLivePrices(state.live,true); renderTrackRecord(d); renderMarketContext(d); renderQuantResearch(d); syncDashboardHash(false);
+          var snapshot=Object.assign({},d,{overview:priceOverview(d)}); renderStatus(d); renderOverview(snapshot.overview); renderDashboard(snapshot); renderBoards(d); applyScreenFilters(); if(state.live) applyLivePrices(state.live,true); renderTrackRecord(d); renderMarketContext(d); renderQuantResearch(d); syncDashboardHash(false);
         }catch(renderError){
           var detail=String((renderError&&renderError.message)||renderError).slice(0,200);
           pushEvent('signals_render_error',{error_detail:detail});
