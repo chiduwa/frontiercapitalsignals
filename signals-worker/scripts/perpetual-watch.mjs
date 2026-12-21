@@ -1,6 +1,7 @@
 // Single-pair USD-M watch. The hourly close band (E041) and the separate high/low
 // touch levels (E064) answer different questions. Neither predicts direction.
-import { profiles } from '../watch-profiles.js';
+import { volatilityReference, trackScores } from './watch-scores.mjs';
+import { profiles, validForecast, validReference, midpoint } from '../watch-profiles.js';
 import { phoneOn } from '../push-policy.js';
 import { coinMove, hourFactors, levelAt } from './expected-move.mjs';
 
@@ -18,22 +19,26 @@ export function createWatch({symbol, model, context, summarize}) {
   const url = 'https://frontiercapitalsignals.com/signals/' + key;
   const price = x => x.toFixed(digits);
 
+  // Reject coercions such as true, [1], hexadecimal strings and Infinity.
+  const decimal = v => typeof v==='number' || (typeof v==='string' && /^\d+(?:\.\d+)?$/.test(v)) ? Number(v) : NaN;
   function checked(rows, end, step, count) {
+    if (![H,M5].includes(step) || !Number.isSafeInteger(end) || end%step || !Number.isSafeInteger(count) || count<1) throw Error('invalid candle window');
     if (!Array.isArray(rows) || rows.length !== count) throw Error(`missing ${symbol} candles`);
     return rows.map((r, i) => {
       const t = end - step * (count - i);
-      if (r?.[0] !== t || r[6] !== t + step - 1) throw Error(`incomplete or misaligned ${symbol} history`);
-      const [o,h,l,c] = r.slice(1,5).map(Number);
+      if (!Array.isArray(r) || r[0] !== t || r[6] !== t + step - 1) throw Error(`incomplete or misaligned ${symbol} history`);
+      const [o,h,l,c,volume] = r.slice(1,6).map(decimal);
       if (![o,h,l,c].every(x => Number.isFinite(x) && x > 0) || h < Math.max(o,c) || l > Math.min(o,c)
-          || !(Number(r[5]) > 0 && r[8] > 0)) throw Error(`invalid ${symbol} candle`);
-      return {t,o,h,l,c,volume:Number(r[5])};
+          || !(Number.isFinite(volume) && volume>0 && Number.isSafeInteger(r[8]) && r[8]>0)) throw Error(`invalid ${symbol} candle`);
+      return {t,o,h,l,c,volume};
     });
   }
 
   // Frozen through 2024-12-31. Preserve the tick floor and UTC weekend feature.
   function hourlyBand(hours, at) {
-    const x = hours.slice(-168).map(b => Math.log(Math.max(Math.log(b.h / b.l), Math.log1p(model.tick / b.c))));
-    if (x.length !== 168 || hours.at(-1).t + H !== at) throw Error('missing week');
+    const week = hours.slice(-168);
+    if (week.length!==168 || at%H || week.some((b,i)=>b.t!==at-(168-i)*H)) throw Error('missing week');
+    const x = week.map(b => Math.log(Math.max(Math.log(b.h / b.l), Math.log1p(model.tick / b.c))));
     const date = new Date(at), hour = date.getUTCHours(), b = model.coefficients;
     const width = Math.exp(b[0] + b[1]*x.at(-1) + b[2]*mean(x.slice(-24)) + b[3]*mean(x)
       + (hour ? b[3 + hour] : 0) + ([0,6].includes(date.getUTCDay()) ? b[27] : 0));
@@ -42,8 +47,11 @@ export function createWatch({symbol, model, context, summarize}) {
   }
 
   function forecast(hours, at, factors) {
-    const band = hourlyBand(hours, at);
-    const { scale4, scale24 } = coinMove(hours, at, factors);
+    // Validate the full model window before using any features.
+    const recent=hours.slice(-721);
+    if(recent.length!==721 || recent.some((b,i)=>b.t!==at-(721-i)*H)) throw Error('incomplete forecast window');
+    const band = hourlyBand(recent, at);
+    const { scale4, scale24 } = coinMove(recent, at, factors);
     if (!(scale4 > 0 && scale24 > 0)) throw Error(`unavailable ${symbol} scale`);
     const levels = [4,24].map(n => {
       const side = (p, s) => levelAt(band.ref, n === 4 ? scale4 : scale24, p, s, n);
@@ -52,7 +60,7 @@ export function createWatch({symbol, model, context, summarize}) {
     const change = n => 100 * (band.ref / hours.at(-1-n).c - 1);
     const day = change(24), week = change(168);
     const trend = day > 0 && week > 0 ? 'Both up' : day < 0 && week < 0 ? 'Both down' : 'Mixed or flat';
-    return { ...band, levels, day, week, trend };
+    return { ...band, baseline:volatilityReference(recent), levels, day, week, trend };
   }
 
   function reference(bars, at) {
@@ -73,7 +81,9 @@ export function createWatch({symbol, model, context, summarize}) {
     if (!up && !down) return null;
     const sign = up ? 1 : -1, invalid = up ? bar.l : bar.h;
     const room = sign * (mid - bar.c);
-    if (room < Math.abs(bar.c - invalid) || room / bar.c < .003) return null;
+    // Inclusive boundaries: e.g. 1.003 - 1 can be slightly below .003.
+    const tolerance = 8*Number.EPSILON*bar.c;
+    if (room+tolerance < Math.max(Math.abs(bar.c-invalid),.003*bar.c)) return null;
     return { kind: up ? 'Low reclaimed' : 'High rejected', sign, at, until: at + H,
       trigger: bar.c, level: up ? low : high, invalid, target: mid };
   }
@@ -85,7 +95,7 @@ export function createWatch({symbol, model, context, summarize}) {
     if (since.length * M5 !== end - active.at) return {status:'History gap', at};
     for (const b of since) {
       const failed = active.sign * (b.c - active.invalid) <= 0;
-      const reached = active.sign * (b.c - active.target) >= 0;
+      const reached = active.sign * (b.c - active.target) >= -8*Number.EPSILON*b.c;
       if (failed || reached) return {status: failed ? 'Invalidated' : 'Midpoint reached', at:b.t + M5, close:b.c};
     }
     return end === active.until ? {status:'Expired', at:end, close:since.at(-1)?.c} : null;
@@ -93,7 +103,7 @@ export function createWatch({symbol, model, context, summarize}) {
 
   // Phone wording. Plain words only: what happened, the next price, what ends it.
   const back = a => a.sign > 0 ? 'back above ' + price(a.level) : 'back under ' + price(a.level);
-  const running = a => 'Next mark ' + price(a.target) + ', the middle of the range it came back into.\nIt fails if a 5-minute candle closes at or '
+  const running = a => 'Next mark ' + midpoint(a.target,digits) + ', the middle of the range it came back into.\nIt fails if a 5-minute candle closes at or '
     + (a.sign > 0 ? 'under ' : 'over ') + price(a.invalid) + '. Ends ' + hm(a.until) + ' UTC.';
   const waiting = (now, ref) => now < ref.low ? 'Already under ' + price(ref.low) + '. Watch for a 5-minute candle that closes back above it.'
     : now > ref.high ? 'Already over ' + price(ref.high) + '. Watch for a 5-minute candle that closes back under it.'
@@ -106,7 +116,9 @@ export function createWatch({symbol, model, context, summarize}) {
     if (last.t + M5 !== at || f.at !== floor(at,H)) throw Error(`stale ${symbol} watch`);
     const closeAtHour = bars.find(b => b.t + M5 === f.at);
     if (closeAtHour?.c !== f.ref) throw Error(`${symbol} 5m/hour conflict`);
-    const ref = reference(bars,at), stats = { n:0, inside:0, ...prev?.stats };
+    // Exchange revisions must not move published setup boundaries mid-window.
+    const ref = validReference(prev?.ref,at) ? prev.ref : reference(bars,at);
+    const stats = { n:0, inside:0, ...prev?.stats };
     const old = prev?.forecast;
     if (old?.at + H === f.at && old.onTime) {
       stats.n++;
@@ -114,12 +126,12 @@ export function createWatch({symbol, model, context, summarize}) {
     }
     // Only test against forecasts already recorded before this candle opened.
     // Never apply the new hour's levels to the bar which just set them.
-    const prior = old?.at === floor(last.t,H) ? old : null;
-    const anchor = f.at === ref.start ? f.levels[0] : prev?.ref.start === ref.start ? prev.anchor : null;
+    const prior = old?.levels && old.at === floor(last.t,H) ? old : null;
+    const anchor = f.at === ref.start && f.onTime ? f.levels[0] : prev?.ref?.start === ref.start ? prev.anchor : null;
     const sent = prev && floor(prev.at,DAY) === floor(at,DAY) ? [...prev.sent] : [];
     let active = prev?.active || null, history = prev?.history || [], title, detail, quiet = false;
     const result = settle(active,bars,at);
-    let seen = prev?.ref.start === ref.start ? [...prev.seen] : [];
+    let seen = prev?.ref?.start === ref.start ? [...prev.seen] : [];
     if (result) {
       history = [{...active, result}, ...history].slice(0,30);
       if (active.notify) title = ENDED[result.status];
@@ -143,7 +155,7 @@ export function createWatch({symbol, model, context, summarize}) {
     }
     // A fixed four-hour outer level gets one quiet alert per side per UTC day.
     // Ignore touches on a candle which already has a setup or outcome alert.
-    if (!title && prev?.anchor && prev.ref.start === floor(last.t,4*H) && prev.at === last.t) {
+    if (!title && prev?.anchor && validReference(prev.ref,last.t) && prev.at === last.t) {
       const {low,high} = prev.anchor;
       const touched = [];
       for (const [side,hit,value] of [['low',last.l <= low,low],['high',last.h >= high,high]]) {
@@ -160,7 +172,8 @@ export function createWatch({symbol, model, context, summarize}) {
           + (active ? 'Setup still running, ' + back(active) + '. ' + running(active) : waiting(last.c, ref));
       }
     }
-    const state = {symbol, at, price:last.c, forecast:f, ref, stats, active, history, seen, anchor, sent};
+    const audit=trackScores(prev?.audit,old,f);
+    const state = {symbol, audit, at, price:last.c, forecast:f, ref, stats, active, history, seen, anchor, sent};
     const brief = !prev || floor(prev.at,DAY) !== floor(at,DAY);
     if (!title && !brief) return {state};
     const day = f.levels[1], pct = v => (v > 0 ? '+' : '') + v.toFixed(1) + '%';
@@ -202,20 +215,28 @@ export function createWatch({symbol, model, context, summarize}) {
     return out;
   }
 
-  async function run({read,write,clock=Date.now,load=getBars,loud=true}) {
+  async function run({read,write,clock=Date.now,load=getBars,loud=phoneOn('five-minute-watch')}) {
     const now = clock(), at = floor(now,M5), hour = floor(at,H);
     if (now-at > 90000) throw Error(`${symbol} scan too late`);
-    const prev = await read();
+    let prev = await read();
     if (prev && (prev.symbol ?? 'NEAR') !== symbol) throw Error('Wrong watch state');
-    if (prev?.at >= at) return;
+    if (prev?.at > at) throw Error('watch clock behind latest observation');
+    if (prev?.at === at) return;
+    if (prev && (!Number.isSafeInteger(prev.at) || prev.at%M5)) throw Error('bad watch timestamp');
+    if (prev && !validForecast(prev.forecast,prev.at)) {
+      // Preserve the ledger, but neither score nor reuse damaged levels.
+      prev={...prev,forecast:{at:floor(prev.at,H),onTime:false},anchor:null};
+    }
     let factors = prev?.factors, f = prev?.forecast;
-    if (f?.at !== hour) {
-      const refresh = factors?.day !== floor(hour,DAY);
+    if (f?.at !== hour || !f.levels) {
+      const refresh = factors?.day !== floor(hour,DAY) || !Array.isArray(factors?.values) ||
+        factors.values.length!==24 || factors.values.some(v=>!Number.isFinite(v)||v<=0);
       const hours = await load(H,hour,refresh ? 8761 : 721);
       if (refresh) factors = {day:floor(hour,DAY), values:hourFactors(hours)};
       f = {...forecast(hours,hour,factors.values), onTime:at===hour};
       if (context) f.context = await context(hours, hour, load, symbol);
     }
+    if (!validForecast(f,at)) throw Error('invalid watch forecast');
     const bars = await load(M5,at,96);
     const output = advance(prev,f,bars,now);
     output.state.factors = factors;
@@ -228,7 +249,7 @@ export function createWatch({symbol, model, context, summarize}) {
   async function main() {
     const {d1,d1Batch} = await import('./d1-client.mjs');
     const env = process.env;
-    if (!env.NTFY_TOPIC) throw Error(`${symbol} watch needs the FCS phone channel`);
+    if (phoneOn('five-minute-watch') && !env.NTFY_TOPIC) throw Error(`${symbol} watch needs the FCS phone channel`);
     const result = await run({
       read:async () => JSON.parse((await d1(env,"SELECT body FROM live_quotes WHERE name=?",[feed]))[0]?.body || 'null'),
       write:rows => d1Batch(env,rows),

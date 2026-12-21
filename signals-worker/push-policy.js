@@ -8,7 +8,7 @@
 export const FOLLOWED = new Set(['XLM', 'NEAR', 'BTC', 'ETH', 'SOL', 'XRP', 'HBAR', 'ARB', 'HYPE']);
 
 export const MUTED = Object.freeze({
-  'five-minute-watch': 'NEAR, XLM, BTC, ETH setups: 277 of 1,996 replayed alerts reached their mark, 1,027 failed first, the average move was against them',
+  'five-minute-watch': 'NEAR, XLM, BTC, ETH setups: 278 of 1,997 replayed alerts reached their mark, 1,028 failed first, the average move was against them',
   'move-building': 'coins he does not follow; 12% moves came up (85) about as often as down (93)',
   burst: 'after 67 alerts, 6 rose 30% or more, 8 fell 20% or more, 23 were higher a day later',
   standout: '3 of 18 alerts kept pulling away',
@@ -47,7 +47,7 @@ export const phone = (kind, post) => (phoneOn(kind) ? post : null);
 // warning on a coin he holds always rings.
 export const STRONG_WARNING = 4;
 export const warningToPhone = ({ symbol, strength, held = false }) =>
-  held || FOLLOWED.has(symbol) || Boolean(strength?.futuresGap != null && strength.score >= STRONG_WARNING);
+  held || FOLLOWED.has(symbol) || Boolean(Number.isFinite(strength?.futuresGap) && Number.isFinite(strength.score) && strength.score >= STRONG_WARNING);
 // One hour after a warning, only one state tells him something new: volume still
 // hot with the price holding came before the largest squeezes and then the
 // largest falls. The other two repeat the warning.

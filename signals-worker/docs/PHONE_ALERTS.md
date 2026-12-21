@@ -27,7 +27,7 @@ Followed coins: XLM, NEAR, BTC, ETH, SOL, XRP, HBAR, ARB, HYPE.
 
 | Alert | Why |
 |---|---|
-| Five-minute setups on NEAR, XLM, BTC, ETH, with their daily brief and level touches | 277 of 1,996 replayed alerts reached their mark and 1,027 failed first |
+| Five-minute setups on NEAR, XLM, BTC, ETH, with their daily brief and level touches | 278 of 1,997 replayed alerts reached their mark and 1,028 failed first |
 | Big move building | 12% moves came up (85) about as often as down (93) |
 | Sudden burst | Of 67 alerts, 6 rose 30% or more, 8 fell 20% or more, 23 were higher a day later |
 | Stand-out coins | 3 of 18 kept pulling away |

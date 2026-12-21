@@ -132,3 +132,15 @@ test('quoted evidence is exactly the research output', () => {
     });
   }
 });
+
+test('never classify early, incomplete or corrupt volume evidence as a continuation',()=>{
+  const read=(bars,nowMs=firstHourClosed)=>followupState(bars,castAt,{nowMs}).status;
+  assert.equal(read(makeBars(),firstHourClosed-1),'not-due');
+  for(const [i,changes] of [[5,{quoteVolume:0}], [18,{openTime:T0+19*HOUR}],
+      [50,{low:2}], [51,{high:1}], [51,{quoteVolume:NaN}], [51,{quoteVolume:'25000'}],
+      [52,{openTime:firstHourClosed+HOUR}], [52,{close:Infinity}]]) {
+    const bars=makeBars();
+    Object.assign(bars[i],changes);
+    assert.equal(read(bars),'no-bars');
+  }
+});

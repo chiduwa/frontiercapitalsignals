@@ -35,7 +35,7 @@ test('volume warnings: held and followed coins always, others only in the strong
   assert.ok(warningToPhone({ symbol: 'EDEN', strength: null, held: true }), 'a sell warning on a coin he holds always rings');
   assert.ok(warningToPhone({ symbol: 'EDEN', strength: s(4, -0.01) }));
   assert.ok(warningToPhone({ symbol: 'EDEN', strength: s(5, 0) }));
-  for (const strength of [s(3, -0.01), s(4, null), s(4, undefined), null, undefined]) assert.equal(warningToPhone({ symbol: 'EDEN', strength }), false);
+  for (const strength of [s(3, -0.01), s(4, null), s(4, undefined), s(4, NaN), s(Infinity, 1), s(5, Infinity), null, undefined]) assert.equal(warningToPhone({ symbol: 'EDEN', strength }), false);
 });
 
 test('a quiet warning is marked 2: not offered again, never downgrades a sent one, no follow-up', async () => {

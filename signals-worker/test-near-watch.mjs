@@ -88,7 +88,7 @@ test('phone wording is short, plain and true to where price is',()=>{
   assert.equal(up.title,'NEAR | Back above 95.000 after a dip');
   assert.equal(down.title,'NEAR | Back under 105.000 after a spike');
   assert.equal(up.priority,'default');
-  assert.match(up.message,/527 alerts like this: 79 reached the mark, 278 failed first, 170 ran out of time/);
+  assert.match(up.message,/528 alerts like this: 80 reached the mark, 279 failed first, 169 ran out of time/);
   const open=next(before,green).state, end=next(open,{c:94}).push;
   assert.match(end.message,/^The 00:05 UTC setup \(back above 95\.000\) ended at 00:10 UTC, price 94\.000/);
   for (const p of [calm,up,down,end,next(before,{l:92}).push]) {
@@ -139,4 +139,74 @@ test('automated scanner caches the same forecast across five-minute ticks and re
   assert.deepEqual(loads,[8761,96,96]);
   now+=S+92000;
   await assert.rejects(run(opts),/too late/);
+});
+
+import {volatilityReference,scoreBand,trackScores} from './scripts/watch-scores.mjs';
+import {midpoint} from './watch-profiles.js';
+test('no type coercion, duplicate timestamps or partial hours in model features',()=>{
+  const r=[t-S,'99','102','98','100',2,t-1,200,2];
+  for(const [i,v] of [[1,true],[1,[99]],[5,'Infinity'],[2,'0x66'],[8,1.5],[8,'2']])
+    assert.throws(()=>checked([r.with(i,v)],t,S,1));
+  assert.throws(()=>checked([r],t+1,S,1));
+  const history=rows(t,169,H);
+  for(const bad of [history[40],{...history[41],t}])
+    assert.throws(()=>hourlyBand(history.with(41,bad),t));
+});
+test('fixed reference survives exchange revisions and a delayed start has no anchor',()=>{
+  const state=init();
+  const bars=rows(t+S);
+  bars[58].h=200;
+  assert.deepEqual(advance(state,make(),bars,t+S).state.ref,state.ref);
+  assert.equal(advance(null,{...make(),onTime:false},bars,t+S).state.anchor,null);
+  assert.equal(midpoint(1.0025,3),'1.0025');
+  const s=signal({t,o:.998,l:.997,h:1,c:1},{start:t,low:.999,high:1.007,mid:1.003},t+S);
+  assert.equal(s.target,1.003);
+  assert.equal(settle({...s,target:1.0030000000000001},[{t:t+S,c:1.003}],t+2*S).status,'Midpoint reached');
+});
+test('paired loss charges both tails, skips late issues and does not rescore reruns',()=>{
+  const old={...make(),lo:100*Math.exp(-.01),hi:100*Math.exp(.01),baseline:{half:.01,regime:'regular'}};
+  const f=make(t+H);
+  const a=trackScores(null,old,f);
+  assert.ok(Math.abs(a.loss-200)<1e-8 && Math.abs(a.naive-200)<1e-8);
+  assert.deepEqual(trackScores(a,f,f),a);
+  assert.equal(trackScores(a,{...f,onTime:false},make(t+2*H)).skipped,1);
+  assert.equal(trackScores(a,f,make(t+4*H)).skipped,3);
+  assert.equal(a.n,1);
+  for(const sign of [-1,1]){
+    const s=scoreBand(old,100*Math.exp(.02*sign));
+    assert.equal(s.below,Number(sign<0));
+    assert.equal(s.above,Number(sign>0));
+    assert.ok(Math.abs(s.loss-1200)<1e-8);
+  }
+  const h=rows(t,169,H);
+  assert.equal(volatilityReference(h.with(168,{...h[168],c:101})).regime,'busy');
+  assert.equal(volatilityReference(h.with(2,{...h[2],c:101})).regime,'calm');
+});
+test('repair a corrupt cache without backdating, changing history or enabling phone delivery',async()=>{
+  let now=t+12000,state,loads=[];
+  const opts={clock:()=>now,read:async()=>state,
+    write:async q=>{assert.equal(q.length,1);state=JSON.parse(q[0].params.at(-1))},
+    load:async(step,end,n)=>{loads.push(n);return rows(end,n,step).map((b,i)=>({...b,c:step===H && (n-i)%2===0 ? 99 : 100}))}};
+  await run(opts);
+  state.forecast.lo=null;
+  const page=()=>nearPage({prepare:()=>({bind:()=>({first:async()=>({body:JSON.stringify(state)})})})},now);
+  assert.doesNotMatch(await page(),/Live close coverage/);
+  now+=S;
+  await run(opts);
+  assert.deepEqual(loads,[8761,96,721,96]);
+  assert.equal(state.forecast.onTime,false);
+  assert.ok(state.forecast.lo>0);
+  assert.match(await page(),/Late reading/);
+  state.factors.values[2]=null;
+  now=t+H+12000;
+  await run(opts);
+  assert.equal(loads.at(-2),8761);
+  assert.equal(state.stats.n,0);
+  assert.equal(state.audit.skipped,1);
+  now+=H;
+  await run(opts);
+  assert.equal(state.audit.n,1);
+  assert.equal(state.stats.n,1);
+  now-=S;
+  await assert.rejects(run(opts),/clock behind/);
 });

@@ -68,16 +68,29 @@ const numRange = (a, b, fmt) => (fmt(a) === fmt(b) ? fmt(a) : `${fmt(a)} / ${fmt
 export function followupState(bars, castAt, { nowMs = Date.now() } = {}) {
   if (!Array.isArray(bars) || bars.length < 52) return { status: 'no-bars' };
   const a = ms(castAt);
-  const i = bars.findIndex((b) => ms(b.openTime) === a);
-  if (i < 0) return { status: 'no-bars' };
-  const j = i + 1;
-  if (j > bars.length - 2 || ms(bars[j].openTime) !== a + HOUR) return { status: 'not-due' };
-  const closedAt = a + 2 * HOUR;
-  if (nowMs - closedAt > FOLLOWUP_MAX_LATE_MS) return { status: 'late' };
+  if (!Number.isSafeInteger(a) || a % HOUR || !Number.isFinite(nowMs)) return {status:'no-bars'};
+  const i = bars.findIndex(b => ms(b?.openTime) === a);
+  if (i < 48) return {status:'no-bars'};
+  const j = i + 1, closedAt = a + 2 * HOUR;
+  if (nowMs < closedAt) return {status:'not-due'};
+  if (nowMs - closedAt > FOLLOWUP_MAX_LATE_MS) return {status:'late'};
+  // Require a genuine closed post-alert hour and an up-to-date forming bar.
+  // Never classify a broken or partial baseline as a hot continuation.
+  if (j >= bars.length-1 || ms(bars.at(-1)?.openTime) !== Math.floor(nowMs/HOUR)*HOUR) return {status:'no-bars'};
+  for (let k=i-48; k<bars.length; k++) {
+    const b=bars[k];
+    if (ms(b?.openTime) !== a+(k-i)*HOUR || !Number.isFinite(b.close) || b.close<=0 ||
+        (k<=j && (!Number.isFinite(b.quoteVolume) || b.quoteVolume<=0))) return {status:'no-bars'};
+    if (k===i || k===j) {
+      if (![b.open,b.high,b.low].every(x=>Number.isFinite(x) && x>0) ||
+          b.high < Math.max(b.open,b.close) || b.low > Math.min(b.open,b.close)) return {status:'no-bars'};
+    }
+  }
   const f = surgeFeatures(bars, i, 48);
   if (!f || !(f.liquidity > 0) || !(bars[i].close > 0) || !(bars[j].close > 0)) return { status: 'no-bars' };
   const vol1 = bars[j].quoteVolume / f.liquidity;
   const move1Pct = (bars[j].close / bars[i].close - 1) * 100;
+  if (![vol1,move1Pct].every(Number.isFinite)) return {status:'no-bars'};
   const state = vol1 >= FOLLOWUP_HOT_VOLUME ? (move1Pct >= 0 ? 'hotHeld' : 'hotFaded') : 'cooled';
   return { status: 'due', state, vol1, move1Pct, alertClose: bars[i].close, price1: bars[j].close, now: bars[bars.length - 1].close };
 }
@@ -133,7 +146,7 @@ export async function runExhaustionFollowups({ env, query, barsBySymbol, nowMs =
     else if (s.status === 'late' || (s.status === 'no-bars' && nowMs - ms(r.cast_at) > 3 * HOUR)) late.push({ row: r, status: s.status });
   }
   const mark = async (r, state, s) => query(env, `UPDATE surge_signal_log SET followup_at = ?, followup_state = ?, followup_vol1 = ?, followup_move1_pct = ?
-      WHERE symbol = ? AND cast_at = ? AND dir = -1`,
+      WHERE symbol = ? AND cast_at = ? AND dir = -1 AND notified = 1 AND followup_at IS NULL`,
     [new Date(nowMs).toISOString(), state, s?.vol1 ?? null, s?.move1Pct ?? null, r.symbol, r.cast_at]);
   if (dryRun) {
     for (const d of due) console.log(`[dry run] follow-up ${d.row.symbol} ${d.row.cast_at}: ${d.s.state} (vol1 ${d.s.vol1.toFixed(1)}x, ${formatPct(d.s.move1Pct)})`);

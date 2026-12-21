@@ -1,5 +1,6 @@
 import { studyCard, practiceScript } from './watch-study.js';
-import { profiles, replayText } from './watch-profiles.js';
+import { calibration } from './watch-calibration.js';
+import { profiles, replayText, validForecast, validReference, midpoint } from './watch-profiles.js';
 // Public market data only. Keep the delivery queue and internal state private.
 const H = 3600000;
 const time = t => new Date(t).toISOString().slice(11,16);
@@ -10,12 +11,18 @@ const esc = x => String(x).replaceAll('&','&amp;').replaceAll('<','&lt;').replac
 function render(s, symbol) {
   const fmt = x => x.toFixed(profiles[symbol].digits);
   const {forecast:f, active:a, ref:r, stats, history} = s;
+  const hour=new Date(f.at).getUTCHours(), sample=calibration[symbol], coverage=sample.hours[hour];
+  const caution=sample.flagged.includes(hour)
+    ? '<b>'+(coverage<80?'More misses than expected.':'Wider coverage than expected.')+'</b> ' : '';
+  const audit=s.audit;
+  const score=audit?.n>=30 && audit.naive>0
+    ? ' Average interval score '+(audit.loss/audit.n).toFixed(1)+' vs '+(audit.naive/audit.n).toFixed(1)+' for a seven-day volatility estimate. Lower is better. Both width and misses count.' : '';
   const pct = v => (v > 0 ? '+' : '') + v.toFixed(2) + '%';
   const position = Math.max(0,Math.min(100, 100*(s.price-r.low)/(r.high-r.low || 1)));
   const signed = s.price < r.low ? 'Below the prior low' : s.price > r.high ? 'Above the prior high' : 'Inside the prior range';
   const plan = a
     ? `<h2>${esc(a.kind)} at ${fmt(a.level)}</h2>
-       <p>Triggered at ${time(a.at)} on a close of <b>${fmt(a.trigger)}</b>. Watch the midpoint at <b>${fmt(a.target)}</b>.
+       <p>Triggered at ${time(a.at)} on a close of <b>${fmt(a.trigger)}</b>. Watch the midpoint at <b>${midpoint(a.target,profiles[symbol].digits)}</b>.
        A five-minute close ${a.sign > 0 ? 'at or below' : 'at or above'} <b>${fmt(a.invalid)}</b> invalidates it. Expires at ${time(a.until)} UTC.</p>`
     : `<h2>Wait for a close back inside</h2>
        <p><b>Low reclaim</b> · Trade below ${fmt(r.low)}, then close above it and above the same five-minute candle’s open.${s.seen.includes(1)?' Already observed this window.':''}</p>
@@ -24,15 +31,18 @@ function render(s, symbol) {
     <div><small>24h / 7d at ${time(f.at)}</small><strong>${pct(f.day)} / ${pct(f.week)}</strong>${esc(f.trend)}</div></div>
     <section><small>${a?'Active watch':'No active setup'} · ${signed}</small>${plan}
     <div class="bar" style="--pos:${position}%"></div>
-    <div class="labels"><div>Low<b>${fmt(r.low)}</b></div><div>Midpoint<b>${fmt(r.mid)}</b></div><div>High<b>${fmt(r.high)}</b></div></div>
+    <div class="labels"><div>Low<b>${fmt(r.low)}</b></div><div>Midpoint<b>${midpoint(r.mid,profiles[symbol].digits)}</b></div><div>High<b>${fmt(r.high)}</b></div></div>
     <p class="muted">Previous four-hour candle · ${time(r.start-4*H)} to ${time(r.start)} UTC. New reference at ${time(r.start+4*H)}. An active setup keeps its original levels.</p>
     </section>
     <section><small>Forecast from ${fmt(f.ref)} · ${time(f.at)} UTC</small>
-    <h2>${fmt(f.lo)} – ${fmt(f.hi)}</h2><p>Estimated 80% interval for the ${time(f.at+H)} UTC close. Expected hourly high–low move ≈ ${(Math.expm1(f.width)*100).toFixed(2)}%.</p>
+    <h2>${fmt(f.lo)} – ${fmt(f.hi)}</h2><p>Target of 80% coverage for the ${time(f.at+H)} UTC close. Expected hourly high–low move ≈ ${(Math.expm1(f.width)*100).toFixed(2)}%.</p>
+    <p>${caution}At ${time(f.at)} UTC, ${coverage.toFixed(1)}% of the next hourly closes fell inside the band over 699 days from January 2025 through November 2026.</p>
+    ${!f.onTime?'<p>Late reading. Excluded from live scoring.</p>':''}
     <table><thead><tr><th>Window</th><th>Typical levels</th><th>Outer levels</th></tr></thead><tbody>
     ${f.levels.map(l=>`<tr><th>${Number(l.n)}h</th><td>${fmt(l.lower)} – ${fmt(l.upper)}</td><td>${fmt(l.low)} – ${fmt(l.high)}</td></tr>`).join('')}</tbody></table>
-    <p class="muted">Historical touch rates per side are about 1 in 2 for typical levels and 1 in 5 for outer levels. For alerts, the four-hour levels stay fixed from the start of the window. ${s.anchor?'Current alert levels are '+fmt(s.anchor.low)+' and '+fmt(s.anchor.high)+'.':'Fixed levels resume next window.'} These estimates give no direction.</p>
-    <p><b>Live close coverage</b> · ${stats.n?Number(stats.inside)+' of '+Number(stats.n)+' hourly closes inside ('+(100*stats.inside/stats.n).toFixed(1)+'%)':'Waiting for the first full hour'}.</p></section>
+    <p class="muted">Historical touch rates per side are about 1 in 2 for typical levels and 1 in 5 for outer levels. The four-hour watch levels stay fixed from the start of the window. ${s.anchor?'Current fixed levels are '+fmt(s.anchor.low)+' and '+fmt(s.anchor.high)+'.':'Fixed levels resume next window.'} These estimates give no direction.</p>
+    <p><b>Live close coverage</b> · ${stats.n?Number(stats.inside)+' of '+Number(stats.n)+' hourly closes inside ('+(100*stats.inside/stats.n).toFixed(1)+'%)':'Waiting for the first full hour'}.</p>
+    ${audit?'<p class="muted">Since score tracking began · '+Number(audit.n)+' scored, '+Number(audit.below)+' below, '+Number(audit.above)+' above, '+Number(audit.skipped)+' skipped.'+score+'</p>':''}</section>
     ${profiles[symbol].peers.length?studyCard(f,symbol):''}
     <section><small>Setup log · no orders</small><h2>Recent setups</h2>
     ${history.length ? history.slice(0,6).map(x=>`<p><b>${esc(x.kind)}</b> · ${fmt(x.trigger)} at ${stamp(x.at)} UTC<br>${esc(x.result.status)}${x.result.close?' at '+fmt(x.result.close):''} · ${time(x.result.at)} UTC</p>`).join(''):'<p>No completed setups yet.</p>'}
@@ -53,7 +63,8 @@ export async function watchPage(db, symbol, now=Date.now()) {
     const row = await db.prepare('SELECT body FROM live_quotes WHERE name=?').bind(symbol.toLowerCase()+'-watch').first();
     const s = JSON.parse(row?.body || 'null');
     if (s && (s.symbol ?? 'NEAR') === symbol && Number.isSafeInteger(s.at) && s.at % 300000 === 0 && s.at <= now && now-s.at < 390000
-        && s.forecast.at === Math.floor(now/H)*H && s.ref.start === Math.floor(now/(4*H))*4*H
+        && Number.isFinite(s.price) && s.price>0 && validForecast(s.forecast,s.at) && validReference(s.ref,s.at)
+        && s.forecast.at === Math.floor(now/H)*H
         && (!s.active || s.active.until > now)) {
       body = render(s,symbol);
       at = stamp(s.at);

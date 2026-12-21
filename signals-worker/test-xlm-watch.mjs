@@ -16,7 +16,7 @@ function bars(step,end,n) {
 }
 async function scan(pair, now=t, prev=null, load=bars) {
   let writes;
-  const output=await pair.run({clock:()=>now+21000, read:async()=>prev, load,write:async data=>{writes=data;}});
+  const output=await pair.run({loud:true,clock:()=>now+21000, read:async()=>prev, load,write:async data=>{writes=data;}});
   return {output,writes};
 }
 

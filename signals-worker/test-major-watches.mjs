@@ -19,7 +19,7 @@ function bars(step,end,n){
 }
 async function scan(symbol,prev=null,now=at,load=bars){
   const writes=[];
-  const output=await coins[symbol].run({clock:()=>now+28000,read:async()=>prev,
+  const output=await coins[symbol].run({loud:true,clock:()=>now+28000,read:async()=>prev,
     write:async rows=>writes.push(...rows),load});
   return {output,writes};
 }
@@ -96,4 +96,22 @@ test('public Worker routes load the correct coin, with separate browser practice
     assert.equal(JSON.parse(memory.get('fcs.'+slug+'.practice.v1'))[0].reason,2);
   }
   assert.equal(memory.size,3);
+});
+
+import {calibration} from './watch-calibration.js';
+test('all displayed hour cautions and coverage match the paired bootstrap report', async()=>{
+  const rows=readFileSync(new URL('./docs/watch-coverage.csv',import.meta.url),'utf8').trim().split('\n').slice(1);
+  assert.equal(rows.length,124);
+  for (const [symbol,profile] of Object.entries(profiles)){
+    const coin=rows.map(row=>row.split(',')).filter(r=>r[0]===symbol);
+    assert.equal(Math.round(+coin[0][4]*16776/100),profile.inside);
+    const hourly=coin.filter(r=>r[1].endsWith(' UTC'));
+    assert.equal(hourly.length,24);
+    assert.deepEqual(hourly.map(r=>Number(Number(r[4]).toFixed(1))),calibration[symbol].hours);
+    assert.deepEqual(hourly.filter(r=>r[7]==='True').map(r=>parseInt(r[1])),calibration[symbol].flagged);
+    const now=at+14*H, {output:{state}}=await scan(symbol,null,now);
+    const page=await watchPage(view(state),symbol,now+30000);
+    assert.equal(page.includes('More misses than expected'),['BTC','XLM'].includes(symbol));
+    assert.ok(page.includes('699 days'));
+  }
 });
