@@ -32,6 +32,7 @@ import {
   computeOutperformanceRotations, replaceRotationStatus,
   computeLongTermBottomCandidates, replaceLongTermBottomCandidates
 } from './archive.mjs';
+import { heartbeat } from './outcome-audit.mjs';
 import { d1, readAllDailyBars } from './d1-client.mjs';
 import { evaluateYesterdaySwingTimes } from './reliability.mjs';
 import { notifyOnNewHacks } from './notify.mjs';
@@ -48,6 +49,11 @@ const env = { CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, FCS_D1_DATABASE_ID, N
 // — CoinGecko's per-coin detail call is heavier than the bulk /markets
 // endpoint already used elsewhere, and CryptoPanic is rate-limited per IP.
 const MAX_SYMBOLS = Number(process.env.DAILY_REFRESH_MAX_SYMBOLS || 100);
+
+// Parts computed from our own tables that threw this run. One failing part must
+// not stop the rest, but it must not pass unseen either: the data watch on the
+// host reads this list and tells the phone (scripts/data-watch.mjs).
+const failed = [];
 
 async function main() {
   const today = new Date().toISOString().slice(0, 10);
@@ -124,7 +130,7 @@ async function main() {
       const written = await upsertAssetSentiment(env, today, rows);
       console.log(`wrote per-asset sentiment for ${rows.length} symbols (${written} rows attempted)`);
     } catch (e) {
-      console.error('per-asset sentiment write failed:', e.message);
+      console.error('per-asset sentiment write failed:', e.message); failed.push('sentiment');
     }
   }
 
@@ -156,7 +162,7 @@ async function main() {
       console.log('sector composites: no sector cleared the minimum-constituent bar yet');
     }
   } catch (e) {
-    console.error('sector taxonomy/composite computation failed:', e.message);
+    console.error('sector taxonomy/composite computation failed:', e.message); failed.push('sectors');
   }
 
   // MCAP:BROAD (retrospective proxy, deep history via the existing sector-
@@ -172,7 +178,7 @@ async function main() {
       console.log('broad market composite: not enough constituent history yet');
     }
   } catch (e) {
-    console.error('broad market composite computation failed:', e.message);
+    console.error('broad market composite computation failed:', e.message); failed.push('broad market index');
   }
 
   // Depends on MCAP:BROAD already being written (the step just above) —
@@ -182,7 +188,7 @@ async function main() {
     const written = await replaceRotationStatus(env, rotations);
     console.log(`outperformer rotation: ${written} symbol(s) currently in a sustained multi-month outperformance streak${rotations.length ? ' -- ' + rotations.map((r) => `${r.symbol} (+${r.peakRel.toFixed(0)}pts)`).join(', ') : ''}`);
   } catch (e) {
-    console.error('outperformer rotation computation failed:', e.message);
+    console.error('outperformer rotation computation failed:', e.message); failed.push('outperformers');
   }
 
   let latestGlobal = null;
@@ -273,7 +279,7 @@ async function main() {
     sharedDailyBarsRows = await readAllDailyBars(env, 'symbol, asset_class, date, close, high, low, source');
     console.log(`shared archive read for lead/lag + support/resistance: ${sharedDailyBarsRows.length} rows`);
   } catch (e) {
-    console.error('shared archive read failed — lead/lag and support/resistance will each fall back to their own read:', e.message);
+    console.error('shared archive read failed — lead/lag and support/resistance will each fall back to their own read:', e.message); failed.push('archive read');
   }
 
   // Reuses the shared read; before that read existed it ran its own, and a
@@ -284,7 +290,7 @@ async function main() {
     const written = await replaceLongTermBottomCandidates(env, candidates);
     console.log(`long-term potential: ${written} symbol(s) currently near a fresh multi-month/year low${candidates.length ? ' -- ' + candidates.map((c) => `${c.symbol} (${c.daysSinceLow}d since low)`).join(', ') : ''}`);
   } catch (e) {
-    console.error('long-term potential computation failed:', e.message);
+    console.error('long-term potential computation failed:', e.message); failed.push('long-term lows');
   }
 
 
@@ -296,7 +302,7 @@ async function main() {
     const written = await computeDailyRangeStats(env, sharedDailyBarsRows, new Date().toISOString());
     console.log(`daily range stats: ${written} symbols with a median/p80 daily range (${Date.now() - started}ms)`);
   } catch (e) {
-    console.error('daily range stats computation failed:', e.message);
+    console.error('daily range stats computation failed:', e.message); failed.push('daily ranges');
   }
 
   // Best/worst hour of day per asset, recomputed (not accumulated) so the
@@ -306,14 +312,14 @@ async function main() {
     const written = await computeTimeOfDayEdge(env, new Date().toISOString());
     console.log(`time-of-day edge: ${written} (symbol, hour) cells recomputed (${Date.now() - started}ms)`);
   } catch (e) {
-    console.error('time-of-day edge computation failed:', e.message);
+    console.error('time-of-day edge computation failed:', e.message); failed.push('best hours');
   }
 
   try {
     const updated = await evaluateYesterdaySwingTimes(env, new Date().toISOString());
     console.log(`swing-time-of-day: tallied yesterday for ${updated} symbols`);
   } catch (e) {
-    console.error('swing-time-of-day forward tally failed:', e.message);
+    console.error('swing-time-of-day forward tally failed:', e.message); failed.push('swing times');
   }
 
   try {
@@ -391,7 +397,7 @@ async function main() {
     const statsWritten = await replaceSrBreakStats(env, breaks);
     console.log(`support/resistance: ${Object.keys(levelsBySymbol).length} symbols with a key level, ${levelsWritten} levels, ${breaks.length} historical break events -> ${statsWritten} calibration buckets (${Date.now() - started}ms)`);
   } catch (e) {
-    console.error('support/resistance computation failed:', e.message);
+    console.error('support/resistance computation failed:', e.message); failed.push('support and resistance');
   }
 
   try {
@@ -400,10 +406,11 @@ async function main() {
     const written = await replaceLeadLagSignals(env, signals, new Date().toISOString());
     console.log(`lead/lag: ${written} significant relationships registered (recomputed in ${Date.now() - started}ms)`);
   } catch (e) {
-    console.error('lead/lag recompute failed:', e.message);
+    console.error('lead/lag recompute failed:', e.message); failed.push('leaders and followers');
   }
 
-  console.log('daily-refresh complete');
+  await heartbeat('daily-refresh', failed.length ? 'failed' : 'ok', { failed }, { env });
+  console.log(`daily-refresh complete${failed.length ? `, WITHOUT: ${failed.join(', ')}` : ''}`);
 }
 
 main().catch((e) => { console.error('daily-refresh failed:', e); process.exit(1); });

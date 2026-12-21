@@ -1038,9 +1038,21 @@ export function rollupStatements(now, versions = WEIGHT_INDEPENDENT_MODEL_VERSIO
   ];
 }
 
+// An upsert never removes a row whose scores are all gone, so a coin with none
+// left kept its old record (U: 0 of 17, 2026-12-21). Newest scores are looked
+// up first, so each mirror row costs a few reads.
+export function orphanStatements(versions = WEIGHT_INDEPENDENT_MODEL_VERSIONS, modelVersion = OUTCOME_MODEL_VERSION) {
+  const none = (t, extra) => `NOT EXISTS (SELECT 1 FROM forecast_outcomes o INDEXED BY idx_forecast_outcomes_latest
+      WHERE o.asset_class = ${t}.asset_class AND o.symbol = ${t}.symbol AND o.horizon_minutes = ${t}.horizon_hours * 60 AND o.aggregated = 1 AND ${extra})`;
+  return [
+    { sql: `DELETE FROM technique_reliability WHERE ${none('technique_reliability', "o.series_kind = 'technique' AND o.series_key = technique_reliability.technique_id AND o.dir IN (-1, 1) AND o.model_version IN (?1, ?2)")}`, params: [versions[0], versions[1]] },
+    { sql: `DELETE FROM range_reliability WHERE ${none('range_reliability', "o.series_kind = 'range' AND o.model_version = ?1")}`, params: [modelVersion] }
+  ];
+}
+
 export async function refreshRollups(dryRun = false) {
   if (dryRun) return;
-  for (const st of rollupStatements(new Date().toISOString())) await d1(env, st.sql, st.params);
+  for (const st of [...rollupStatements(new Date().toISOString()), ...orphanStatements()]) await d1(env, st.sql, st.params);
   console.log('[replay] rollup mirrors rebuilt from the ledger');
 }
 

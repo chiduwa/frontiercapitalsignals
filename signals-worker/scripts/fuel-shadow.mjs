@@ -2,6 +2,7 @@
 // V2 is a new measurement protocol, not the historical panel's decision grid.
 // Existing monthly event files are appended, never rewritten. Run manifests and
 // immutable first-valid metric baselines use separate files under FUEL_DATA_DIR.
+import { CONTRACT_PREFIXES } from './futures-gap.mjs';
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync, linkSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -246,7 +247,7 @@ export async function runShadow(options = {}) {
   let written = 0;
   for (const a of eligible) {
     const now = clock(), closedTo = Math.floor(now / FIVE) * FIVE;
-    const candidates = [a.symbol + 'USDT', '1000' + a.symbol + 'USDT', '1000000' + a.symbol + 'USDT'];
+    const candidates = CONTRACT_PREFIXES.map((pre) => pre + a.symbol + 'USDT');
     const perp = candidates.find((p) => perps.has(p)) || null;
     const rec = { ...common, record_type: 'state', event_id: a.event_id,
       check_id: sha(PROTOCOL.id + '|' + a.event_id + '|' + closedTo), observation_id: randomUUID(),

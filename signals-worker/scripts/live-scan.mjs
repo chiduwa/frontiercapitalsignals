@@ -33,8 +33,8 @@
 import { d1, chunk, forEachConcurrent, readAllRows } from './d1-client.mjs';
 import {
   binanceGlobalTradablePairs, binanceGlobalKlines,
-  SURGE_CONFIGS, scanSurgeConfigs, scoreSurgeCast, lowerConfidenceBound,
-  marketWindow, surgeExcessRecord, surgeNotifyGate, FAVORITE_SYMBOLS, coingeckoHeaders
+  SURGE_CONFIGS, scanSurgeConfigs, lowerConfidenceBound,
+  surgeExcessRecord, surgeNotifyGate, coingeckoHeaders
 } from '../worker.js';
 import {
   recentPrints, latestReading, marketGauge, describeGauge, exhaustionAlertBody, hourLabel, tierOf, matchMarketCaps, tokenizedStockSymbols,
@@ -42,8 +42,9 @@ import {
 } from './exhaustion-gauge.mjs';
 import { loadGaps, futuresGapFor } from './futures-gap.mjs';
 import { formatPct, formatPrice } from './price-change.mjs';
-import { combinePushes } from './push-batch.mjs';
+import { batchPushes } from './push-batch.mjs';
 import { deliverSurgeBatch, loadPushedBars, markQuiet, sendPush, surgeBarKey } from './live-scan-delivery.mjs';
+import { loadCoinSets, scoreMatured } from './surge-scoring.mjs';
 import { runDecouplingWatch } from './decoupling-watch-io.mjs';
 import { runCoinRotation } from './coin-rotation-io.mjs';
 import { runExhaustionFollowups } from './exhaustion-followup.mjs';
@@ -89,39 +90,6 @@ async function notify({ title, message, priority = 'default', tags = [] }) {
   return result.accepted;
 }
 
-// Score every cast whose horizon has elapsed, against the price now. Runs
-// before casting so a config's record is as current as possible when the
-// notification gate reads it.
-async function scoreMatured(nowIso, priceBySymbol, closesBySymbol) {
-  const due = await d1(env, `
-    SELECT id, config_id, symbol, dir, cast_at, entry_price, horizon_hours
-      FROM surge_signal_log
-     WHERE outcome IS NULL
-       AND datetime(cast_at, '+' || horizon_hours || ' hours') <= datetime(?)`, [nowIso]);
-  if (!due.length) { console.log('no casts matured this run'); return 0; }
-  let scored = 0;
-  await forEachConcurrent(chunk(due, 15), 3, async (batch) => {
-    for (const row of batch) {
-      const exit = priceBySymbol[row.symbol];
-      // No current price means the symbol stopped trading or was not in
-      // this run's scan set. Leave it unscored rather than inventing an
-      // exit — it will resolve on a later run, or stay honestly open.
-      if (!exit) continue;
-      const r = scoreSurgeCast(row.dir, row.entry_price, exit, 1);
-      if (!r) continue;
-      // What every scanned coin did over the same hours: the bar a call has
-      // to beat, not a coin flip.
-      const mw = marketWindow(closesBySymbol, row.cast_at, priceBySymbol, row.dir);
-      await d1(env, `UPDATE surge_signal_log SET outcome = ?, exit_price = ?, move_pct = ?, scored_at = ?,
-          market_move_pct = ?, base_rate = ?, market_n = ? WHERE id = ?`,
-        [r.outcome, exit, r.pct, nowIso, mw?.marketMovePct ?? null, mw?.baseRate ?? null, mw?.n ?? null, row.id]);
-      scored++;
-    }
-  });
-  console.log(`scored ${scored} matured cast(s)`);
-  return scored;
-}
-
 // A configuration's own live, forward-tested record. Deliberately NOT the
 // backtest — the backtest is what has to be proven, not what proves.
 async function loadLiveRecords() {
@@ -156,21 +124,6 @@ async function loadLiveRecords() {
 
 function mayNotify(cfg, rec) {
   return surgeNotifyGate(cfg, rec?.excess);
-}
-
-// Coins you hold or always track. Favorites are fixed in worker.js; anything
-// the spot bot has bought is added from its own fill log, so a coin it holds
-// gets a sell warning without anyone having to remember to list it.
-async function loadWatchSet() {
-  const watch = new Set(FAVORITE_SYMBOLS);
-  try {
-    const rows = await d1(env, 'SELECT DISTINCT symbol FROM spot_bot_fills');
-    for (const r of rows) watch.add(String(r.symbol || '').toUpperCase().replace(/USDT$/, ''));
-  } catch (e) {
-    console.log(`watch set: spot-bot fills unavailable (${e.message}); favorites only`);
-  }
-  watch.delete('');
-  return watch;
 }
 
 // Market caps for the coins the scan can see, so a coin that is large but thin
@@ -261,7 +214,8 @@ async function main() {
     .filter((s) => !stocks.has(s))
     .slice(0, MAX_SYMBOLS);
   console.log(`live-scan: ${pairs.length} symbols on Binance global`);
-  const watch = await loadWatchSet();
+  const { watch, held } = await loadCoinSets({ env, query: d1 });
+  const mine = (sym) => watch.has(sym) || held.has(sym);   // coins he follows or has open
 
   const barsBySymbol = await fetchAllBars(pairs);
   const priceBySymbol = {};
@@ -283,12 +237,13 @@ async function main() {
   const scanned = Object.keys(priceBySymbol).length;
   console.log(`live-scan: scanned ${scanned}, ${fired.length} configuration hit(s)`);
 
-  if (!DRY_RUN) await scoreMatured(nowIso, priceBySymbol, closesBySymbol);
+  if (!DRY_RUN) await scoreMatured({ nowIso, closesBySymbol, env, query: d1 });
   const records = await loadLiveRecords();
 
   // How many of the five warning signs each exhaustion cast carries (L42). The
   // futures reading comes from the bot host; without it the grade is out of 4.
   const exhaustionHits = fired.filter((f) => f.config.dir === -1);
+  for (const f of exhaustionHits) f.futuresUnread = true;   // until the hour's reading is in hand
   try {
     const gaps = await loadGaps(exhaustionHits.map((f) => f.features.at), { env, query: d1 });
     const market = {};
@@ -296,6 +251,7 @@ async function main() {
       const at = f.features.at;
       if (!(at in market)) market[at] = marketMedian24(barsBySymbol, at);
       f.futuresGap = futuresGapFor(gaps[at], f.symbol);
+      f.futuresUnread = !gaps[at];
       f.marketMove24 = market[at];
       f.strength = exhaustionStrength(f.features, { marketMove24: f.marketMove24, futuresGap: f.futuresGap });
     }
@@ -314,7 +270,9 @@ async function main() {
             (config_id, symbol, dir, cast_at, entry_price, horizon_hours, ratio, trade_ratio, bar_pct, liquidity, notified,
              vol_z, bar_z, run24_z, liquidity_30d, market_cap, strength, futures_gap, market_median24)
           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-          ON CONFLICT(config_id, symbol, cast_at) DO NOTHING`,
+          ON CONFLICT(config_id, symbol, cast_at) DO UPDATE SET
+            strength = excluded.strength, futures_gap = excluded.futures_gap, market_median24 = excluded.market_median24
+          WHERE surge_signal_log.futures_gap IS NULL AND excluded.futures_gap IS NOT NULL AND surge_signal_log.notified = 0`,
           [f.config.id, f.symbol, f.config.dir, f.features.at, f.features.close, f.config.horizonHours,
            f.features.ratio, f.features.tradeRatio, f.features.barPct, f.features.liquidity, 0,
            f.features.volZ, f.features.barZ, f.features.run24Z, f.features.liquidity30d, f.features.marketCap,
@@ -372,7 +330,7 @@ async function main() {
   if (alreadyPushed.size) console.log(`  coin/bar pairs already pushed in an earlier run: ${[...alreadyPushed].sort().join(', ')}`);
   // Phone: coins he holds or follows, and the strongest class on a coin with
   // futures (push-policy.js). The rest are recorded and on the page.
-  const rings = (cfg, h) => cfg.dir !== -1 || warningToPhone({ symbol: h.symbol, strength: h.strength, held: watch.has(h.symbol) });
+  const rings = (cfg, h) => cfg.dir !== -1 || warningToPhone({ symbol: h.symbol, strength: h.strength, held: held.has(h.symbol), futuresUnread: h.futuresUnread });
   const pending = [];                    // this run's alerts: one push for all of them (push-batch.mjs)
   const bases = new Map();
   const byConfig = {};
@@ -383,12 +341,12 @@ async function main() {
     let hits = (byConfig[cfg.id] || []).filter((h) => !alreadyPushed.has(surgeBarKey(h.symbol, h.features.at)));
     const gate = mayNotify(cfg, records[cfg.id]);
     if (cfg.id === 'exhaustion_calibrated') {
-      hits = hits.filter((h) => !e20Syms.has(h.symbol) && (watch.has(h.symbol) || h.features.volZ >= CALIBRATED_BROADCAST_VOLZ));
+      hits = hits.filter((h) => !e20Syms.has(h.symbol) && (mine(h.symbol) || h.features.volZ >= CALIBRATED_BROADCAST_VOLZ));
     }
     console.log(`  ${cfg.id.padEnd(21)} ${String((byConfig[cfg.id] || []).length).padStart(3)} hit(s), ${String(hits.length).padStart(3)} eligible  ${gate.allowed ? 'NOTIFY' : 'silent'} — ${gate.why}`);
     if (!gate.allowed || !hits.length) continue;
     // Coins you hold first, then the most extreme print.
-    const key = (h) => (watch.has(h.symbol) ? 1e9 : 0) + (cfg.id === 'exhaustion_calibrated' ? (h.features.volZ ?? 0) : h.features.ratio);
+    const key = (h) => (held.has(h.symbol) ? 2e9 : watch.has(h.symbol) ? 1e9 : 0) + (cfg.id === 'exhaustion_calibrated' ? (h.features.volZ ?? 0) : h.features.ratio);
     // The cap never drops one meant for the phone behind ones that stay on the page.
     const room = Math.max(0, MAX_ALERTS - pending.length);
     const top = hits.sort((a, b) => key(b) - key(a)).filter((h, i) => i < room || rings(cfg, h));
@@ -404,18 +362,18 @@ async function main() {
           + `${h.features.tradeRatio != null ? ` on ${h.features.tradeRatio.toFixed(1)}x the trades` : ''}`
           + `; the ${hourLabel(h.features.at)} closed ${formatPct(h.features.barPct)} (open to close).\n\n`
           + `Read: strength ahead over ~${cfg.horizonHours}h. ${cfg.note}\n\nBasis: ${gate.why}. Not financial advice.`;
-      const held = watch.has(h.symbol);
+      const own = held.has(h.symbol);
       // A large coin's print is a caution, not a sell warning: the evidence on
       // coins that size is weak (exhaustionAlertBody says so and why).
       const caution = exhaustion && tierOf(h.features.liquidity30d, h.features.marketCap) === 'major';
       const last = bars && bars.length ? bars[bars.length - 1].close : null;
-      const role = exhaustion ? (caution ? 'caution (large coin)' : held ? 'SELL WARNING, you hold it' : 'warning') : `strength ahead ~${cfg.horizonHours}h`;
+      const role = exhaustion ? (caution ? 'caution (large coin)' : own ? 'SELL WARNING, you hold it' : 'warning') : `strength ahead ~${cfg.horizonHours}h`;
       pending.push({
         symbol: h.symbol, cfg, h,
         line: `${h.symbol}${last ? ` ${formatPrice(last)}` : ''}: ${cfg.label.toLowerCase()}, ${h.strength ? `${strengthShort(h.strength)}, ` : ''}${role}. The ${hourLabel(h.features.at)} closed ${formatPct(h.features.barPct)}`
           + `${Number.isFinite(h.features.volZ) ? ` on volume ${h.features.volZ.toFixed(1)} sd above its 30-day norm` : ''} (${h.features.ratio.toFixed(1)}x its 48h median).`,
         push: {
-          title: `${h.symbol}: ${exhaustion ? (caution ? 'caution, ' : held ? 'sell warning, ' : '') + cfg.label.toLowerCase() : cfg.label}${h.strength ? `, ${strengthLabel(h.strength)}` : ''}`,
+          title: `${h.symbol}: ${exhaustion ? (caution ? 'caution, ' : own ? 'sell warning, ' : '') + cfg.label.toLowerCase() : cfg.label}${h.strength ? `, ${strengthLabel(h.strength)}` : ''}`,
           message,
           priority: exhaustion && !caution ? 'high' : 'default',
           tags: [exhaustion ? 'warning' : 'chart_with_upwards_trend']
@@ -428,9 +386,11 @@ async function main() {
   const quiet = pending.filter((p) => !loud.includes(p));
   if (quiet.length && !DRY_RUN) await markQuiet(quiet, { env, query: d1 });
   console.log(`phone: ${loud.length} sent on, ${quiet.length} kept to the page (${quiet.map((p) => `${p.h.symbol} ${p.h.strength ? `${p.h.strength.score}/${p.h.strength.max}` : 'no strength'}`).join(', ') || 'none'})`);
+  // One push, or more when one message cannot carry every coin: a coin is marked
+  // sent only when the push that names it was accepted.
   if (loud.length) {
     const exhaustionOnly = loud.every(p => p.cfg.dir === -1);
-    const push = combinePushes(loud, {
+    const batches = batchPushes(loud, {
       noun: exhaustionOnly ? 'Volume exhaustion' : 'Volume signals',
       footer: [
         exhaustionOnly ? 'Read: weakness ahead over about a day on mid-size and thin coins; on the largest coins only a caution. Every print is listed under Recent exhaustion prints on the signals page.' : '',
@@ -445,7 +405,7 @@ async function main() {
         'Not financial advice.'
       ].filter(Boolean).join('\n')
     });
-    sent = await deliverSurgeBatch(loud, push, { notify, env, query: d1 });
+    for (const { push, items } of batches) sent += await deliverSurgeBatch(items, push, { notify, env, query: d1 });
   }
 
   // One hour after each pushed exhaustion alert: what the first hour did and what

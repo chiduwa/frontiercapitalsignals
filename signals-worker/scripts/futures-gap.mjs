@@ -33,8 +33,9 @@ export function closedGap(rows, hourMs) {
 }
 
 // Some perpetuals are quoted per 1,000 or 1,000,000 coins (1000PEPE for PEPE). The gap is a fraction either way.
+export const CONTRACT_PREFIXES = Object.freeze(['', '1000', '1000000', '1M']);
 export function futuresGapFor(gaps, symbol) {
-  for (const pre of ['', '1000', '1000000', '1M']) {
+  for (const pre of CONTRACT_PREFIXES) {
     const v = gaps?.[pre + symbol];
     if (Number.isFinite(v)) return v;
   }

@@ -2646,7 +2646,7 @@ export function surgeNotifyGate(cfg, excess) {
   const pct = (x) => `${x >= 0 ? '+' : ''}${x.toFixed(2)}%`;
   const enough = excess && excess.casts >= SURGE_MIN_BASELINE_CASTS && excess.days >= SURGE_MIN_BASELINE_DAYS
     && Number.isFinite(excess.t);
-  const record = enough ? `${pct(excess.meanExcessPct)} per cast vs the same-window market (t=${excess.t.toFixed(2)}, ${excess.days} days, ${excess.casts} casts, each counted at most ±${SURGE_EXCESS_CAP_PCT}%)` : null;
+  const record = enough ? `${pct(excess.meanExcessPct)} vs the same-window market, averaged by day (t=${excess.t.toFixed(2)}, ${excess.days} days, ${excess.casts} casts, each counted at most ±${SURGE_EXCESS_CAP_PCT}%)` : null;
   if (cfg.proven) {
     if (enough && excess.t <= -SURGE_EXCESS_T) return { allowed: false, why: `demoted: proven at discovery, but live it trails the market: ${record}` };
     return { allowed: true, why: enough ? `proven at discovery; live: ${record}`
@@ -7694,8 +7694,15 @@ export async function logDayLowAlerts(db, due, nowIso, push = null) {
   const rows = due.filter(d => d.side === 'bottom');
   if (!rows.length) return 0;
   const outboxId = push?.how === 'queued' ? push.id ?? null : null, direct = push?.how === 'sent' ? nowIso : null;
-  await db.batch(rows.map(d => db.prepare(`INSERT OR IGNORE INTO day_low_alerts (alert_date, symbol, stage, sent_at, price, day_low_so_far, forecast_low, day_open, source, day_ratio, hour_ratio, minutes_left, outbox_id, delivered_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, (SELECT sent_at FROM push_outbox WHERE id = ?)))`)
+  // An alert that expired unsent was never heard, so when its signal fires again
+  // the row takes the new price and time. One that was delivered is never touched.
+  await db.batch(rows.map(d => db.prepare(`INSERT INTO day_low_alerts (alert_date, symbol, stage, sent_at, price, day_low_so_far, forecast_low, day_open, source, day_ratio, hour_ratio, minutes_left, outbox_id, delivered_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, (SELECT sent_at FROM push_outbox WHERE id = ?)))
+    ON CONFLICT(alert_date, symbol, stage) DO UPDATE SET sent_at = excluded.sent_at, price = excluded.price, day_low_so_far = excluded.day_low_so_far,
+      forecast_low = excluded.forecast_low, day_open = excluded.day_open, source = excluded.source, day_ratio = excluded.day_ratio, hour_ratio = excluded.hour_ratio,
+      minutes_left = excluded.minutes_left, outbox_id = excluded.outbox_id, delivered_at = excluded.delivered_at
+    WHERE day_low_alerts.delivered_at IS NULL
+      AND EXISTS (SELECT 1 FROM push_outbox p WHERE p.id = day_low_alerts.outbox_id AND p.sent_at IS NULL)`)
     .bind(nowIso.slice(0, 10), d.symbol, d.stage, nowIso, d.price, d.dayLow ?? null, d.level ?? null, d.price / (1 + d.movePct / 100), d.source ?? null,
       Number.isFinite(d.dayRatio) ? d.dayRatio : null, Number.isFinite(d.hourRatio) ? d.hourRatio : null, d.minutesLeft, outboxId, direct, outboxId)));
   return rows.length;
@@ -7704,13 +7711,16 @@ export async function logDayLowAlerts(db, due, nowIso, push = null) {
 // Today's Buy watch claims as D1 remembers them: the alert log (with prices) and the
 // groups waiting in the outbox. The KV note can be lost after a push went out, and the
 // same signal must not then go out again in a group with other coins (Codex review, 2026-12-21).
+// A copy that expired unsent claims nothing: the phone never had it, so the signal may fire again.
 const DAY_ZONE_LOGGED_CLAIMS = { at: ['bottom', 'near-low'], near: ['near-low'], lower: ['lower-low'] };
-export async function storedDayZoneClaims(db, date) {
+export async function storedDayZoneClaims(db, date, nowIso = new Date().toISOString()) {
   const out = {}, prefix = `day-zone|${date}|`;
   try {
-    const { results: logged = [] } = await db.prepare('SELECT symbol, stage, price, sent_at FROM day_low_alerts WHERE alert_date = ?').bind(date).all();
+    const { results: logged = [] } = await db.prepare(`SELECT a.symbol, a.stage, a.price, a.sent_at FROM day_low_alerts a LEFT JOIN push_outbox p ON p.id = a.outbox_id
+      WHERE a.alert_date = ? AND (p.id IS NULL OR a.delivered_at IS NOT NULL OR p.sent_at IS NOT NULL OR p.expires_at > ?)`).bind(date, nowIso).all();
     for (const r of logged) for (const side of DAY_ZONE_LOGGED_CLAIMS[r.stage] || []) out[`${date}|${r.symbol}|${side}`] ||= { price: r.price, at: r.sent_at };
-    const { results: queued = [] } = await db.prepare('SELECT dedupe_key, queued_at FROM push_outbox WHERE dedupe_key >= ? AND dedupe_key < ?').bind(prefix, `day-zone|${date}}`).all();
+    const { results: queued = [] } = await db.prepare(`SELECT dedupe_key, queued_at FROM push_outbox
+      WHERE dedupe_key >= ? AND dedupe_key < ? AND (sent_at IS NOT NULL OR expires_at > ?)`).bind(prefix, `day-zone|${date}}`, nowIso).all();
     for (const r of queued) for (const k of r.dedupe_key.slice(prefix.length).split(',')) if (k) out[k] ||= { at: r.queued_at };
   } catch (error) { console.error('Stored Buy watch claims unavailable:', error.message); }
   return out;
@@ -7726,7 +7736,8 @@ export async function dispatchDayZoneAlerts(env, cached, live, nowIso, loadQuote
   try {
     const raw = await env.FCS_CACHE.get(DAY_ZONE_ALERT_STATE_KEY);
     const state = raw ? JSON.parse(raw).fired : {};
-    fired = Object.fromEntries(Object.entries(state).filter(([k]) => k.startsWith(zones.date + '|')));
+    // A queued copy claims its signal only until it expires; if the host did send it, D1 says so below.
+    fired = Object.fromEntries(Object.entries(state).filter(([k, v]) => k.startsWith(zones.date + '|') && !(v?.until <= nowIso)));
   } catch (error) {
     console.error('Unable to read day-zone alert state:', error.message);
     return 0;
@@ -7734,7 +7745,7 @@ export async function dispatchDayZoneAlerts(env, cached, live, nowIso, loadQuote
   let due = evaluate(fired);
   if (!due.length) return 0;
   if (env.FCS_DB) {
-    fired = { ...(await storedDayZoneClaims(env.FCS_DB, zones.date)), ...fired };
+    fired = { ...(await storedDayZoneClaims(env.FCS_DB, zones.date, nowIso)), ...fired };
     due = evaluate(fired);
     if (!due.length) return 0;
   }
@@ -7751,11 +7762,13 @@ export async function dispatchDayZoneAlerts(env, cached, live, nowIso, loadQuote
   catch (error) { console.error('Buy watch outlook unavailable:', error.message); }
   const n = dayZoneNotification(due, record, outlook);
   const pushed = await sendPush(env, { ...n, click: 'https://frontiercapitalsignals.com/signals/' }, nowIso,
-    { key: `day-zone|${zones.date}|${due.flatMap(d => d.claims).sort().join(',')}` });
+    { key: `day-zone|${zones.date}|${due.flatMap(d => d.claims).sort().join(',')}`,
+      expiresAt: new Date(Date.parse(`${zones.date}T00:00:00Z`) + ZONE_DAY_MS).toISOString() });   // "the low for the day" means nothing after midnight
   if (!pushed) return 0;
   // Retry only while the *current* quote still qualifies. If the receiver
   // accepted but the acknowledgement or KV write was lost, a duplicate is possible.
-  for (const d of due) for (const k of d.claims) fired[k] = { price: d.price, at: nowIso };
+  const until = pushed.how === 'queued' ? new Date(Date.parse(nowIso) + PUSH_QUEUE_TTL_MS).toISOString() : undefined;
+  for (const d of due) for (const k of d.claims) fired[k] = { price: d.price, at: nowIso, until };
   try {
     await env.FCS_CACHE.put(DAY_ZONE_ALERT_STATE_KEY, JSON.stringify({ fired }), { expirationTtl: DAY_ZONE_ALERT_TTL_SECONDS });
   } catch (error) { console.error('Unable to persist accepted day-zone push:', error.message); }
@@ -10068,7 +10081,7 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
       +PANEL_END;
     var cfgRows=(x.configs||[]).map(function(c){
       var line=(num(c.excessPct)&&c.days)
-        ?(c.excessPct>=0?'coins then trailed the market by ':'coins then beat the market by ')+Math.abs(c.excessPct).toFixed(2)+'% per warning over 24h (t='+(num(c.excessT)?c.excessT.toFixed(2):'n/a')+', '+c.days+' days, '+(c.casts||0)+' scored)'
+        ?(c.excessPct>=0?'coins then trailed the market by ':'coins then beat the market by ')+Math.abs(c.excessPct).toFixed(2)+'% over 24h, averaged by day with one coin counted at most 20% (t='+(num(c.excessT)?c.excessT.toFixed(2):'n/a')+', '+c.days+' days, '+(c.casts||0)+' scored)'
         :'live record still collecting';
       return '<li><b>'+esc(c.label)+'</b>: '+line+(c.notifying?'':' &middot; <span class="amber-t">silent</span>')+'</li>';
     }).join('');

@@ -41,7 +41,7 @@
 //
 // The lane publishes nothing on its own. Forecasts are logged, matured, folded
 // into decile evidence, and only then may the gate expose them.
-import { d1, d1Batch, chunk } from './d1-client.mjs';
+import { d1, d1Batch, chunk, readBySymbol } from './d1-client.mjs';
 import { loadBarQuarantine } from './bar-quarantine.mjs';
 import {
   buildDerivLookup, buildSupplyLookup, buildLiquidityLookup, buildContextSeries
@@ -856,22 +856,26 @@ export async function loadDecileEvidence(env) {
 export async function loadFundamentalsPanel(env, assetClass, barsBySymbol) {
   if (assetClass !== 'crypto') return null;
   try {
-    const [deriv, supply, supplyDaily, liquidity, chain, network] = await Promise.all([
-      d1(env, `SELECT symbol, date, oi_usd_close, oi_usd_mean, oi_usd_high, oi_usd_low,
+    // Read coin by coin: the derivatives table alone (262,000 rows of ten
+    // columns) passed D1's 50 MB answer limit in early November 2026, and from
+    // then on every refit quietly used prices only.
+    const coins = [...barsBySymbol.keys()];
+    const deriv = await readBySymbol(env, `SELECT symbol, date, oi_usd_close, oi_usd_mean, oi_usd_high, oi_usd_low,
                  toptrader_account_ls, toptrader_position_ls, all_account_ls, taker_buy_sell_ratio
-               FROM derivatives_daily ORDER BY symbol, date`),
-      d1(env, `SELECT symbol, date, circulating_supply, total_supply, max_supply
-               FROM asset_supply_snapshot_daily ORDER BY symbol, date`),
-      // The DIFFERENCED float series. asset_supply_snapshot_daily above began
-      // accumulating on 2026-09-12 and held a single date, so every supply
-      // feature fitted zero betas until this second read was added; the year of
-      // history that the market_chart backfill paid a CoinGecko rate-limit
-      // penalty to collect was simply never opened. buildSupplyLookup keeps the
-      // two sources apart rather than splicing them — see its docs.
-      d1(env, `SELECT symbol, date, circulating_supply
-               FROM asset_supply_daily WHERE circulating_supply > 0 ORDER BY symbol, date`),
-      d1(env, `SELECT symbol, date, depth_1pct_usd, book_imbalance_1pct, book_imbalance_5pct
-               FROM asset_liquidity_daily ORDER BY symbol, date`),
+               FROM derivatives_daily WHERE symbol IN ({symbols}) ORDER BY symbol, date`, coins);
+    const supply = await readBySymbol(env, `SELECT symbol, date, circulating_supply, total_supply, max_supply
+               FROM asset_supply_snapshot_daily WHERE symbol IN ({symbols}) ORDER BY symbol, date`, coins, { size: 80 });
+    // The DIFFERENCED float series. asset_supply_snapshot_daily above began
+    // accumulating on 2026-09-12 and held a single date, so every supply
+    // feature fitted zero betas until this second read was added; the year of
+    // history that the market_chart backfill paid a CoinGecko rate-limit
+    // penalty to collect was simply never opened. buildSupplyLookup keeps the
+    // two sources apart rather than splicing them — see its docs.
+    const supplyDaily = await readBySymbol(env, `SELECT symbol, date, circulating_supply
+               FROM asset_supply_daily WHERE symbol IN ({symbols}) AND circulating_supply > 0 ORDER BY symbol, date`, coins, { size: 80 });
+    const liquidity = await readBySymbol(env, `SELECT symbol, date, depth_1pct_usd, book_imbalance_1pct, book_imbalance_5pct
+               FROM asset_liquidity_daily WHERE symbol IN ({symbols}) ORDER BY symbol, date`, coins, { size: 80 });
+    const [chain, network] = await Promise.all([
       d1(env, 'SELECT chain, date, metric, value FROM chain_metrics_daily'),
       d1(env, 'SELECT network, date, hashrate, difficulty, miners_revenue_usd, transactions FROM network_cost_daily')
     ]);

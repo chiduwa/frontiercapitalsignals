@@ -29,6 +29,7 @@ Asked for by Kwame on 2026-12-20: "put systems/measures in place to ensure that 
    | site | build and price age, prices against the exchanges, age of the relayed prices, pushes that never reached the phone | 3 h, 20 min, 2%, 5 min, none |
    | history | 10 days of stored daily closes against Binance, once a day | 1%, stored by 12:00 UTC |
    | recorder | liquidation recorder connected, saving and losing nothing; open interest still stored | 30 min |
+   | records | the daily refresh finished every part; the weekly price and score check ran; volume warnings are being scored; open interest is stored for every followed coin; once an hour | 40 h, 9 days, 10% open, 30 min |
 
    A problem is pushed when seen twice, again after a day, and once more when fixed. One that comes and goes is pushed at most every 6 hours, or hourly when money depends on it. Trade jobs and wrong exchange prices are sent as high priority. `DATA_WATCH_PUSH=off` silences it, and what was found while silent is pushed when it is switched back on.
 
@@ -36,6 +37,8 @@ Asked for by Kwame on 2026-12-20: "put systems/measures in place to ensure that 
 3. **Who watches the watch.** Each look writes one row to D1 (`data_health`). The hourly build publishes its time and status (no details, the payload is public) as `payload.dataHealth`, and `health-check.mjs` fails (`data-watch-alive`) if the row is over 45 minutes old, or from 2026-12-21 06:00 UTC if there is none. The watch in turn checks the site.
 4. **Model inputs** (`health-check.mjs`). Warns when the tournament, day zones or hourly levels were built on old data, cover too few coins or are missing, and when under 80% of live prices are live.
 5. **Database load** (`scripts/microstructure.mjs`). Windows are still collected every 15 minutes. The full re-test of 831,592 stored rows runs every 6 hours instead of every time. The time is kept only when a whole pass finishes, so a failed one is repeated on the next run.
+
+6. **Jobs that say what failed** (2026-12-21). The daily refresh carries on when one part fails, and it reported success for six weeks while the best-hour table and the fundamentals half of the cross-section failed every day: one read had outgrown D1's 50 MB answer limit. Both are now read a few coins at a time (`readBySymbol` in `d1-client.mjs`), and the refresh leaves a `data_health` row naming every failed part, which the records group reports.
 
 ## What it does not do
 

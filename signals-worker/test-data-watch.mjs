@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { RELAY_COINS } from './scripts/quote-relay.mjs';
 import { FAVORITE_SYMBOLS } from './worker.js';
-import { observeRelayFinish, ALWAYS_SHOWN, COINS, DW, JOBS, UNWATCHED, advance, checkBars, compareSources, formatPush, historyProblems, jobProblems, lastRecorderLine, loadDataHealth, marketRef, parseUnits, recorderProblem, runDataWatch, siteProblems, systemdTime } from './scripts/data-watch.mjs';
+import { observeRelayFinish, ALWAYS_SHOWN, COINS, DW, JOBS, UNWATCHED, advance, checkBars, compareSources, formatPush, historyProblems, jobProblems, lastRecorderLine, loadDataHealth, marketRef, parseUnits, recorderProblem, runDataWatch, siteProblems, systemdTime, recordProblems } from './scripts/data-watch.mjs';
+import { FOLLOWED } from './push-policy.js';
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR, NOW = Date.parse('2026-12-20T17:49:45Z');
 const stamp = (t) => `Sun ${new Date(t).toISOString().slice(0, 19).replace('T', ' ')} UTC`;
@@ -169,6 +170,7 @@ function database(close = 100) {
   db.exec(readFileSync(new URL('./migrations/0066_data_health.sql', import.meta.url), 'utf8'));
   db.exec('CREATE TABLE asset_daily_bars (symbol TEXT, date TEXT, close REAL, PRIMARY KEY (symbol, date))');
   db.exec('CREATE TABLE oi_tick (symbol TEXT, ts INTEGER)');
+  db.exec('CREATE TABLE surge_signal_log (cast_at TEXT, horizon_hours INTEGER, outcome TEXT)');
   db.exec(readFileSync(new URL('./migrations/0067_live_quotes.sql', import.meta.url), 'utf8'));
   db.exec(readFileSync(new URL('./migrations/0068_push_outbox.sql', import.meta.url), 'utf8'));
   for (const c of COINS) for (let i = 1; i <= 14; i++) db.prepare('INSERT INTO asset_daily_bars VALUES (?,?,?)').run(c, new Date(NOW + DAY - i * DAY).toISOString().slice(0, 10), close);
@@ -184,7 +186,7 @@ async function series(opts, looks, step = 10 * MIN) {
     for (const n of o.noRelay ? [] : ['spot-quotes', 'spot-bars']) d.db.prepare('INSERT OR REPLACE INTO live_quotes VALUES (?, ?, ?)').run(n, new Date(now - (o.relayAge || 30_000)).toISOString(), JSON.stringify(body[n]));
     d.db.exec('DELETE FROM push_outbox');
     for (const m of o.pushes || []) d.db.prepare("INSERT INTO push_outbox (queued_at, expires_at, body) VALUES (?, '', '{}')").run(new Date(now - m * MIN).toISOString());
-    d.db.exec('DELETE FROM oi_tick'); d.db.prepare('INSERT INTO oi_tick VALUES (?,?)').run('BTC', now - (o.oiAge || MIN));
+    d.db.exec('DELETE FROM oi_tick'); for (const c of FOLLOWED) if (!(o.oiMissing || []).includes(c)) d.db.prepare('INSERT INTO oi_tick VALUES (?,?)').run(c, now - (o.oiAge || MIN));
     const units = Object.fromEntries(Object.keys(JOBS).map((j) => [j, unit({ ExecMainExitTimestamp: stamp(now - MIN), ...(o.units?.[j] || {}) })]));
     const at = now;
     out.push(await runDataWatch({ fetchJson: world({ ...o, now: () => at }), readUnits: async () => { if (o.noUnits) throw new Error('no bus'); return units; },
@@ -200,7 +202,7 @@ test('a healthy world is silent, runs every group and leaves a heartbeat the bui
   assert.equal(out[0].row.checks.candles.read, 28); assert.equal(out[0].row.checks.history.coins, 14); assert.equal(out[0].state.historyDay, '2026-12-19');
   const h = await loadDataHealth((sql) => d.query(sql));
   assert.deepEqual(h, { checkedAt: out.at(-1).row.checkedAt, status: 'ok' }, 'the public payload never names a job or a feed');
-  assert.equal(JSON.parse(d.db.prepare('SELECT detail_json FROM data_health').get().detail_json).checks.exchanges.compared, 14);
+  assert.equal(JSON.parse(d.db.prepare("SELECT detail_json FROM data_health WHERE source = 'host'").get().detail_json).checks.exchanges.compared, 14);
   assert.equal((await loadDataHealth(async () => [])).status, 'awaiting-first-run');
 });
 
@@ -334,6 +336,20 @@ test('an unsent push is tried again, and a dead database does not stop the check
   assert.equal(sent.length, 1);
   const { out, sent: s2 } = await series({ noD1: true, siteAge: 70 * MIN }, 2);
   assert.equal(s2.length, 1); assert.match(s2[0].message, /70 minutes old/); assert.match(out[0].notes.join(), /heartbeat: D1 down/);
+});
+
+test('records: a failed part, a report that stopped, unscored calls and a followed coin without open interest are each named', async () => {
+  const at = Date.parse('2026-12-28T12:00:00Z'), ago = (h) => new Date(at - h * HOUR).toISOString();
+  const report = (source, h, status = 'ok', d = {}) => ({ source, checked_at: ago(h), status, detail_json: JSON.stringify(d) });
+  const fine = { total: 300, open: 3 }, keys = (x) => recordProblems(x, at).map((p) => p.key);
+  assert.deepEqual(keys({ reports: [report('daily-refresh', 30), report('score-audit', 24 * 8)], calls: fine }), []);
+  const bad = recordProblems({ reports: [report('daily-refresh', 5, 'failed', { failed: ['best hours', 'swing times'] }), report('score-audit', 24 * 10)], calls: { total: 300, open: 40 } }, at);
+  assert.deepEqual(bad.map((p) => p.key), ['records:daily-refresh', 'records:score-audit-late', 'records:scoring']);
+  assert.match(bad[0].text, /failed: best hours and swing times|failed: best hours, swing times/); assert.match(bad[2].text, /40 of 300/);
+  assert.deepEqual(keys({ reports: [], calls: fine }), ['records:daily-refresh-late', 'records:score-audit-late']);
+  assert.deepEqual(recordProblems({ reports: [], calls: fine }, Date.parse('2026-12-22T00:00:00Z')), [], 'not before the reports exist');
+  const { sent } = await series({ at: (i) => ({ oiMissing: i < 3 ? ['NEAR'] : [] }) }, 6);
+  assert.equal(sent.length, 2); assert.match(sent[0].message, /No open interest is being stored for NEAR/); assert.match(sent[1].title, /fixed/);
 });
 
 test('messages stay plain, short and under the phone limit', () => {

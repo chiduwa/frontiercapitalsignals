@@ -136,6 +136,46 @@ the point.
   UTC. It tests first, applies, and keeps its report as an artifact for 90
   days.
 
+- **The scores too** (2026-12-21). Repairing a price did not repair the
+  forecast scores already built from it. On 2026-12-21, 14,936 of 351,658
+  crypto scores (4.25%, mostly SKY, BEAM, ID, EDGE and HOT) rested on a price
+  the archive no longer holds or on another coin's. HOT's typical day read
+  15.9% instead of 3.5%. `scripts/outcome-audit.mjs` now runs in the same
+  weekly job, after the prices.
+
+## How a score is judged
+
+- A replayed score was entered at the archived close itself. If either close
+  has moved more than 5% since, the score goes.
+- A live score needs both prices near the coin's own low to high range for that
+  day or the day on either side (35% of room, or three times where the archive
+  has only closes).
+- A score from before the ticker belonged to this coin goes.
+- No candle for one of the days means no verdict. A large move is never a
+  reason by itself.
+- Everything scored on the same run (each technique, pair and range) goes with
+  it, and the summary tables are rebuilt.
+- A run that would remove more than 0.5% of scores stops, changes nothing and
+  reports a failure. Look at the archive first; `max_share` on a manual run
+  raises the limit.
+
+The rows are copied whole into `forecast_outcomes_removed` before they are
+deleted. To put a run back:
+
+```sql
+INSERT OR IGNORE INTO forecast_outcomes (id, run_at, asset_class, symbol, horizon_minutes, series_kind, series_key, dir, actual_dir, correct, score,
+  regime, return_pct, target_at, observed_at, entry_price, exit_price, path_high_pct, path_low_pct, minutes_to_high, minutes_to_low, model_version,
+  label_version, evaluated_at, aggregated, provenance)
+SELECT id, row_json ->> 'run_at', row_json ->> 'asset_class', row_json ->> 'symbol', row_json ->> 'horizon_minutes', row_json ->> 'series_kind',
+  row_json ->> 'series_key', row_json ->> 'dir', row_json ->> 'actual_dir', row_json ->> 'correct', row_json ->> 'score', row_json ->> 'regime',
+  row_json ->> 'return_pct', row_json ->> 'target_at', row_json ->> 'observed_at', row_json ->> 'entry_price', row_json ->> 'exit_price',
+  row_json ->> 'path_high_pct', row_json ->> 'path_low_pct', row_json ->> 'minutes_to_high', row_json ->> 'minutes_to_low',
+  row_json ->> 'model_version', row_json ->> 'label_version', row_json ->> 'evaluated_at', row_json ->> 'aggregated', row_json ->> 'provenance'
+FROM forecast_outcomes_removed WHERE removed_at = '<removed_at>' AND row_json ->> 'symbol' = '<coin>';
+```
+
+Then run `refreshRollups()` (the nightly replay does it whenever it adds rows).
+
 ## What is left
 
 - **Readers that ignore the quarantine** still see the marked early history:

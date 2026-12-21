@@ -308,10 +308,10 @@ export function formatDigest(results, tally, nowMs, P = PROTOCOL) {
 
 // The phone's once-a-day version (push-policy.js): one line a coin, 24 hours only.
 export function formatDaily(results, tally, nowMs) {
-  const rows = [], left = [];
+  const rows = [], left = [], missing = [];
   for (const r of results) {
     const f = r.horizons?.[24];
-    if (r.error || !f) left.push(label(r.asset));
+    if (r.error || !f) missing.push(label(r.asset));
     else if (!f.reliable) left.push(label(r.asset));
     else rows.push(`${label(r.asset)} ${fmtPrice(r.price)}: ${fmtPrice(f.lo, r.price)} to ${fmtPrice(f.hi, r.price)}`);
   }
@@ -320,6 +320,7 @@ export function formatDaily(results, tally, nowMs) {
     rows.length ? 'Where the price should be 24 hours from now, about 8 times in 10:' : 'No coin has a range that has held well enough lately.',
     ...rows,
     left.length ? `Left out, their ranges missed too often lately: ${left.join(', ')}.` : '',
+    missing.length ? `No range, the price data was not there: ${missing.join(', ')}.` : '',
     t?.total ? `Record: ${t.held} of ${t.total} held.` : '',
     'This does not say up or down.'
   ].filter(Boolean).join('\n') };
@@ -406,7 +407,7 @@ export async function runWatch({ fetchJson, readSupply, post, dataDir, now = Dat
   const latestT = Math.max(...results.filter((r) => finite(r.t)).map((r) => r.t));
   const hourUtc = new Date(latestT).getUTCHours();
   const due = finite(latestT) && P.digest_hours.includes(hourUtc);
-  let pushed = false, digest = null;
+  let pushed = false, digest = null, issued = null;
   if ((due || forceDigest) && finite(latestT) && mem.lastDigestT !== latestT) {
     digest = formatDigest(slim, tally, latestT, P);
     const newSent = [];
@@ -415,17 +416,28 @@ export async function runWatch({ fetchJson, readSupply, post, dataDir, now = Dat
       if (f?.reliable) newSent.push({ asset: r.asset, H, t: r.t, model: f.model, price: r.price, lo: f.lo, hi: f.hi,
         ...(r.asset === MARKET ? { basket: Object.fromEntries(full.map((s) => [s, supply[s]])) } : {}) });
     }
-    // phoneHours: ranges are still issued and scored at every digest hour, the phone gets the short daily one.
+    // Issued means scored, whatever happens to the phone. A record that only
+    // held the ranges ntfy accepted would leave out the hours it was down.
+    // Without a sender this is a preview, which issues nothing.
+    if (post) { keep.push(...newSent); mem.lastDigestT = latestT; }
+    // phoneHours: the phone gets the short daily one, at those hours only.
     const loud = forceDigest || !phoneHours || phoneHours.includes(hourUtc);
-    const quiet = Boolean(post) && !loud;
-    if (post && loud) {
-      try { await post(phoneHours ? formatDaily(slim, tally, latestT) : digest); pushed = true; } catch (e) { log(`range-watch push failed: ${e.message || e}`); }
-    }
-    if (pushed || quiet || !post) {
-      if (pushed || quiet) { keep.push(...newSent); mem.lastDigestT = latestT; }
-      appendFileSync(monthFile(dataDir, 'digests', now), JSON.stringify({ at: new Date(now).toISOString(), t: latestT, pushed, ...digest, sent: pushed || quiet ? newSent : [] }) + '\n');
+    if (post && loud) mem.owed = { ...(phoneHours ? formatDaily(slim, tally, latestT) : digest), t: latestT };
+    issued = post ? newSent : [];
+  }
+  // A refused note is tried again on the next two hourly runs, then dropped:
+  // its ranges end at a fixed hour, so a late copy is still true but less useful.
+  if (post && mem.owed) {
+    const late = now - mem.owed.t >= HOUR;
+    if (now - mem.owed.t >= 3 * HOUR) { log('range-watch: the note could not be delivered, dropped'); mem.owed = null; }
+    else {
+      try {
+        await post({ title: mem.owed.title, message: late ? `${mem.owed.message}\n(Delayed: made at ${new Date(mem.owed.t).toISOString().slice(11, 16)} UTC.)` : mem.owed.message });
+        pushed = true; mem.owed = null;
+      } catch (e) { log(`range-watch push failed: ${e.message || e}`); }
     }
   }
+  if (digest) appendFileSync(monthFile(dataDir, 'digests', now), JSON.stringify({ at: new Date(now).toISOString(), t: latestT, pushed, ...digest, sent: issued }) + '\n');
   mem.sent = keep; mem.tally = tally;
   saveMem(dataDir, mem);
 

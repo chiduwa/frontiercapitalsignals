@@ -24,6 +24,7 @@ import { execFile } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { RELAY_COINS } from './quote-relay.mjs';
+import { FOLLOWED } from '../push-policy.js';
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const isoDay = (t) => new Date(t).toISOString().slice(0, 10);
@@ -55,6 +56,11 @@ export const DW = Object.freeze({
   recorderMinutes: 15,
   recorderQuietMinutes: 30, // some coin is liquidated every few minutes; the collector itself reconnects after 10
   openInterestMinutes: 30,
+  dailyRefreshHours: 40,  // the daily job; GitHub can start it many hours late
+  scoreAuditDays: 9,      // the weekly check of prices and scores
+  scoringGraceHours: 6,   // a 24-hour call is scored within an hour of its close
+  unscoredShare: 0.1,     // ...and a coin may leave the scan, so a few may stay open
+  recordsFrom: '2026-12-23', // before this the two reports below may not exist yet
   groupMs: 75_000,        // no group of checks may hold up the rest
 });
 
@@ -286,6 +292,25 @@ export function formatPush({ news, again, fixed }, now) {
   };
 }
 
+// Are the records behind the models being kept? reports: data_health rows left by jobs that run elsewhere; calls: the volume
+// calls whose window has closed, in all and still unscored. Each report names what failed, in plain words.
+export function recordProblems({ reports, calls }, now) {
+  const by = Object.fromEntries(reports.map((r) => [r.source, r])), out = [];
+  const detail = (r) => { try { return JSON.parse(r.detail_json); } catch { return {}; } };
+  const due = now >= Date.parse(DW.recordsFrom);
+  for (const [source, name, hours] of [['daily-refresh', 'The daily refresh of the model tables', DW.dailyRefreshHours], ['score-audit', 'The weekly check that prices and scores belong to the right coin', DW.scoreAuditDays * 24]]) {
+    const r = by[source], age = r ? (now - Date.parse(r.checked_at)) / HOUR : NaN;
+    if (!r && !due) continue;
+    if (!(age >= -0.1 && age <= hours)) out.push({ key: `records:${source}-late`, text: `${name} ${r ? `last ran ${span(age * 60)} ago` : 'has never reported'}.` });
+    else if (r.status !== 'ok') {
+      const d = detail(r), parts = Array.isArray(d.failed) && d.failed.length ? `: ${listed(d.failed)}` : d.error ? `: ${String(d.error).slice(0, 120)}` : '';
+      out.push({ key: `records:${source}`, text: `${name} failed${parts}. Those numbers are old until it is fixed.` });
+    }
+  }
+  if (calls.total >= 20 && calls.open / calls.total > DW.unscoredShare) out.push({ key: 'records:scoring', text: `${calls.open} of ${calls.total} volume warnings from the last days were never scored. Their track record is not being kept.` });
+  return out;
+}
+
 // ---- one look ---------------------------------------------------------------------------------------
 
 const readJson = (p, d) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return d; } };
@@ -442,6 +467,27 @@ export async function runDataWatch({ fetchJson, readUnits, query, post, dataDir,
     if (at != null) {
       checks.openInterest = { minutes: finite(age) ? Math.round(age) : null };
       judge('recorder:open-interest', !recentAge(age, DW.openInterestMinutes), `No open interest has been stored for ${age > 0 ? span(age) : 'an unknown time'}. Flush and squeeze alerts read it.`);
+    }
+  }
+  if (query && (st.recordsHour !== hour || open('records'))) {
+    const got = await attempt('records', async () => {
+      const [reports, [calls], ticks] = await Promise.all([
+        query("SELECT source, checked_at, status, detail_json FROM data_health WHERE source IN ('daily-refresh', 'score-audit')"),
+        query(`SELECT COUNT(*) AS total, COALESCE(SUM(outcome IS NULL), 0) AS open FROM surge_signal_log
+          WHERE cast_at >= ? AND datetime(cast_at, '+' || (horizon_hours + 1) || ' hours') <= datetime(?)`, [new Date(now - 7 * DAY).toISOString(), new Date(now - DW.scoringGraceHours * HOUR).toISOString()]),
+        query([...FOLLOWED].map((c) => `SELECT '${c}' AS symbol, (SELECT MAX(ts) FROM oi_tick WHERE symbol = '${c}') AS ts`).join(' UNION ALL '))
+      ]);
+      return { reports, calls, ticks };
+    });
+    judge('records:unread', !got, 'The records behind the models could not be read.');
+    if (got) {
+      st.recordsHour = hour;
+      const bad = recordProblems(got, now), named = new Set(bad.map((p) => p.key));
+      for (const key of ['records:daily-refresh', 'records:daily-refresh-late', 'records:score-audit', 'records:score-audit-late', 'records:scoring']) judge(key, named.has(key), bad.find((p) => p.key === key)?.text);
+      const silent = got.ticks.filter((r) => !recentAge((now - Number(r.ts)) / MIN, DW.openInterestMinutes)).map((r) => r.symbol);
+      // All of them silent is the store itself, which recorder:open-interest already reports.
+      judge('records:open-interest', silent.length && silent.length < got.ticks.length, `No open interest is being stored for ${listed(silent)}. Flush alerts on ${silent.length === 1 ? 'it' : 'them'} are blind.`, { coins: silent, checked: got.ticks.map((r) => r.symbol).filter((c) => !silent.includes(c)) });
+      checks.records = { volumeCalls: got.calls.total, unscored: got.calls.open, followedWithoutOpenInterest: silent.length };
     }
   }
   const yesterday = isoDay(now - DAY);

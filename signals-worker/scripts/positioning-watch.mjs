@@ -481,7 +481,9 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
   ];   // overlapping builds can unwind in the same hour: one push
   const pushed = [];
   // Notes whose delivery failed are retried on later runs for PENDING_MAX_MS, then dropped (still in the events ledger).
-  const pending = (mem.pending || []).filter((p) => now - p.created < PENDING_MAX_MS);
+  // Each carries its kind, so a note saved before its alert was muted is dropped, not delivered late (push-policy.js).
+  const allowed = { build: builds, cross: maCross, swing, cycle, story, digest: dailyDigest };
+  const pending = (mem.pending || []).filter((p) => now - p.created < PENDING_MAX_MS && allowed[p.kind] !== false);
   const failed = post && pushMode !== 'off' ? [] : [...pending];
   const send = async (n) => { try { await post(n); return true; } catch (e) { log(`push failed: ${e?.message || e}`); return false; } };
   if (post && pushMode !== 'off') {
@@ -491,33 +493,33 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
     const n = toPush.length === 1 ? toPush[0].n
       : { title: `Positioning: ${toPush.map((x) => x.n.title).join(' | ')}`.slice(0, 180), message: toPush.map((x) => `${x.n.title}\n${x.n.message}`).join('\n\n') };
     if (await send(n)) pushed.push(...toPush.map((x) => x.e));
-    else failed.push({ title: n.title, message: `${n.message}\n(Delayed: first attempt ${iso(now).slice(11, 16)} UTC failed.)`, created: now });
+    else failed.push({ title: n.title, message: `${n.message}\n(Delayed: first attempt ${iso(now).slice(11, 16)} UTC failed.)`, kind: 'build', created: now });
   }
   // a cross is its own push (fact wording, with the tested record); retried like the others if delivery fails
   if (crosses.length && post && pushMode !== 'off') {
     const n = formatCrosses(crosses, next.ma);
     if (await send(n)) pushed.push(...crosses);
-    else failed.push({ title: n.title, message: `${n.message}\n(Delayed: first attempt ${iso(now).slice(11, 16)} UTC failed.)`, created: now });
+    else failed.push({ title: n.title, message: `${n.message}\n(Delayed: first attempt ${iso(now).slice(11, 16)} UTC failed.)`, kind: 'cross', created: now });
   }
   // a swing turn is its own push too (a description of the trend, with the tested record)
   if (swings.length && post && pushMode !== 'off') {
     const n = formatSwings(swings, next.swing);
     if (await send(n)) pushed.push(...swings);
-    else failed.push({ title: n.title, message: `${n.message}\n(Delayed: first attempt ${iso(now).slice(11, 16)} UTC failed.)`, created: now });
+    else failed.push({ title: n.title, message: `${n.message}\n(Delayed: first attempt ${iso(now).slice(11, 16)} UTC failed.)`, kind: 'swing', created: now });
   }
   // long-cycle markers, then the Monday card; each its own push, retried like the others
   if (cycles.length && post && pushMode !== 'off') {
     const n = formatCycleEvents(cycles);
     if (await send(n)) pushed.push(...cycles);
-    else failed.push({ title: n.title, message: `${n.message}\n(Delayed: first attempt ${iso(now).slice(11, 16)} UTC failed.)`, created: now });
+    else failed.push({ title: n.title, message: `${n.message}\n(Delayed: first attempt ${iso(now).slice(11, 16)} UTC failed.)`, kind: 'cycle', created: now });
   }
   if (cycleCard && post && pushMode !== 'off') {
-    if (!(await send(cycleCard))) failed.push({ title: cycleCard.title, message: `${cycleCard.message}\n(Delayed: first attempt ${iso(now).slice(11, 16)} UTC failed.)`, created: now });
+    if (!(await send(cycleCard))) failed.push({ title: cycleCard.title, message: `${cycleCard.message}\n(Delayed: first attempt ${iso(now).slice(11, 16)} UTC failed.)`, kind: 'cycle', created: now });
   }
   // the story: its state is already saved above, so a failed send is retried from pending, never re-composed into a second push
   if (storyRes?.card) {
     const sent = storyRes.push && post && pushMode !== 'off' ? await send({ title: storyRes.card.title, message: storyRes.card.message }) : false;
-    if (storyRes.push && post && pushMode !== 'off' && !sent) failed.push({ title: storyRes.card.title, message: `${storyRes.card.message}\n(Delayed: first attempt ${iso(now).slice(11, 16)} UTC failed.)`, created: now });
+    if (storyRes.push && post && pushMode !== 'off' && !sent) failed.push({ title: storyRes.card.title, message: `${storyRes.card.message}\n(Delayed: first attempt ${iso(now).slice(11, 16)} UTC failed.)`, kind: 'story', created: now });
     appendFileSync(monthFile(dataDir, 'story', now), JSON.stringify({ run_at: iso(now), key: storyRes.card.key, title: storyRes.card.title, message: storyRes.card.message, push: storyRes.push, sent }) + '\n');
   }
   // daily digest: first run of each UTC day, only when something is building
@@ -530,7 +532,7 @@ export async function runWatch({ fetchJson, post, dataDir, now = Date.now(), pus
     const any = breadth[24].SHORT.length + breadth[24].LONG.length + breadth[72].SHORT.length + breadth[72].LONG.length + (extreme ? 1 : 0);
     if (any && dailyDigest && post && pushMode !== 'off') {
       digest = formatDigest(states, breadth, cfg);
-      if (!(await send(digest))) { failed.push({ title: digest.title, message: digest.message, created: now }); digest = { ...digest, error: true }; }
+      if (!(await send(digest))) { failed.push({ title: digest.title, message: digest.message, kind: 'digest', created: now }); digest = { ...digest, error: true }; }
     }
   }
   const runAt = iso(now);

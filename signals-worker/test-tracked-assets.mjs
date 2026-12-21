@@ -9,6 +9,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { FAVORITE_SYMBOLS } from './worker.js';
+import { FOLLOWED } from './push-policy.js';
 import { ALWAYS_TRACKED_OI } from './scripts/oi-sampler.mjs';
 import { ALWAYS_TRACKED } from './scripts/tracked-data-quality.mjs';
 import { TRACKED } from './scripts/tracked-research-data.mjs';
@@ -31,7 +32,9 @@ test('ARB is always tracked', () => {
 });
 
 test('every JS copy of the list equals FAVORITE_SYMBOLS', () => {
-  assert.deepEqual(sorted(ALWAYS_TRACKED_OI), canonical, 'oi-sampler ALWAYS_TRACKED_OI');
+  // The sampler follows the phone's list, which is this one plus the coins he trades that are not on the board's.
+  assert.deepEqual(sorted(ALWAYS_TRACKED_OI), sorted(FOLLOWED), 'oi-sampler ALWAYS_TRACKED_OI');
+  for (const s of canonical) assert.ok(FOLLOWED.has(s), `push-policy FOLLOWED lacks ${s}`);
   assert.deepEqual(sorted(ALWAYS_TRACKED), canonical, 'tracked-data-quality ALWAYS_TRACKED');
   assert.deepEqual(sorted(TRACKED), canonical, 'tracked-research-data TRACKED');
   assert.deepEqual(sorted(Object.keys(CMC_TRACKED_IDS)), canonical, 'market-explanations CMC_TRACKED_IDS');

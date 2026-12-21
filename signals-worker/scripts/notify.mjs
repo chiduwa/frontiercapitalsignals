@@ -10,8 +10,8 @@
 // matching this project's established pattern for an optional,
 // user-provided credential (CMC_API_KEY, CRYPTOPANIC_API_TOKEN).
 import { d1, chunk } from './d1-client.mjs';
-import { summarise, formatSummary, formatPct, formatPrice } from './price-change.mjs';
-import { combinePushes } from './push-batch.mjs';
+import { summarise, changeLadder, formatSummary, formatPct, formatPrice } from './price-change.mjs';
+import { batchPushes } from './push-batch.mjs';
 import { OUTCOME_MODEL_VERSION, OUTCOME_LABEL_VERSION, WEIGHT_INDEPENDENT_MODEL_VERSIONS, loadDirectionBaselines } from './reliability.mjs';
 import { MIN_RELIABILITY_SAMPLES, currentSignalConfidence, noSkillBaseline, skillOverBaseline } from '../worker.js';
 
@@ -336,11 +336,15 @@ export const FALL_EVIDENCE = Object.freeze({
 });
 
 // The odds were measured on falls of 10%+ over exactly six hours. The detector
-// accepts a span of 3 to 7 hours, so the reading is attached only when the
-// six-hour change itself qualifies (Codex review, 2026-12-12).
+// takes the price nearest to six hours back, which can sit up to two hours off,
+// so the reading is attached only when the window really is about six hours
+// (Codex reviews, 2026-12-12 and 2026-12-21).
 export function fallReading(summary, windowHours = 6) {
-  const day = summary?.rungs?.find((r) => r.minutes === 1440);
-  const six = summary?.rungs?.find((r) => r.minutes === 360);
+  // The odds were measured on six-hour falls against the price a day before, so
+  // they are quoted only when both anchors sit close to those times.
+  if (windowHours !== 6) return null;
+  const near = (min, slack) => summary?.rungs?.find((r) => r.minutes === min && Math.abs((r.actualMinutes ?? min) - min) <= slack);
+  const day = near(1440, 60), six = near(360, 30);
   const range = summary?.range;
   if (!day || !Number.isFinite(range?.position)) return null;
   if (!(six?.available !== false && Number.isFinite(six?.pct) && six.pct <= -10)) return null;
@@ -385,20 +389,22 @@ export function fallReading(summary, windowHours = 6) {
 // ("max a day or two old") for this alert family specifically.
 export async function checkAndNotifySuddenMoves(env, nowIso, windowHours = 6, cryptoThresholdPct = 10, stockThresholdPct = 6, marketThresholdPct = 5, { phoneFor = () => true } = {}) {
   if (!env.NTFY_TOPIC) return 0;
-  const cutoff = new Date(new Date(nowIso).getTime() - (windowHours + 1) * 3600 * 1000).toISOString();
+  const nowTs = Date.parse(nowIso), windowMin = windowHours * 60;
+  const cutoff = new Date(nowTs - (windowHours + 1) * 3600 * 1000).toISOString();
   const rows = await d1(env, `SELECT symbol, asset_class, run_at, price FROM asset_price_log WHERE run_at >= ? ORDER BY symbol, run_at`, [cutoff]);
 
   const bySymbol = {};
   for (const r of rows) (bySymbol[r.symbol] ??= { assetClass: r.asset_class, rows: [] }).rows.push(r);
 
-  const moves = []; // { symbol, assetClass, pct }
+  // One pair of prices for everything the alert says: the newest one, and the
+  // one nearest to six hours before it. The oldest price in the window can be
+  // seven hours old, and a coin then fired on a move its own ladder denied.
+  const moves = []; // { symbol, assetClass, pct, atTs }
   for (const [symbol, { assetClass, rows: symRows }] of Object.entries(bySymbol)) {
-    if (symRows.length < 2) continue;
-    const oldest = symRows[0], newest = symRows[symRows.length - 1];
-    if (!oldest.price || !newest.price) continue;
-    const hoursSpan = (new Date(newest.run_at) - new Date(oldest.run_at)) / 3600000;
-    if (hoursSpan < windowHours * 0.5) continue; // not enough real elapsed time in this window yet to trust the move
-    moves.push({ symbol, assetClass, pct: ((newest.price / oldest.price) - 1) * 100 });
+    const atTs = Math.max(...symRows.map((r) => Date.parse(r.run_at)));
+    if (!(nowTs - atTs <= 2 * 3600 * 1000)) continue; // the newest price is old: no reading, rather than a late one
+    const [rung] = changeLadder(symRows, { nowTs: atTs, horizonsMin: [windowMin] });
+    if (rung?.available && Number.isFinite(rung.pct)) moves.push({ symbol, assetClass, pct: rung.pct, atTs });
   }
   if (!moves.length) return 0;
 
@@ -411,13 +417,14 @@ export async function checkAndNotifySuddenMoves(env, nowIso, windowHours = 6, cr
     const medianPct = sortedPct[Math.floor(sortedPct.length / 2)];
     if (Math.abs(medianPct) >= marketThresholdPct) {
       const dir = medianPct > 0 ? 1 : -1;
+      // A refused push must not stop the coins below from being recorded.
       const notified = await notifyOnChange(env, 'marketmove', 'CRYPTO_MARKET', `${dir}@${dateBucket}`, {
         title: dir === 1 ? 'Post-move crypto surge detected' : 'Post-move crypto drop detected',
         message: `Observed after the move: the tracked crypto market's median changed ${formatPct(medianPct)} measured against the price ~${windowHours}h ago (${cryptoMoves.length} assets). This is an anomaly notice, not an advance prediction or entry/exit signal.`,
         priority: 'high',
         tags: [dir === 1 ? 'rocket' : 'chart_with_downwards_trend'],
         click: 'https://frontiercapitalsignals.com/signals/'
-      }, nowIso);
+      }, nowIso).catch((e) => { console.error(`market move push failed, retried next build: ${e.message || e}`); return false; });
       if (notified) sent++;
     }
   }
@@ -431,8 +438,13 @@ export async function checkAndNotifySuddenMoves(env, nowIso, windowHours = 6, cr
     ? await d1(env,
         `SELECT symbol, run_at, price FROM asset_price_log
          WHERE run_at >= ? AND symbol IN (${triggered.map(() => '?').join(',')}) ORDER BY symbol, run_at`,
-        [new Date(new Date(nowIso).getTime() - 25 * 3600 * 1000).toISOString(), ...triggered.map((m) => m.symbol)])
+        [new Date(nowTs - 26 * 3600 * 1000).toISOString(), ...triggered.map((m) => m.symbol)])
     : [];
+  // Two notes per coin: in the feed, and told on the phone. A refused push
+  // leaves only the second one open, so the coin is logged once and told later.
+  const stateRows = triggered.length
+    ? await d1(env, 'SELECT kind, symbol, last_value FROM notification_state WHERE kind IN (?, ?)', ['suddenmove', 'suddenmove-phone']) : [];
+  const noted = new Map(stateRows.map((r) => [`${r.kind}|${r.symbol}`, r.last_value]));
   const seriesBySymbol = {};
   for (const r of ladderRows) (seriesBySymbol[r.symbol] ??= []).push({ ts: Date.parse(r.run_at), price: r.price });
 
@@ -445,17 +457,19 @@ export async function checkAndNotifySuddenMoves(env, nowIso, windowHours = 6, cr
     // last hour was strongly negative and the old single-number alert could not
     // say so. See scripts/price-change.mjs.
     const summary = summarise(seriesBySymbol[m.symbol] || [], {
-      nowTs: new Date(nowIso).getTime(),
-      horizonsMin: [60, 180, windowHours * 60, 1440],
-      rangeWindowMin: windowHours * 60
+      nowTs: m.atTs,
+      horizonsMin: [60, 180, windowMin, 1440],
+      rangeWindowMin: windowMin
     });
     const detail = summary ? `\n\n${formatSummary(summary, { symbol: m.symbol })}` : '';
     const mixed = summary && summary.agreement === 'mixed';
     const fall = dir === -1 && m.assetClass === 'crypto' ? fallReading(summary, windowHours) : null;
     const value = `${dir}@${dateBucket}`;
-    if (!(await isNewNotification(env, 'suddenmove', m.symbol, value))) continue;
+    const logged = noted.get(`suddenmove|${m.symbol}`) === value;
+    const loud = phoneFor(m.symbol) && noted.get(`suddenmove-phone|${m.symbol}`) !== value;
+    if (logged && !loud) continue;
     const ladder = summary ? summary.rungs.map((r) => `${r.label} ${formatPct(r.pct)}`).join(', ') : '';
-    pending.push({ symbol: m.symbol, value, fall,
+    pending.push({ symbol: m.symbol, value, fall, logged, loud,
       line: `${m.symbol} ${formatPct(m.pct)} over ${windowHours}h${fall?.line ? `, ${fall.line}` : ''}`
         + `${summary ? `; ${formatPrice(summary.price)} now (${ladder})` : ''}`,
       push: {
@@ -471,22 +485,24 @@ export async function checkAndNotifySuddenMoves(env, nowIso, windowHours = 6, cr
       click: 'https://frontiercapitalsignals.com/signals/'
     } });
   }
-  // One push for the build's movers (push-batch.mjs); each coin keeps its own
-  // dedup state and its own log row, with its full message.
-  // Coins the reader does not follow (push-policy.js) keep their log row, which feeds /api/feed.
-  const loud = pending.filter((p) => phoneFor(p.symbol));
-  if (loud.length) {
-    const push = combinePushes(loud, {
-      noun: 'Post-move',
-      footer: `Observed after the moves, each against its price ~${windowHours}h ago. `
-        + (loud.some((p) => p.fall) ? `Past falls like these were higher three days later ${Math.round(FALL_EVIDENCE.pump.higher72 * 100)}% of the time when giving back a pump, ${Math.round(FALL_EVIDENCE.day.higher72 * 100)}% when down on the day too, and the price traded below the lowest hourly reading of those six hours within three days ${Math.round(FALL_EVIDENCE.lowerLowAll * 100)}% of the time. ` : '')
-        + 'This does not predict continuation or reversal and is not an entry/exit signal; '
-        + 'check verified news, liquidity, spread, and volume before acting.'
-    });
-    await sendNtfy(env.NTFY_TOPIC, push);
-    sent += loud.length;
+  // The feed first (/api/feed), so no push problem can lose a coin from it.
+  // Coins the reader does not follow (push-policy.js) stop here.
+  for (const p of pending) if (!p.logged) await recordNotification(env, 'suddenmove', p.symbol, p.value, p.push, nowIso);
+  // One push for the build's movers, split only when one message cannot hold
+  // them (push-batch.mjs). A coin counts as told once its own push is accepted.
+  const batches = batchPushes(pending.filter((p) => p.loud), {
+    noun: 'Post-move',
+    footer: `Observed after the moves, each against its price ~${windowHours}h ago. `
+      + (pending.some((p) => p.loud && p.fall) ? `Past falls like these were higher three days later ${Math.round(FALL_EVIDENCE.pump.higher72 * 100)}% of the time when giving back a pump, ${Math.round(FALL_EVIDENCE.day.higher72 * 100)}% when down on the day too, and the price traded below the lowest hourly reading of those six hours within three days ${Math.round(FALL_EVIDENCE.lowerLowAll * 100)}% of the time. ` : '')
+      + 'This does not predict continuation or reversal and is not an entry/exit signal; '
+      + 'check verified news, liquidity, spread, and volume before acting.'
+  });
+  for (const { push, items } of batches) {
+    try { await sendNtfy(env.NTFY_TOPIC, push); }
+    catch (e) { console.error(`post-move push for ${items.map((p) => p.symbol).join(', ')} failed, retried next build while the move holds: ${e.message || e}`); continue; }
+    for (const p of items) await setNotificationState(env, 'suddenmove-phone', p.symbol, p.value, nowIso);
+    sent += items.length;
   }
-  for (const p of pending) await recordNotification(env, 'suddenmove', p.symbol, p.value, p.push, nowIso);
   return sent;
 }
 

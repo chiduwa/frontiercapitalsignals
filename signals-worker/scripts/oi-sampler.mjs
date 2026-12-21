@@ -23,6 +23,7 @@ import { d1, d1Batch, chunk } from './d1-client.mjs';
 import { planEntry } from './flush-entry.mjs';
 import { summarise, formatSummary, formatPct } from './price-change.mjs';
 import { FOLLOWED } from '../push-policy.js';
+import { venueSymbol } from './derivatives-archive.mjs';
 
 // Credentials are resolved when the loop actually runs, NOT at import. The
 // classifier below is the load-bearing logic and it is pure — a test suite
@@ -429,9 +430,18 @@ function shouldAlertUncapped(last, move, nowMs, { cooldownMin, extensionPct }) {
   return { alert: false, reason: `within ${cooldownMin}min cooldown` };
 }
 
-// Always-tracked assets must retain continuous coverage even when they leave
-// the highest-OI ranking. Keep the existing request budget for the default list.
-export const ALWAYS_TRACKED_OI = Object.freeze(['BTC','ETH','SOL','XLM','XRP','HYPE','HBAR','ARB']);
+// Every coin the phone follows keeps continuous coverage even when it leaves
+// the highest-OI ranking. One list (push-policy.js), so the two cannot drift:
+// NEAR was followed here without being guaranteed. Same request budget.
+export const ALWAYS_TRACKED_OI = Object.freeze([...FOLLOWED]);
+
+// Binance quotes some perpetuals per 1,000 or 1,000,000 coins. PEPE held a slot
+// for months while every request for "PEPEUSDT" failed. Ticks are stored per
+// coin (price divided, contracts multiplied); the dollar figure is the same.
+export function contractFor(symbol) {
+  const venue = venueSymbol(symbol), scaled = venue !== `${symbol}USDT`;
+  return { venue, scaled, mult: !scaled ? 1 : venue.startsWith('1000000') || venue.startsWith('1M') ? 1e6 : 1e3 };
+}
 export function selectOiWatchlist(rankedSymbols, limit = 40) {
   const cap = Math.max(ALWAYS_TRACKED_OI.length, Number.isFinite(limit) ? Math.floor(limit) : 40);
   return [...new Set([...ALWAYS_TRACKED_OI, ...rankedSymbols])].slice(0, cap);
@@ -572,7 +582,7 @@ async function main() {
   const triggers = new Map();
   await Promise.all(symbols.map(async (symbol) => {
     try {
-      const k = await fapi('/fapi/v1/klines', { symbol: `${symbol}USDT`, interval: '1h', limit: ALERT_VOL_HOURS + 2 });
+      const k = await fapi('/fapi/v1/klines', { symbol: contractFor(symbol).venue, interval: '1h', limit: ALERT_VOL_HOURS + 2 });
       const nowTs = Date.now();
       const closes = (Array.isArray(k) ? k : []).filter((x) => Number(x[6]) < nowTs).slice(-(ALERT_VOL_HOURS + 1)).map((x) => Number(x[4]));
       triggers.set(symbol, alertTriggerPct(recentSdPct(closes)));
@@ -590,13 +600,14 @@ async function main() {
     const started = Date.now();
     const batch = [];
     await Promise.all(symbols.map(async (symbol) => {
+      const { venue, mult } = contractFor(symbol);
       try {
         const [oi, mark] = await Promise.all([
-          fapi('/fapi/v1/openInterest', { symbol: `${symbol}USDT` }),
-          fapi('/fapi/v1/premiumIndex', { symbol: `${symbol}USDT` })
+          fapi('/fapi/v1/openInterest', { symbol: venue }),
+          fapi('/fapi/v1/premiumIndex', { symbol: venue })
         ]);
-        const contracts = Number(oi.openInterest);
-        const price = Number(mark.markPrice);
+        const contracts = Number(oi.openInterest) * mult;
+        const price = Number(mark.markPrice) / mult;
         const ts = Number(oi.time);
         if (!(contracts > 0) || !(price > 0) || !Number.isFinite(ts)) return;
         samples++;
@@ -621,6 +632,9 @@ async function main() {
     }
 
     for (const symbol of symbols) {
+      // Scaled contracts are sampled, not classified: flush_event feeds the flush
+      // trader, whose input does not change before the owner's decision (L18).
+      if (contractFor(symbol).scaled) continue;
       const move = detectMove(history.get(symbol));
       if (!move) continue;
       // One row per MOVE. Keying on the reference extreme instead of the

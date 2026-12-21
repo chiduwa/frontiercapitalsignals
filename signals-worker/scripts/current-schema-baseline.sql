@@ -83,4 +83,5 @@ INSERT OR IGNORE INTO d1_migrations (name) VALUES
   ('0066_data_health.sql'),
   ('0067_live_quotes.sql'),
   ('0068_push_outbox.sql'),
-  ('0069_push_dedupe_record.sql');
+  ('0069_push_dedupe_record.sql'),
+  ('0070_forecast_outcomes_removed.sql');

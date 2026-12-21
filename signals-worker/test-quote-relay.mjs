@@ -223,6 +223,26 @@ test('a signal already queued is not pushed again in a group with other coins wh
   assert.equal(await run(['SOL'], '2026-12-20T18:15:05.000Z'), 0, 'and the alert log alone remembers SOL');
 });
 
+test('a Buy watch that expired unsent fires again at its new price; a delivered one never does', async () => {
+  const { db, query, env } = d1(), t0 = Date.parse('2026-12-20T18:05:05.000Z'), at = (min) => new Date(t0 + min * MIN).toISOString(); env.NTFY_TOPIC = 't';
+  let kv = null; env.FCS_CACHE = { get: async () => kv, put: async (_k, v) => { kv = v; } };
+  const zones = { date: '2026-12-20', bySymbol: { XLM: { open: 100, top: 106, bottom: 95, medianUpPct: 3, upLog: 0.05, medianDownPct: 3, downLog: 0.05, source: 'binance-spot' } } };
+  const run = (min, price) => withFetch(refused, () => dispatchDayZoneAlerts(env, { dayZones: zones }, { crypto: {} }, at(min), async () => ({ XLM: { price, dayLow: price - 0.1, dayRatio: 3, hourRatio: 3, source: 'binance-spot' } })));
+  const row = () => ({ ...db.prepare('SELECT price, sent_at, delivered_at FROM day_low_alerts').get() });
+  assert.equal(await run(0, 94), 1);
+  assert.equal(await run(5, 93.9), 0, 'still waiting for the host');
+  assert.equal(await run(11, 93.5), 1, 'ten minutes on, unsent: the signal is still true, so it is told now');
+  assert.deepEqual(row(), { price: 93.5, sent_at: at(11), delivered_at: null }, 'the record holds the price that was told');
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM push_outbox').get().n, 1);
+  await deliverPushes({ query, post: async () => {}, now: t0 + 12 * MIN, clock: () => t0 + 12 * MIN, ...quiet });
+  for (const min of [13, 25, 60]) assert.equal(await run(min, 93.4), 0, `delivered: silent at ${min} minutes`);
+  kv = null; assert.equal(await run(90, 93.4), 0, 'also when the KV note is lost');
+  assert.deepEqual(row(), { price: 93.5, sent_at: at(11), delivered_at: at(12) });
+  // Close to midnight the queued copy ends with the day it names.
+  db.exec('DELETE FROM push_outbox; DELETE FROM day_low_alerts'); kv = null; await run(350, 94);
+  assert.equal(db.prepare('SELECT expires_at FROM push_outbox').get().expires_at, '2026-12-21T00:00:00.000Z');
+});
+
 test('coins Binance lacks come from CoinGecko through the host, and its failure costs nothing else', async () => {
   const now = Date.now(), { db, env, write } = d1(), real = globalThis.fetch, asked = [];
   const payload = { generated_at: new Date(now - 30 * MIN).toISOString(), binanceSpotSymbols: ['BTC'], crypto: { favorites: [{ symbol: 'BTC', id: 'bitcoin', price: 95 }, { symbol: 'KAS', id: 'kaspa', price: 0.021 }, { symbol: 'SOON', id: 'soon-2', price: 0.2 }] } };

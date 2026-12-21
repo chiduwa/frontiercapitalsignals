@@ -20,7 +20,7 @@
 //   cooled    vol1 <  20 (5-20x held, 5-20x faded and <5x behaved alike)
 import { surgeFeatures } from '../worker.js';
 import { formatPct, formatPrice } from './price-change.mjs';
-import { combinePushes } from './push-batch.mjs';
+import { batchPushes } from './push-batch.mjs';
 
 const HOUR = 3_600_000;
 export const FOLLOWUP_HOT_VOLUME = 20;
@@ -128,8 +128,8 @@ export function followupPush(symbol, s) {
 }
 
 /**
- * Find pushed exhaustion alerts whose first hour has closed, send one batched
- * follow-up, and mark every one of them so no run sends it again. Late ones
+ * Find pushed exhaustion alerts whose first hour has closed, send batched
+ * follow-ups, and mark only accepted batches. Late ones
  * are marked 'late' without a push. Alerts pushed in this same run are left
  * for the next run. query(env, sql, params) is d1().
  */
@@ -142,7 +142,7 @@ export async function runExhaustionFollowups({ env, query, barsBySymbol, nowMs =
   for (const r of rows) {
     if (skip.has(JSON.stringify([r.symbol, r.cast_at]))) continue;
     const s = followupState(barsBySymbol[r.symbol], r.cast_at, { nowMs });
-    if (s.status === 'due') due.push({ row: r, s, item: followupPush(r.symbol, s) });
+    if (s.status === 'due') due.push({ row: r, s, ...followupPush(r.symbol, s) });
     else if (s.status === 'late' || (s.status === 'no-bars' && nowMs - ms(r.cast_at) > 3 * HOUR)) late.push({ row: r, status: s.status });
   }
   const mark = async (r, state, s) => query(env, `UPDATE surge_signal_log SET followup_at = ?, followup_state = ?, followup_vol1 = ?, followup_move1_pct = ?
@@ -159,11 +159,15 @@ export async function runExhaustionFollowups({ env, query, barsBySymbol, nowMs =
   const loud = due.filter((d) => phoneFor(d.s.state));   // the rest are recorded without a push (push-policy.js)
   for (const d of due) if (!loud.includes(d)) await mark(d.row, d.s.state, d.s);
   if (!loud.length) return { sent: 0, due: due.length, late: late.length };
-  const push = combinePushes(loud.map((d) => d.item), {
+  const batches = batchPushes(loud, {
     noun: '1h after exhaustion',
     footer: 'Each line: what the hour after the alert did, and what followed past alerts in that state (2025-26 / 2023-24). Volume staying hot has meant a bigger squeeze and then a bigger fall, not a coin that keeps rising. Spot hourly highs. Not financial advice.'
   });
-  if (!(await notify(push))) return { sent: 0, due: due.length, late: late.length };
-  for (const d of loud) await mark(d.row, d.s.state, d.s);
-  return { sent: loud.length, due: due.length, late: late.length };
+  let sent = 0;
+  for (const { push, items } of batches) {
+    if (!(await notify(push))) continue;
+    for (const d of items) await mark(d.row, d.s.state, d.s);
+    sent += items.length;
+  }
+  return { sent, due: due.length, late: late.length };
 }

@@ -11,7 +11,7 @@ Kwame, 2026-12-21: "turn off alerts that dont add much/i cant use the infor for 
 | Today's map | Once a day, 00:08 UTC |
 | Touch alerts | Price reaches its 1-in-5 low or high for the day |
 | Buy watch | Price near the low for the day |
-| Volume warnings | Coins he holds or follows, and other coins only at strength 4 or 5 with a futures contract |
+| Volume warnings | Coins he holds or follows, and other coins only at strength 4 or 5 with a futures contract. When the futures side could not be read for that hour, from strength 3, and the message says so |
 | One-hour follow-up to a volume warning | Only when volume is still hot and the price has held |
 | Post-move spikes and drops | Coins he follows, and the whole market |
 | Five-minute positioning spikes | Coins he follows |
@@ -42,6 +42,20 @@ Followed coins: XLM, NEAR, BTC, ETH, SOL, XRP, HBAR, ARB, HYPE.
 ## Bring one back
 
 Delete its line from `MUTED` in `push-policy.js`, move it to `ON`, and push to main. The Worker reads it on deploy and the host after its next update. `test-push-policy.mjs` fails if a listed alert has no gate in the code.
+
+## When a push does not go through
+
+- Nothing counts as sent until ntfy accepts it. Long lists are split into several messages and each one is marked by itself.
+- A refused range note is tried again on the next hourly runs for three hours, marked with the time it was made. The ranges are issued and scored either way.
+- A refused sudden-move push is tried again at the next build, only while the move still holds.
+- A Buy watch message that expired unsent does not use up the coin's one alert for the day. It fires again at the new price.
+- A note saved for later is dropped if its kind has been switched off since.
+
+## How a volume warning is scored
+
+By the coin's own hourly candles: from the close at the warning to the close exactly 24 (or 72, or 168) hours later, against the market over the same hours. `scripts/surge-scoring.mjs`. Before 2026-12-21 the last price at the time of scoring was used, on average about an hour early and once 150 hours late. Scored again exactly, the 1,095 decided warnings came out at 76.6% right instead of 76.2%.
+
+"You hold it" is said only for a long position open on the futures account in the last 6 hours. That list is read at the moment of sending and never stored or logged.
 
 ## How recording still works
 

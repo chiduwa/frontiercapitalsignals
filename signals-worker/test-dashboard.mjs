@@ -848,7 +848,7 @@ console.log('\n== sell pressure: per-coin exhaustion, your coins, and the market
     && /any-time excursion frequencies/.test(text) && !/upside often comes first|above the alert price/.test(text));
   check('major-coin banner stays non-directional', /no reliable weakness signal was established/.test(text));
   check('recent prints say when both rules fired', /both rules/.test(view.doc.getElementById('panel-exhPrints')?.textContent || ''));
-  check('the live record reads in plain words', /coins then trailed the market by 4\.94% per warning/.test(text) && /live record still collecting/.test(text));
+  check('the live record reads in plain words', /coins then trailed the market by 4\.94% over 24h, averaged by day with one coin counted at most 20%/.test(text) && /live record still collecting/.test(text));
   check('stocks are stated as tested and not signalled', /no stock sell warnings/.test(text));
   check('no NaN, undefined or em dash in the view', !/NaN|undefined|—/.test(text), (text.match(/.{0,30}(NaN|undefined|—).{0,30}/) || [])[0]);
   view.dom.window.close();

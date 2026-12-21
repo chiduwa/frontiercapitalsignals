@@ -321,6 +321,14 @@ test('runWatch: a failed account feed keeps the build; a failed push is retried 
   assert.match(posts[1].title, /Positioning digest/);
   await runWatch({ fetchJson: async (u) => make(T + 2 * HOUR)(u), post, dataDir: dir, now: T + 2 * HOUR + 14 * 60_000, cfg: xlm, log: () => {}, story: false });
   assert.equal(posts.length, 2);   // delivered once, not again
+  // a build note saved before builds were switched off is dropped, not delivered hours later
+  const dir3 = mkdtempSync(join(tmpdir(), 'fcs-positioning-test-'));
+  t.after(() => rmSync(dir3, { recursive: true, force: true }));
+  down = true;
+  await runWatch({ fetchJson: async (u) => make(T)(u), post, dataDir: dir3, now: T + 14 * 60_000, cfg: xlm, log: () => {}, story: false });
+  down = false;
+  await runWatch({ fetchJson: async (u) => make(T + HOUR)(u), post, dataDir: dir3, now: T + HOUR + 14 * 60_000, cfg: xlm, log: () => {}, story: false, builds: false, dailyDigest: false });
+  assert.equal(posts.length, 2);
   // a note that never gets through is dropped after 6h
   const dir2 = mkdtempSync(join(tmpdir(), 'fcs-positioning-test-'));
   t.after(() => rmSync(dir2, { recursive: true, force: true }));

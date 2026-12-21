@@ -184,7 +184,7 @@ test('the accepted-forecast lookup seeks recent rows and decides exactly as the 
 // REPLACE over every row (~296k billed writes a day). It is now an UPSERT that
 // writes only a changed row. Same figures, and an unchanged re-run writes nothing.
 test('rollup mirrors: change-only upserts match the old rebuild and re-run for free', async () => {
-  const { rollupStatements } = await import('./scripts/replay-history.mjs');
+  const { rollupStatements, orphanStatements } = await import('./scripts/replay-history.mjs');
   const mk = () => { const d = new DatabaseSync(':memory:'); d.exec(SCHEMA); return d; };
   const fresh = mk(), legacy = mk();
   const ins = `INSERT INTO forecast_outcomes (run_at, asset_class, symbol, horizon_minutes, series_kind, series_key,
@@ -214,4 +214,10 @@ test('rollup mirrors: change-only upserts match the old rebuild and re-run for f
   written = 0;
   for (const st of rollupStatements('2026-10-06T00:00:00Z', ['confluence-v9', null], 'confluence-v9')) written += Number(fresh.prepare(st.sql).run(...st.params).changes);
   assert.equal(written, 1, 'one new outcome rewrites exactly its one technique row');
+  // A coin whose scores have all gone leaves the mirrors too; nothing else does.
+  const orphans = () => orphanStatements(['confluence-v9', null], 'confluence-v9').map((st) => Number(fresh.prepare(st.sql).run(...st.params).changes));
+  assert.deepEqual(orphans(), [0, 0]);
+  const had = ['technique_reliability', 'range_reliability'].map((t) => fresh.prepare(`SELECT COUNT(*) n FROM ${t} WHERE symbol = 'ETH'`).get().n);
+  fresh.exec("DELETE FROM forecast_outcomes WHERE symbol = 'ETH'");
+  assert.deepEqual(orphans(), had); assert.ok(had[0] > 0 && had[1] > 0);
 });

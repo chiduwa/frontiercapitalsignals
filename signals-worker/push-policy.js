@@ -45,9 +45,15 @@ export const phone = (kind, post) => (phoneOn(kind) ? post : null);
 // or 1, 83% at 4, 87% at 5, against 55% for an ordinary hour (exhaustion-gauge).
 // The top class on a coin with futures is the part he can act on, and a
 // warning on a coin he holds always rings.
+// Without the hour's futures reading the grade is out of 4 and the missing sign
+// could be the one that lifts it, so an unread hour rings from 3: a gap in our
+// data must never look like a quiet market.
 export const STRONG_WARNING = 4;
-export const warningToPhone = ({ symbol, strength, held = false }) =>
-  held || FOLLOWED.has(symbol) || Boolean(Number.isFinite(strength?.futuresGap) && Number.isFinite(strength.score) && strength.score >= STRONG_WARNING);
+export const warningToPhone = ({ symbol, strength, held = false, futuresUnread = false }) => {
+  if (held || FOLLOWED.has(symbol)) return true;
+  if (futuresUnread) return !(Number(strength?.score) < STRONG_WARNING - 1);
+  return Boolean(Number.isFinite(strength?.futuresGap) && Number.isFinite(strength.score) && strength.score >= STRONG_WARNING);
+};
 // One hour after a warning, only one state tells him something new: volume still
 // hot with the price holding came before the largest squeezes and then the
 // largest falls. The other two repeat the warning.

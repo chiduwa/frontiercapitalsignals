@@ -37,3 +37,35 @@ export function combinePushes(items, { noun, footer = '', limit = NTFY_BODY_LIMI
   if (dropped) lines.push(`+${dropped} more on the signals page.`);
   return { title, message: (footer ? [...lines, '', footer] : lines).join('\n'), priority, tags, click: items[0].push.click };
 }
+
+// For callers that acknowledge individual items. Budget the actual body,
+// including separators and footer, before using the combined title and tags.
+export function batchPushes(items, { noun, footer = '', limit = NTFY_BODY_LIMIT - 200 } = {}) {
+  const max = Math.min(limit, NTFY_BODY_LIMIT);
+  const enc = new TextEncoder();
+  const bytes = text => enc.encode(text).length;
+  const batches = [];
+  let group = [], used = 0;
+  function flush() {
+    if (!group.length) return;
+    let push = combinePushes(group, { noun, footer, limit: Infinity });
+    if (bytes(push.message) > max) {
+      // A single item's full version may be larger than its line.
+      const line = group[0].line;
+      if (!line || bytes(line) > max) throw new RangeError('Alert cannot fit in one ntfy push');
+      push = { ...push, message: line };
+    }
+    batches.push({ push, items: group });
+    group = [];
+    used = 0;
+  }
+  const suffix = footer ? bytes(footer) + 2 : 0;
+  for (const item of items || []) {
+    const n = bytes(item.line);
+    if (group.length && used + 1 + n + suffix > max) flush();
+    used += (group.length ? 1 : 0) + n;
+    group.push(item);
+  }
+  flush();
+  return batches;
+}

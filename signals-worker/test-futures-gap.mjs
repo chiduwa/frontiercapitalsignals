@@ -173,12 +173,17 @@ test('a fall says whether it is a pump being given back and how often the low he
 test("live-scan's log row matches the table, grade columns included", () => {
   const { db } = database();
   const src = readFileSync(new URL('./scripts/live-scan.mjs', import.meta.url), 'utf8');
-  const sql = src.match(/INSERT INTO surge_signal_log[\s\S]*?DO NOTHING/)[0];
+  const sql = src.match(/INSERT INTO surge_signal_log[\s\S]*?notified = 0/)[0];
   const cols = sql.match(/\(([^)]*)\)/)[1].split(',').map((c) => c.trim());
   assert.equal(sql.match(/VALUES \(([?,]*)\)/)[1].split(',').length, cols.length);
-  db.prepare(sql).run(...cols.map((c) => (c === 'dir' ? -1 : c === 'cast_at' ? 'x' : /id|symbol/.test(c) ? c : 1)));
+  const save = (o = {}) => db.prepare(sql).run(...cols.map((c) => (c in o ? o[c] : c === 'dir' ? -1 : c === 'cast_at' ? 'x' : c === 'notified' ? 0 : /id|symbol/.test(c) ? c : 1)));
+  save({ strength: 3, futures_gap: null });
+  save({ strength: 4, futures_gap: null }); assert.equal(db.prepare('SELECT strength FROM surge_signal_log').get().strength, 3, 'nothing new was read');
+  save();   // a second scan of the same hour, now with the futures reading: the grade is filled in
   for (const c of ['strength', 'futures_gap', 'market_median24']) assert.ok(cols.includes(c), c);
-  assert.equal(db.prepare('SELECT strength FROM surge_signal_log').get().strength, 1);
+  assert.deepEqual({ ...db.prepare('SELECT strength, futures_gap FROM surge_signal_log').get() }, { strength: 1, futures_gap: 1 });
+  db.exec('UPDATE surge_signal_log SET futures_gap = NULL, strength = 3, notified = 1'); save();
+  assert.equal(db.prepare('SELECT strength FROM surge_signal_log').get().strength, 3, 'a grade already sent is never rewritten');
 });
 
 test('the post-move push for a pump being given back, end to end', async () => {
@@ -215,4 +220,11 @@ test('the post-move push for a pump being given back, end to end', async () => {
     assert.match(pushes[0].body, /higher three days later 38% of the time when giving back a pump, 57% when down on the day too, and the price traded below the lowest hourly reading of those six hours within three days 97% of the time/);
     for (const t of [pushes[0].body, pushes[0].title, ...Object.values(log).flatMap((r) => [r.title, r.message])]) assert.doesNotMatch(t, /now reversing|move reversed|—/);
   } finally { globalThis.fetch = real; }
+});
+
+test('historical fall odds require matching six-hour and day observations', () => {
+  for (const [day, six] of [[24, 7], [24, 5], [20, 6]]) {
+    assert.equal(fallReading(path([[day, 105], [six, 100], [3, 92], [0, 85]])), null);
+  }
+  assert.equal(fallReading(path([[24, 105], [6, 100], [3, 92], [0, 85]]), 3), null);
 });

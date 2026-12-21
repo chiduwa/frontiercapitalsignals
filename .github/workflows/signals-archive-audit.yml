@@ -16,6 +16,10 @@ on:
         description: 'Write the fixes (false: report only)'
         required: false
         default: 'true'
+      max_share:
+        description: 'Largest share of scores the check may remove'
+        required: false
+        default: '0.005'
 
 permissions:
   contents: read
@@ -37,7 +41,7 @@ jobs:
           node-version: '24'
       - name: Test the audit before it touches D1
         working-directory: signals-worker
-        run: node test-crypto-archive-audit.mjs
+        run: node test-crypto-archive-audit.mjs && node --test test-outcome-audit.mjs
       - name: Audit the archive, and fix what is clearly wrong
         working-directory: signals-worker
         env:
@@ -52,6 +56,22 @@ jobs:
             node scripts/crypto-archive-audit.mjs --apply --out=reports/archive-audit.json
           else
             node scripts/crypto-archive-audit.mjs --out=reports/archive-audit.json
+          fi
+      # Scores built on prices the audit has since corrected (scripts/outcome-audit.mjs).
+      # max_share: a run that would remove more than this stops and says so.
+      - name: Check that every score is about the coin it names
+        working-directory: signals-worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          FCS_D1_DATABASE_ID: ${{ vars.FCS_D1_DATABASE_ID }}
+          APPLY: ${{ inputs.apply || 'true' }}
+          MAX_SHARE: ${{ inputs.max_share || '0.005' }}
+        run: |
+          if [ "$APPLY" = "true" ]; then
+            node scripts/outcome-audit.mjs --apply --max-share="$MAX_SHARE"
+          else
+            node scripts/outcome-audit.mjs --max-share="$MAX_SHARE"
           fi
       - name: Keep the report
         if: always()

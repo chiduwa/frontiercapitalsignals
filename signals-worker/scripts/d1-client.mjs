@@ -331,6 +331,17 @@ export async function pageAll(fetchPage, pageSize = ROW_PAGE_SIZE) {
   }
 }
 
+// One read per group of symbols: for a table keyed by symbol that has outgrown
+// one answer. Cheaper than readAllRows there, whose OFFSET re-reads every row it
+// skips. `sql` carries {symbols} where the list belongs.
+export async function readBySymbol(env, sql, symbols, { size = 25, query = d1 } = {}) {
+  const out = [];
+  for (const group of chunk([...symbols], size)) {
+    for (const row of await query(env, sql.replace('{symbols}', group.map(() => '?').join(',')), group)) out.push(row);
+  }
+  return out;
+}
+
 export async function readAllRows(env, sql, params = [], options = {}) {
   const { pageSize = ROW_PAGE_SIZE } = options;
   // LIMIT/OFFSET are code-controlled numbers, never caller input; every VALUE

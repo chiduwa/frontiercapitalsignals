@@ -241,8 +241,8 @@ export function checkPayload(payload, now = Date.now()) {
   }
 
   // The trading host's data watch (scripts/data-watch.mjs) reports its own
-  // findings to the phone. This catches the one thing it cannot report: that it
-  // has stopped. Measured against the build, which is when its row was read.
+  // findings to the phone. Check both the heartbeat and sustained problems
+  // in case the host cannot deliver its own alerts.
   // From dataWatchFrom on, a row that never arrived is a failure too: an installed
   // timer that nobody enabled looks exactly like a first run still to come.
   const dh = payload.dataHealth, expected = Number.isFinite(built) && built >= Date.parse(THRESHOLDS.dataWatchFrom);
@@ -251,6 +251,13 @@ export function checkPayload(payload, now = Date.now()) {
     push('data-watch-alive', 'fail', age <= THRESHOLDS.dataWatchMinutes && age >= -THRESHOLDS.clockSlackMinutes,
       !dh?.checkedAt ? `the last build found no data watch row (${dh?.status || 'missing'}); fcs-data-watch.timer may never have been enabled on the trading host, or D1 refused the read`
         : `the data watch last looked ${Number.isFinite(age) ? `${age.toFixed(0)} minutes` : 'an unknown time'} before the last build; the trading host or fcs-data-watch.timer may be down, and with it every phone alert it sends`);
+  }
+
+  const since = hostProblemSince(dh);
+  if (since) {
+    const duration = hours(Date.parse(dh.checkedAt) - Date.parse(since));
+    push('data-watch-unhealthy', 'fail', duration <= 2,
+      `the trading host has reported data problems since ${since} (${duration.toFixed(1)}h); check fcs-data-watch`);
   }
 
   // --- are the models reading current data? A job can succeed on old inputs,
@@ -648,7 +655,18 @@ export function shouldNotify(current, previous, { alwaysNotify = false } = {}) {
   return previous.fingerprint !== current;          // something DIFFERENT is wrong now
 }
 
-const FINGERPRINT_TITLE = 'fcs-health-fingerprint';
+// Old markers were published even on failed sends.
+const FINGERPRINT_TITLE = 'fcs-health-fingerprint-told';
+const HOST_SINCE_TITLE = 'fcs-health-host-since';
+
+// Older public payloads carry only status and checkedAt. Carry the first
+// observed bad heartbeat across probes, independently of phone delivery.
+export function hostProblemSince(dh, previousSince) {
+  const checked = Date.parse(dh?.checkedAt);
+  if (!dh?.status || dh.status === 'ok' || !Number.isFinite(checked)) return null;
+  const since = Date.parse(dh.unhealthySince ?? previousSince);
+  return new Date(since <= checked ? since : checked).toISOString();
+}
 
 // Which earlier run to compare against: the newest completed run of this
 // workflow that actually got as far as probing. GitHub also records runs that
@@ -717,7 +735,8 @@ async function readPreviousRun() {
       if (!probe) continue;
       const annotations = await getJson(`${probe.check_run_url}/annotations`);
       const marker = (Array.isArray(annotations) ? annotations : []).find((a) => a.title === FINGERPRINT_TITLE);
-      return { conclusion: previous.conclusion, fingerprint: marker ? marker.message : '', runId: previous.id };
+      const hostSince = (Array.isArray(annotations) ? annotations : []).find((a) => a.title === HOST_SINCE_TITLE)?.message;
+      return { conclusion: previous.conclusion, hostSince, fingerprint: marker ? marker.message : '', runId: previous.id };
     }
     return null;
   } catch (e) {
@@ -726,13 +745,15 @@ async function readPreviousRun() {
   }
 }
 
-async function notify(title, body, priority) {
-  if (!NTFY_TOPIC) return;
+async function notify(topic, title, body, priority, fetchImpl) {
+  if (!topic) return false;
   try {
-    await probeFetch(`https://ntfy.sh/${NTFY_TOPIC}`, {
+    const res = await probeFetch(`https://ntfy.sh/${encodeURIComponent(topic)}`, {
       method: 'POST', headers: { Title: title, Priority: priority, Tags: 'rotating_light' }, body
-    });
-  } catch (e) { console.error('health alert could not be sent:', e.message); }
+    }, fetchImpl);
+    if (!res.ok) throw new Error(`ntfy HTTP ${res.status}`);
+    return true;
+  } catch (e) { console.error('health alert could not be sent:', e.message); return false; }
 }
 
 // --scope=page  what a DEPLOY can break: the page renders, its contract holds,
@@ -799,8 +820,12 @@ async function main() {
   try { prices = await readJson(`${ORIGIN}/signals/api/prices`); } catch { prices = null; }
   if (wantData) checks.push(result('prices-endpoint', 'fail', !!prices && (!!prices.crypto || !!prices.stocks), 'the live price endpoint returned nothing usable'));
 
+  const previous = await readPreviousRun();
   if (wantData && payload) {
-    checks.push(...checkPayload(payload, now));
+    const unhealthySince = hostProblemSince(payload.dataHealth, previous?.hostSince);
+    if (unhealthySince) console.log(`::notice title=${HOST_SINCE_TITLE}::${unhealthySince}`);
+    checks.push(...checkPayload(unhealthySince
+      ? { ...payload, dataHealth: { ...payload.dataHealth, unhealthySince } } : payload, now));
     try {
       const { checkTiming, checkFavorites } = await import('./timing-health.mjs');
       checks.push(...checkTiming(payload, now), ...await checkFavorites(payload, now));
@@ -819,49 +844,42 @@ async function main() {
     }
   }
 
+  if (await reportHealth(checks, previous, { scope })) process.exit(1);
+  console.log('HEALTH OK');
+}
+
+export async function reportHealth(checks, previous, {
+  scope = 'all', topic = NTFY_TOPIC, fetchImpl = fetch, log = console.log,
+  alwaysNotify = process.env.FCS_HEALTH_ALWAYS_NOTIFY === '1'
+} = {}) {
   const failures = checks.filter((c) => !c.ok && c.level === 'fail');
   const warnings = checks.filter((c) => !c.ok && c.level === 'warn');
 
   for (const c of checks) {
-    if (c.ok) console.log(`  ok    ${c.id}`);
-    else console.log(`  ${c.level === 'fail' ? 'FAIL' : 'warn'}  ${c.id}: ${c.detail}`);
+    if (c.ok) log(`  ok    ${c.id}`);
+    else log(`  ${c.level === 'fail' ? 'FAIL' : 'warn'}  ${c.id}: ${c.detail}`);
   }
-  console.log(`\n${checks.filter((c) => c.ok).length} ok, ${warnings.length} warning(s), ${failures.length} failure(s)`);
+  log(`\n${checks.filter((c) => c.ok).length} ok, ${warnings.length} warning(s), ${failures.length} failure(s)`);
 
   const fingerprint = fingerprintOf(checks);
-  // Published as an annotation so the NEXT run can tell "still this" from
-  // "something new" without any stored state or credential. Emitted at the
-  // level the run actually ends at, so a warnings-only run does not decorate a
-  // green result with a red annotation.
-  if (fingerprint) {
-    const level = failures.length ? 'error' : 'warning';
-    console.log(`::${level} title=${FINGERPRINT_TITLE}::${fingerprint}`);
-  }
-
-  const previous = await readPreviousRun();
-  const alwaysNotify = process.env.FCS_HEALTH_ALWAYS_NOTIFY === '1';
   const announce = shouldNotify(fingerprint, previous, { alwaysNotify });
-  if (previous) console.log(`(compared with run ${previous.runId}: ${previous.fingerprint || 'nothing wrong'})`);
-  if (fingerprint && !announce) {
-    console.log(`(unchanged since the previous run — alert suppressed; the run still fails so this stays visible)`);
+  if (previous) log(`(compared with run ${previous.runId}: ${previous.fingerprint || 'nothing wrong'})`);
+  let told = fingerprint && !announce;
+  if (told) {
+    log('(unchanged since the previous run — alert suppressed)');
+  } else if (announce && failures.length) {
+    told = await notify(topic, `FCS health (${scope}): ${failures.length} failing`,
+      failures.map((f) => `• ${f.id}: ${f.detail}`).join('\n')
+      + (warnings.length ? `\n\nAlso warning:\n${warnings.map((w) => `• ${w.id}`).join('\n')}` : '')
+      + '\n\nThis alert repeats only if the failing set CHANGES.',
+      'high', fetchImpl);
+  } else if (announce) {
+    told = await notify(topic, `FCS health: ${warnings.length} warning(s)`, warnings.map((w) => `• ${w.id}: ${w.detail}`).join('\n'), 'default', fetchImpl);
   }
-
-  if (failures.length) {
-    if (announce) {
-      await notify(`FCS health (${scope}): ${failures.length} failing`,
-        failures.map((f) => `• ${f.id}: ${f.detail}`).join('\n')
-        + (warnings.length ? `\n\nAlso warning:\n${warnings.map((w) => `• ${w.id}`).join('\n')}` : '')
-        + '\n\nThis alert repeats only if the failing set CHANGES.',
-        'high');
-    }
-    process.exit(1);
-  }
-  if (warnings.length) {
-    if (announce) await notify(`FCS health: ${warnings.length} warning(s)`, warnings.map((w) => `• ${w.id}: ${w.detail}`).join('\n'), 'default');
-    // Warnings alone do not fail the run; the exit code is reserved for
-    // something actually broken, so a warning cannot cry wolf in the UI either.
-  }
-  if (!failures.length) console.log('HEALTH OK');
+  // Carry an accepted fingerprint through unchanged runs. No marker means
+  // the next probe must try again if the problem persists.
+  if (told) log(`::${failures.length ? 'error' : 'warning'} title=${FINGERPRINT_TITLE}::${fingerprint}`);
+  return failures.length > 0;
 }
 
 const invokedDirectly = process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href;

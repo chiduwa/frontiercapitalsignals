@@ -144,3 +144,20 @@ test('never classify early, incomplete or corrupt volume evidence as a continuat
     assert.equal(read(bars),'no-bars');
   }
 });
+
+test('only follow-ups named in accepted chunks are marked, the rest retry', async () => {
+  const symbols = Array.from({ length: 45 }, (_, i) => 'SYM' + String(i).padStart(2, '0'));
+  const db = memoryDb(symbols.map(symbol => ({ symbol, cast_at: castAt })));
+  const pushes = [];
+  const opts = { env: {}, query: db.query, nowMs: firstHourClosed,
+    barsBySymbol: Object.fromEntries(symbols.map(s => [s, makeBars()])),
+    notify: async p => { pushes.push(p.message); return pushes.length !== 2; } };
+  const r = await runExhaustionFollowups(opts);
+  assert.ok(pushes.length >= 3);
+  const retry = symbols.filter(s => pushes[1].includes(s));
+  assert.ok(retry.length);
+  assert.equal(r.sent, symbols.length - retry.length);
+  assert.deepEqual(db.updates.map(u => u.symbol), symbols.filter(s => !retry.includes(s)));
+  assert.equal((await runExhaustionFollowups(opts)).sent, retry.length);
+  assert.deepEqual(db.updates.map(u => u.symbol).sort(), symbols);
+});

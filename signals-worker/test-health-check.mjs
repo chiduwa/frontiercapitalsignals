@@ -501,3 +501,37 @@ const old = healthy().expectedMove; for (const c of 'ABC') old.bySymbol[c] = { a
 assert.deepEqual(notOk(healthy({ expectedMove: old })), ['expected-move-inputs']);
 assert.match(checkPayload(healthy({ expectedMove: old }), NOW).find((c) => c.id === 'expected-move-inputs').detail, /current for 11 coins.*A, B, C/);
 console.log('DATA ACCURACY AND TIMING OK');
+
+// A fresh heartbeat can still describe a persistent outage.
+{
+  const checkedAt = ago(25 * 60_000);
+  const problem = (age) => watch({ status: 'problems', unhealthySince: new Date(Date.parse(checkedAt) - age).toISOString() });
+  assert.deepEqual(failing(problem(2 * H)), []);
+  assert.deepEqual(failing(problem(2 * H + 1)), ['data-watch-unhealthy']);
+  assert.deepEqual(failing(watch({ unhealthySince: ago(5 * H) })), []);
+}
+
+{
+  const { reportHealth } = await import('./scripts/health-check.mjs');
+  for (const level of ['fail', 'warn']) {
+    const checks = [{ id: 'outage', level, ok: false, detail: 'unavailable' }];
+    const lines = [];
+    let attempts = 0;
+    const run = (previous, response, topic = 'test') => reportHealth(checks, previous, {
+      topic, log: line => lines.push(line), alwaysNotify: false,
+      fetchImpl: async () => { attempts++; if (!response) throw Error('offline'); return response; }
+    });
+    const good = { ok: true, status: 200 };
+    for (const response of [{ ok: false, status: 503 }, null]) {
+      await run(null, response);
+      assert.ok(!lines.some(s => s.includes('title=fcs-health-fingerprint')));
+    }
+    await run(null, good, '');
+    assert.equal(attempts, 2);
+    assert.ok(!lines.some(s => s.includes('title=fcs-health-fingerprint')));
+    await run(null, good);
+    await run({ fingerprint: fingerprintOf(checks) }, good);
+    assert.equal(attempts, 3);
+    assert.equal(lines.filter(s => s.includes('title=fcs-health-fingerprint') && s.endsWith(fingerprintOf(checks))).length, 2);
+  }
+}

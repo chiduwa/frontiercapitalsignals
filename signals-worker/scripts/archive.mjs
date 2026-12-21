@@ -2017,16 +2017,20 @@ export async function computeTimeOfDayEdge(env, nowIso) {
   // (UTC, New York, London, Tokyo, plus day-of-week), so an effect tied to a
   // session boundary stays in one bucket year-round. SQLite has no timezone
   // conversion, so this has to happen in JS.
-  const rows = await d1(env, 'SELECT symbol, asset_class, bar_at, close FROM asset_hourly_bars ORDER BY symbol, bar_at');
-  if (!rows.length) return 0;
-
-  // symbol -> slot -> { rets: [], firstHalfRets: [], secondHalfRets: [] }
-  const bySymbol = {};
-  for (const r of rows) (bySymbol[r.symbol] ??= { assetClass: r.asset_class, bars: [] }).bars.push(r);
-
+  // One coin at a time. The whole table (1.8 million hours) passed D1's 50 MB
+  // answer limit in early November 2026, and this table then stood still for
+  // seven weeks behind a caught error. The list of coins steps along the primary
+  // key, so it reads one row a coin rather than all of them.
+  const symbols = await d1(env, `WITH RECURSIVE s(symbol) AS (SELECT MIN(symbol) FROM asset_hourly_bars
+      UNION ALL SELECT (SELECT MIN(symbol) FROM asset_hourly_bars WHERE symbol > s.symbol) FROM s WHERE s.symbol IS NOT NULL)
+    SELECT symbol FROM s WHERE symbol IS NOT NULL`);
+  // The same hours come back for every coin, and working out a slot asks the
+  // timezone tables: once an hour of history, not once a coin.
+  const slots = new Map();
+  const slotsAt = (at) => { let v = slots.get(at); if (!v) slots.set(at, v = slotsForTimestamp(at)); return v; };
   const cells = [];
-  for (const [symbol, rec] of Object.entries(bySymbol)) {
-    const bars = rec.bars;
+  for (const { symbol } of symbols) {
+    const bars = await d1(env, 'SELECT asset_class, bar_at, close FROM asset_hourly_bars WHERE symbol = ? ORDER BY bar_at', [symbol]);
     if (bars.length < 2) continue;
     const mid = Math.floor((bars.length - 1) / 2);
     const acc = {};
@@ -2035,7 +2039,7 @@ export async function computeTimeOfDayEdge(env, nowIso) {
       if (!cur.close || !nxt.close || cur.close <= 0) continue;
       const ret = (nxt.close / cur.close - 1) * 100;
       if (!Number.isFinite(ret)) continue;
-      for (const slot of slotsForTimestamp(cur.bar_at)) {
+      for (const slot of slotsAt(cur.bar_at)) {
         const a = (acc[slot] ??= { n: 0, sum: 0, sumSq: 0, wins: 0, h1n: 0, h1sum: 0, h2n: 0, h2sum: 0 });
         a.n += 1; a.sum += ret; a.sumSq += ret * ret;
         if (ret > 0) a.wins += 1;
@@ -2051,7 +2055,7 @@ export async function computeTimeOfDayEdge(env, nowIso) {
       const h2 = a.h2n ? a.h2sum / a.h2n : null;
       const consistent = h1 != null && h2 != null && h1 !== 0 && Math.sign(h1) === Math.sign(h2) ? 1 : 0;
       cells.push({
-        symbol, assetClass: rec.assetClass, slot, n: a.n, mean, t,
+        symbol, assetClass: bars[0].asset_class, slot, n: a.n, mean, t,
         winRate: 100 * a.wins / a.n, h1, h2, consistent
       });
     }

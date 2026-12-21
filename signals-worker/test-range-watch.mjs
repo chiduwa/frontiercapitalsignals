@@ -147,6 +147,24 @@ test('phone hours: every digest hour is issued and scored, the phone hears one s
   assert.ok(noon.settled.length > 0, 'the quiet hour\'s ranges were scored');
 });
 
+test('a refused noon note is tried again within the hours that follow, and its ranges are scored either way', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'fcs-range-retry-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const P = { ...PROTOCOL, history_hours: 420 }, posts = [], noon = Date.parse('2026-12-06T12:00:00Z');
+  let up = false;
+  const go = (end) => runWatch({ phoneHours: [12], P, dataDir: dir, now: end + 120_000, log: () => {}, readSupply: async () => ({}),
+    post: async (m) => { if (!up) throw new Error('ntfy HTTP 503'); posts.push(m); },
+    fetchJson: async (url) => (url.includes('premiumIndex') ? [] : sim(420, 0.008, 100 + ASSETS.indexOf(url.match(/symbol=([A-Z0-9]+)USDT/)[1]), end).map((b) => [b.t - HOUR, '0', String(b.h), String(b.l), String(b.c), '0', b.t - 1])) });
+  const saved = () => JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8'));
+  assert.equal((await go(noon)).pushed, false);
+  assert.ok(saved().sent.length > 0, 'issued and waiting to be scored although the phone never heard it');
+  up = true;
+  assert.equal((await go(noon + HOUR)).pushed, true);
+  assert.match(posts[0].title, /^Ranges to 12:00 UTC tomorrow$/); assert.match(posts[0].message, /Delayed: made at 12:00 UTC/);
+  await go(noon + 2 * HOUR); assert.equal(posts.length, 1, 'told once');
+  up = false; await go(noon + 24 * HOUR); up = true;
+  await go(noon + 28 * HOUR); assert.equal(posts.length, 1, 'too old to be worth sending'); assert.equal(saved().owed, null);
+});
+
 test('missing OHLC cannot retroactively qualify Parkinson forecasts', () => {
   const b = sim(900, 0.01);
   const sparse = b.map((x, i) => i < 80 ? { ...x, h: x.c, l: x.c } : x);

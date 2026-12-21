@@ -88,7 +88,7 @@ test('the daily range note: 24 hours only, short, says what is left out and give
   const n = formatDaily([{ asset: 'BTC', price: 45162, horizons: h(true, 43472, 46918) }, { asset: 'XLM', price: 0.1112, horizons: h(false, .1, .2) }, { asset: 'SOL', error: 'x' }],
     { 24: { held: 519, total: 616 } }, Date.parse('2026-12-22T12:00:00Z'));
   assert.equal(n.title, 'Ranges to 12:00 UTC tomorrow');
-  assert.match(n.message, /BTC 45,162: 43,472 to 46,918\nLeft out, their ranges missed too often lately: XLM, SOL\.\nRecord: 519 of 616 held\.\nThis does not say up or down\.$/);
+  assert.match(n.message, /BTC 45,162: 43,472 to 46,918\nLeft out, their ranges missed too often lately: XLM\.\nNo range, the price data was not there: SOL\.\nRecord: 519 of 616 held\.\nThis does not say up or down\.$/);
   assert.doesNotMatch(n.message, /1h|4h|undefined|NaN|—/);
   assert.match(formatDaily([{ asset: 'SOL', error: 'x' }], {}, 0).message, /^No coin has a range/);
 });
