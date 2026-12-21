@@ -116,6 +116,7 @@ if ! sudo -u "$RUN_USER" node --check "$STAGE_DIR/trading-bot/src/index.mjs" >"$
       "$STAGE_DIR/signals-worker/test-levels-watch.mjs" \
       "$STAGE_DIR/signals-worker/test-setups.mjs" \
       "$STAGE_DIR/signals-worker/test-near-watch.mjs" \
+      "$STAGE_DIR/signals-worker/test-xlm-watch.mjs" \
       "$STAGE_DIR/signals-worker/test-expected-move.mjs" \
       "$STAGE_DIR/signals-worker/test-sim-watch.mjs" \
       "$STAGE_DIR/signals-worker/test-data-watch.mjs" \

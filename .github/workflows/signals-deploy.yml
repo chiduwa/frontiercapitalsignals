@@ -67,7 +67,7 @@ jobs:
           node --test test-big-move-watch-io.mjs
           node --test test-lowcap-watch-io.mjs
           node --test test-day-zones.mjs
-          node --test test-expected-move.mjs test-near-watch.mjs
+          node --test test-expected-move.mjs test-near-watch.mjs test-xlm-watch.mjs
           node --test test-data-watch.mjs test-quote-relay.mjs
           node --test test-push-batch.mjs
           node --test test-recorders.mjs

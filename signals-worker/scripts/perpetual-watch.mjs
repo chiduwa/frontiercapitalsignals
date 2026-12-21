@@ -1,0 +1,230 @@
+// Single-pair USD-M watch. The hourly close band (E041) and the separate high/low
+// touch levels (E064) answer different questions. Neither predicts direction.
+import { coinMove, hourFactors, levelAt } from './expected-move.mjs';
+
+const H = 3600000, M5 = 300000, DAY = 24 * H;
+const floor = (t, step) => Math.floor(t / step) * step;
+const iso = t => new Date(t).toISOString();
+const hm = t => iso(t).slice(11, 16);
+const mean = a => a.reduce((s, v) => s + v, 0) / a.length;
+
+export function createWatch({symbol, model, digits, replay, context, summarize}) {
+  if (!['NEAR','XLM'].includes(symbol)) throw Error('Unsupported watch');
+  const key = symbol.toLowerCase(), feed = key+'-watch';
+  const url = 'https://frontiercapitalsignals.com/signals/' + key;
+  const price = x => x.toFixed(digits);
+
+  function checked(rows, end, step, count) {
+    if (!Array.isArray(rows) || rows.length !== count) throw Error(`missing ${symbol} candles`);
+    return rows.map((r, i) => {
+      const t = end - step * (count - i);
+      if (r?.[0] !== t || r[6] !== t + step - 1) throw Error(`incomplete or misaligned ${symbol} history`);
+      const [o,h,l,c] = r.slice(1,5).map(Number);
+      if (![o,h,l,c].every(x => Number.isFinite(x) && x > 0) || h < Math.max(o,c) || l > Math.min(o,c)
+          || !(Number(r[5]) > 0 && r[8] > 0)) throw Error(`invalid ${symbol} candle`);
+      return {t,o,h,l,c,volume:Number(r[5])};
+    });
+  }
+
+  // Frozen through 2024-12-31. Preserve the tick floor and UTC weekend feature.
+  function hourlyBand(hours, at) {
+    const x = hours.slice(-168).map(b => Math.log(Math.max(Math.log(b.h / b.l), Math.log1p(model.tick / b.c))));
+    if (x.length !== 168 || hours.at(-1).t + H !== at) throw Error('missing week');
+    const date = new Date(at), hour = date.getUTCHours(), b = model.coefficients;
+    const width = Math.exp(b[0] + b[1]*x.at(-1) + b[2]*mean(x.slice(-24)) + b[3]*mean(x)
+      + (hour ? b[3 + hour] : 0) + ([0,6].includes(date.getUTCDay()) ? b[27] : 0));
+    const ref = hours.at(-1).c, d = model.factor * width;
+    return { at, ref, width, lo: ref * Math.exp(-d), hi: ref * Math.exp(d) };
+  }
+
+  function forecast(hours, at, factors) {
+    const band = hourlyBand(hours, at);
+    const { scale4, scale24 } = coinMove(hours, at, factors);
+    if (!(scale4 > 0 && scale24 > 0)) throw Error(`unavailable ${symbol} scale`);
+    const levels = [4,24].map(n => {
+      const side = (p, s) => levelAt(band.ref, n === 4 ? scale4 : scale24, p, s, n);
+      return { n, low: side(.2,'low'), high: side(.2,'high'), lower: side(.5,'low'), upper: side(.5,'high') };
+    });
+    const change = n => 100 * (band.ref / hours.at(-1-n).c - 1);
+    const day = change(24), week = change(168);
+    const trend = day > 0 && week > 0 ? 'Both up' : day < 0 && week < 0 ? 'Both down' : 'Mixed or flat';
+    return { ...band, levels, day, week, trend };
+  }
+
+  function reference(bars, at) {
+    const start = floor(at, 4*H);
+    const prev = bars.filter(b => b.t >= start - 4*H && b.t < start);
+    if (prev.length !== 48) throw Error('missing reference bars');
+    const low = Math.min(...prev.map(b => b.l)), high = Math.max(...prev.map(b => b.h));
+    return {start, low, high, mid: (low + high) / 2};
+  }
+
+  // Research alerts. A finished candle must come back through the fixed level.
+  // Do not chase an already spent move, or imply that a touch is a reversal.
+  function signal(bar, ref, at) {
+    const {low, high, mid, start} = ref;
+    if (bar.t < start || (bar.l <= low && bar.h >= high)) return null;
+    const up = bar.l < low && bar.c > low && bar.c > bar.o;
+    const down = bar.h > high && bar.c < high && bar.c < bar.o;
+    if (!up && !down) return null;
+    const sign = up ? 1 : -1, invalid = up ? bar.l : bar.h;
+    const room = sign * (mid - bar.c);
+    if (room < Math.abs(bar.c - invalid) || room / bar.c < .003) return null;
+    return { kind: up ? 'Low reclaimed' : 'High rejected', sign, at, until: at + H,
+      trigger: bar.c, level: up ? low : high, invalid, target: mid };
+  }
+
+  function settle(active, bars, at) {
+    if (!active) return null;
+    const end = Math.min(at, active.until);
+    const since = bars.filter(b => b.t >= active.at && b.t < end);
+    if (since.length * M5 !== end - active.at) return {status:'History gap', at};
+    for (const b of since) {
+      const failed = active.sign * (b.c - active.invalid) <= 0;
+      const reached = active.sign * (b.c - active.target) >= 0;
+      if (failed || reached) return {status: failed ? 'Invalidated' : 'Midpoint reached', at:b.t + M5, close:b.c};
+    }
+    return end === active.until ? {status:'Expired', at:end, close:since.at(-1)?.c} : null;
+  }
+
+  function describe(s) {
+    return s.kind + ' at ' + price(s.level) + '. 5m close ' + price(s.trigger) + '. Watch midpoint ' + price(s.target)
+      + '. Invalid on a 5m close ' + (s.sign > 0 ? 'at/below ' : 'at/above ') + price(s.invalid)
+      + '. Expires ' + hm(s.until) + ' UTC.';
+  }
+
+  function advance(prev, f, bars, now) {
+    const at = floor(now,M5), last = bars.at(-1);
+    if (prev && prev.at >= at) return null;
+    if (last.t + M5 !== at || f.at !== floor(at,H)) throw Error(`stale ${symbol} watch`);
+    const closeAtHour = bars.find(b => b.t + M5 === f.at);
+    if (closeAtHour?.c !== f.ref) throw Error(`${symbol} 5m/hour conflict`);
+    const ref = reference(bars,at), stats = { n:0, inside:0, ...prev?.stats };
+    const old = prev?.forecast;
+    if (old?.at + H === f.at && old.onTime) {
+      stats.n++;
+      if (f.ref >= old.lo && f.ref <= old.hi) stats.inside++;
+    }
+    // Only test against forecasts already recorded before this candle opened.
+    // Never apply the new hour's levels to the bar which just set them.
+    const prior = old?.at === floor(last.t,H) ? old : null;
+    const anchor = f.at === ref.start ? f.levels[0] : prev?.ref.start === ref.start ? prev.anchor : null;
+    const sent = prev && floor(prev.at,DAY) === floor(at,DAY) ? [...prev.sent] : [];
+    let active = prev?.active || null, history = prev?.history || [], title, detail;
+    const result = settle(active,bars,at);
+    let seen = prev?.ref.start === ref.start ? [...prev.seen] : [];
+    if (result) {
+      history = [{...active, result}, ...history].slice(0,30);
+      if (active.notify) title = result.status;
+      detail = active.kind + ' from ' + hm(active.at) + ' UTC ended at ' + hm(result.at)
+        + ' UTC' + (result.close ? ' at ' + price(result.close) : '') + '. Stand aside.';
+      active = null;
+    } else if (!active) {
+      const s = signal(last,ref,at);
+      if (s && !seen.includes(s.sign)) {
+        active = s;
+        seen.push(s.sign);
+        const key = 'setup'+s.sign;
+        s.notify = Boolean(prior && !sent.includes(key) && (s.sign > 0 ? last.l <= prior.lo : last.h >= prior.hi));
+        if (s.notify) {
+          sent.push(key);
+          title = s.kind;
+          detail = describe(s) + ' Crossed the hourly close band. Replay: ' + replay + ' Watch only.';
+        }
+      }
+    }
+    // A fixed four-hour outer level gets one quiet alert per side per UTC day.
+    // Ignore touches on a candle which already has a setup or outcome alert.
+    if (!title && prev?.anchor && prev.ref.start === floor(last.t,4*H) && prev.at === last.t) {
+      const {low,high} = prev.anchor;
+      const touched = [];
+      for (const [side,hit,value] of [['low',last.l <= low,low],['high',last.h >= high,high]]) {
+        if (hit && !sent.includes(side)) {
+          sent.push(side);
+          touched.push(side+' '+price(value));
+        }
+      }
+      if (touched.length) {
+        title = '4h level touched';
+        detail = 'From ' + hm(prev.ref.start) + ' UTC: ' + touched.join(' and ') + '. A touch alone gives no reversal signal.'
+          + (active ? ' ' + describe(active) : ' Watch ' + price(ref.low) + ' / ' + price(ref.high) + ' for a reclaim or rejection.');
+      }
+    }
+    const state = {symbol, at, price:last.c, forecast:f, ref, stats, active, history, seen, anchor, sent};
+    const brief = !prev || floor(prev.at,DAY) !== floor(at,DAY);
+    if (!title && !brief) return {state};
+    const [four, day] = f.levels;
+    const message = [
+      'Binance perpetual · ' + hm(at) + ' UTC · ' + price(last.c) + ' USDT',
+      (title && detail) || (active ? describe(active) : 'Wait for a dip below ' + price(ref.low) + ' and a green 5m reclaim, or a red 5m rejection from above ' + price(ref.high) + ', closing back inside.'),
+      hm(f.at+H) + ' UTC close band ' + price(f.lo) + '–' + price(f.hi) + '.',
+      'Outer levels from ' + hm(f.at) + ' UTC · 4h ' + price(four.low) + '–' + price(four.high) + ' · 24h ' + price(day.low) + '–' + price(day.high) + '.',
+      ...(summarize && f.context ? [summarize(f.context)] : []),
+      '24h ' + f.day.toFixed(1) + '% · 7d ' + f.week.toFixed(1) + '%. Research only. No proven direction.'
+    ].join('\n');
+    return {state, push:{title:symbol+' | ' + (title || 'Daily watch'), message, click:url, priority:title && title !== '4h level touched'?'default':'low', tags:['chart_with_upwards_trend']}};
+  }
+
+  async function getBars(step,end,n,pair=symbol) {
+    const interval = step === H ? '1h' : '5m';
+    const base = 'https://fapi.binance.com/fapi/v1/klines?symbol=' + pair + 'USDT&interval=' + interval;
+    const rows = [];
+    for (let start = end - step*n; start < end; start += 1000*step) {
+      const limit = Math.min(1000,(end-start)/step);
+      const res = await fetch(base + '&startTime=' + start + '&endTime=' + (start + limit*step - 1) + '&limit=' + limit,
+        {signal:AbortSignal.timeout(6000)});
+      if (!res.ok) throw Error('Binance ' + pair + ' ' + res.status);
+      rows.push(...await res.json());
+    }
+    return checked(rows,end,step,n);
+  }
+
+  // The two writes commit together. Older observations cannot replace a newer
+  // watch or queue a stale alert. The relay checks expiry again before posting.
+  function statements({state,push}, now) {
+    const stamp = iso(state.at);
+    const out = [{sql:`INSERT INTO live_quotes(name, observed_at, body) VALUES (?, ?, ?)
+      ON CONFLICT(name) DO UPDATE SET observed_at=excluded.observed_at, body=excluded.body
+      WHERE excluded.observed_at > live_quotes.observed_at`, params:[feed, stamp, JSON.stringify(state)]}];
+    if (push) out.push({sql:`INSERT INTO push_outbox(queued_at, expires_at, body, dedupe_key)
+      SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM live_quotes WHERE name=? AND observed_at=?)
+      ON CONFLICT(dedupe_key) DO NOTHING`, params:[iso(now),iso(state.at+M5),JSON.stringify(push),key+':'+stamp,feed,stamp]});
+    return out;
+  }
+
+  async function run({read,write,clock=Date.now,load=getBars}) {
+    const now = clock(), at = floor(now,M5), hour = floor(at,H);
+    if (now-at > 90000) throw Error(`${symbol} scan too late`);
+    const prev = await read();
+    if (prev && (prev.symbol ?? 'NEAR') !== symbol) throw Error('Wrong watch state');
+    if (prev?.at >= at) return;
+    let factors = prev?.factors, f = prev?.forecast;
+    if (f?.at !== hour) {
+      const refresh = factors?.day !== floor(hour,DAY);
+      const hours = await load(H,hour,refresh ? 8761 : 721);
+      if (refresh) factors = {day:floor(hour,DAY), values:hourFactors(hours)};
+      f = {...forecast(hours,hour,factors.values), onTime:at===hour};
+      if (context) f.context = await context(hours, hour, load);
+    }
+    const bars = await load(M5,at,96);
+    const output = advance(prev,f,bars,now);
+    output.state.factors = factors;
+    const done = clock();
+    if (done-at > 90000 || done < now) throw Error(`${symbol} inputs expired`);
+    await write(statements(output,done));
+    return output;
+  }
+
+  async function main() {
+    const {d1,d1Batch} = await import('./d1-client.mjs');
+    const env = process.env;
+    if (!env.NTFY_TOPIC) throw Error(`${symbol} watch needs the FCS phone channel`);
+    const result = await run({
+      read:async () => JSON.parse((await d1(env,"SELECT body FROM live_quotes WHERE name=?",[feed]))[0]?.body || 'null'),
+      write:rows => d1Batch(env,rows)
+    });
+    console.log(result ? symbol+' ' + iso(result.state.at) + ' ' + (result.push?.title || 'watching') : symbol+' already recorded');
+  }
+
+  return {checked, hourlyBand, forecast, reference, signal, settle, advance, statements, run, main};
+}

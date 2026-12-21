@@ -2,7 +2,10 @@
 // [open millisecond, open, high, low, close] in chronological order.
 // The outer-level notification channel is suppressed to isolate setup pushes.
 import { readFileSync } from 'node:fs';
-import { advance, hourlyBand } from './near-watch.mjs';
+const symbol=process.argv[3] || 'NEAR';
+if (!['NEAR','XLM'].includes(symbol)) throw Error('Expected NEAR or XLM');
+const {advance,hourlyBand} = await (symbol === 'XLM' ? import('./xlm-watch.mjs') : import('./near-watch.mjs'));
+console.log('Replaying',symbol);
 const H = 3600000, S = 300000;
 const start = Date.parse('2025-01-01'), end = Date.parse('2026-12-01');
 const source = JSON.parse(readFileSync(process.argv[2], 'utf8'));

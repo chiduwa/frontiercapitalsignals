@@ -107,7 +107,7 @@ test('D1 statements are idempotent and hide stale readings from the page', async
 test('automated scanner caches the same forecast across five-minute ticks and refuses late output',async()=>{
   let now=t+12000, state, loads=[];
   const opts={clock:()=>now, read:async()=>state,
-    write:async q=>{state=JSON.parse(q[0].params[1])},
+    write:async q=>{state=JSON.parse(q[0].params.at(-1))},
     load:async(step,end,n)=>{loads.push(n);return rows(end,n,step).map((b,i)=>({...b,c:step===H && (n-i)%2===0 ? 99 : 100}))}};
   assert.match((await run(opts)).push.title,/Daily watch/);
   now+=S;
