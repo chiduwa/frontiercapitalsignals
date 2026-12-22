@@ -1,5 +1,6 @@
 // Single-pair USD-M watch. The hourly close band (E041) and the separate high/low
 // touch levels (E064) answer different questions. Neither predicts direction.
+import { monitorCheck } from './watch-confirmation.mjs';
 import { volatilityReference, trackScores } from './watch-scores.mjs';
 import { profiles, validForecast, validReference, midpoint } from '../watch-profiles.js';
 import { phoneOn } from '../push-policy.js';
@@ -88,11 +89,14 @@ export function createWatch({symbol, model, context, summarize}) {
       trigger: bar.c, level: up ? low : high, invalid, target: mid };
   }
 
-  function settle(active, bars, at) {
+  function settle(active, bars, at, processedThrough=0) {
     if (!active) return null;
+    // Already observed closes cannot be re-graded after an exchange revision.
+    // On a scan gap, still evaluate every previously unseen closing candle.
+    const from = Math.max(active.at,processedThrough);
     const end = Math.min(at, active.until);
-    const since = bars.filter(b => b.t >= active.at && b.t < end);
-    if (since.length * M5 !== end - active.at) return {status:'History gap', at};
+    const since = bars.filter(b => b.t >= from && b.t < end);
+    if (since.length * M5 !== end - from) return {status:'History gap', at};
     for (const b of since) {
       const failed = active.sign * (b.c - active.invalid) <= 0;
       const reached = active.sign * (b.c - active.target) >= -8*Number.EPSILON*b.c;
@@ -130,7 +134,7 @@ export function createWatch({symbol, model, context, summarize}) {
     const anchor = f.at === ref.start && f.onTime ? f.levels[0] : prev?.ref?.start === ref.start ? prev.anchor : null;
     const sent = prev && floor(prev.at,DAY) === floor(at,DAY) ? [...prev.sent] : [];
     let active = prev?.active || null, history = prev?.history || [], title, detail, quiet = false;
-    const result = settle(active,bars,at);
+    const result = settle(active,bars,at,prev?.at);
     let seen = prev?.ref?.start === ref.start ? [...prev.seen] : [];
     if (result) {
       history = [{...active, result}, ...history].slice(0,30);
@@ -174,6 +178,7 @@ export function createWatch({symbol, model, context, summarize}) {
     }
     const audit=trackScores(prev?.audit,old,f);
     const state = {symbol, audit, at, price:last.c, forecast:f, ref, stats, active, history, seen, anchor, sent};
+    state.confirmation=monitorCheck(prev,state,last);
     const brief = !prev || floor(prev.at,DAY) !== floor(at,DAY);
     if (!title && !brief) return {state};
     const day = f.levels[1], pct = v => (v > 0 ? '+' : '') + v.toFixed(1) + '%';
@@ -231,6 +236,15 @@ export function createWatch({symbol, model, context, summarize}) {
     if (push) out.push({sql:`INSERT INTO push_outbox(queued_at, expires_at, body, dedupe_key)
       SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM live_quotes WHERE name=? AND observed_at=?)
       ON CONFLICT(dedupe_key) DO NOTHING`, params:[iso(now),iso(state.at+M5),JSON.stringify(push),key+':'+stamp,feed,stamp]});
+    // Select from the winning row, even if a concurrent run attempted to
+    // write different observations at the same timestamp.
+    if(state.confirmation?.events?.length) out.push({sql:`INSERT INTO watch_entry_observations
+      (symbol,setup_ms,phase,observed_ms,version,detail)
+      SELECT ?,json_extract(e.value,'$.setup'),json_extract(e.value,'$.phase'),
+             json_extract(q.body,'$.at'),1,json_extract(e.value,'$.detail')
+      FROM live_quotes q,json_each(q.body,'$.confirmation.events') e
+      WHERE q.name=? AND q.observed_at=?
+      ON CONFLICT(symbol,setup_ms,version,phase) DO NOTHING`,params:[symbol,feed,stamp]});
     return out;
   }
 

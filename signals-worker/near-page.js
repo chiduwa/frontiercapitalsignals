@@ -1,3 +1,4 @@
+import { entryCard } from './watch-entry.js';
 import { studyCard, practiceScript } from './watch-study.js';
 import { calibration } from './watch-calibration.js';
 import { profiles, replayText, validForecast, validReference, midpoint } from './watch-profiles.js';
@@ -34,6 +35,7 @@ function render(s, symbol) {
     <div class="labels"><div>Low<b>${fmt(r.low)}</b></div><div>Midpoint<b>${midpoint(r.mid,profiles[symbol].digits)}</b></div><div>High<b>${fmt(r.high)}</b></div></div>
     <p class="muted">Previous four-hour candle · ${time(r.start-4*H)} to ${time(r.start)} UTC. New reference at ${time(r.start+4*H)}. An active setup keeps its original levels.</p>
     </section>
+    ${entryCard(s,symbol)}
     <section><small>Forecast from ${fmt(f.ref)} · ${time(f.at)} UTC</small>
     <h2>${fmt(f.lo)} – ${fmt(f.hi)}</h2><p>Target of 80% coverage for the ${time(f.at+H)} UTC close. Expected hourly high–low move ≈ ${(Math.expm1(f.width)*100).toFixed(2)}%.</p>
     <p>${caution}At ${time(f.at)} UTC, ${coverage.toFixed(1)}% of the next hourly closes fell inside the band over 699 days from January 2025 through November 2026.</p>

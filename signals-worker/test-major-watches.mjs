@@ -61,7 +61,7 @@ for(const [symbol,other,precision,alerts,hit] of [['BTC','ETH',1,433,56],['ETH',
 }
 test('four independent market rows and pushes on the same candle, no duplicate pushes on retry',async()=>{
   const db=new DatabaseSync(':memory:');
-  for(const n of ['0067_live_quotes','0068_push_outbox']) db.exec(readFileSync(new URL('./migrations/'+n+'.sql',import.meta.url),'utf8'));
+  for(const n of ['0067_live_quotes','0068_push_outbox','0071_watch_entry_observations']) db.exec(readFileSync(new URL('./migrations/'+n+'.sql',import.meta.url),'utf8'));
   db.exec('ALTER TABLE push_outbox ADD COLUMN dedupe_key TEXT; CREATE UNIQUE INDEX uq ON push_outbox(dedupe_key)');
   for (const sym of Object.keys(coins)){
     const {writes}=await scan(sym);

@@ -1,0 +1,4 @@
+rule,accepted,exchangeable,observed,random_mean,difference,random_low,random_high,p_one_sided
+quiet,799,254,-16.47449,-16.88752,0.41303,-18.52121,-15.26764,0.31217
+follow,651,277,-18.51337,-17.88452,-0.62885,-19.84635,-15.96413,0.74106
+combined,384,276,-16.96164,-18.31352,1.35188,-21.82598,-14.71151,0.23469

@@ -63,7 +63,7 @@ test('peer and size line reads plainly and drops only what is missing',()=>{
 
 test('separate queues and stale/other-asset guards, including simultaneous candles',async()=>{
   const db=new DatabaseSync(':memory:');
-  for(const n of ['0067_live_quotes','0068_push_outbox']) db.exec(readFileSync(new URL('./migrations/'+n+'.sql',import.meta.url),'utf8'));
+  for(const n of ['0067_live_quotes','0068_push_outbox','0071_watch_entry_observations']) db.exec(readFileSync(new URL('./migrations/'+n+'.sql',import.meta.url),'utf8'));
   db.exec('ALTER TABLE push_outbox ADD COLUMN dedupe_key TEXT; CREATE UNIQUE INDEX uq ON push_outbox(dedupe_key)');
   const x=await scan(xlm), n=await scan(near);
   for(const packet of [x,n,x,n]) for(const q of packet.writes) db.prepare(q.sql).run(...q.params);

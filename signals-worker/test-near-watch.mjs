@@ -109,7 +109,7 @@ test('duplicate runs cannot double-count. Skipped and partial hours earn no cred
 
 test('D1 statements are idempotent and hide stale readings from the page', async()=>{
   const db=new DatabaseSync(':memory:');
-  for(const n of ['0067_live_quotes','0068_push_outbox']) db.exec(readFileSync(new URL('./migrations/'+n+'.sql',import.meta.url),'utf8'));
+  for(const n of ['0067_live_quotes','0068_push_outbox','0071_watch_entry_observations']) db.exec(readFileSync(new URL('./migrations/'+n+'.sql',import.meta.url),'utf8'));
   db.exec('ALTER TABLE push_outbox ADD COLUMN dedupe_key TEXT; CREATE UNIQUE INDEX uq ON push_outbox(dedupe_key)');
   const output=next(init(),green), initial=advance(null,make(),rows(t),t);
   for(const x of [output,output,initial]) {
@@ -234,5 +234,69 @@ test('one bounded retry uses the same range, never repeats a write or retries th
     await assert.rejects(scan());
     assert.equal(calls.length,n);
     assert.equal(writes,1);
+  }
+});
+
+import {startCheck,checkNext} from './scripts/watch-confirmation.mjs';
+import {entryCard,entryReplay} from './watch-entry.js';
+
+test('the first follow-through candle controls both sides, with no second chance at clock or risk filters',()=>{
+  for(const sign of [1,-1]){
+    const setup={at:t+4*S,sign,target:100,invalid:100-sign*6};
+    const seed=startCheck(setup,init().ref,sign===1?green:red,'calm');
+    const bar={t:setup.at,c:100-sign*3.5};
+    assert.equal(checkNext(seed,setup,bar).status,'observed');
+    assert.equal(checkNext({...seed,quiet:false},setup,bar).status,'volatility');
+    assert.equal(checkNext(seed,setup,{...bar,c:100-sign*2}).status,'distance');
+    assert.equal(checkNext(seed,setup,{...bar,c:100-sign*5}).status,'no-follow');
+    assert.equal(checkNext(seed,setup,{...bar,t:bar.t+S}).status,'gap');
+    assert.equal(checkNext({...seed,at:t+2*S},{...setup,at:t+2*S},{...bar,t:t+2*S}).status,'clock');
+  }
+});
+function triggerCheck(){
+  const f={...make(),baseline:{half:.01,regime:'regular'}};
+  const state=advance(null,f,rows(t+3*S),t+3*S).state;
+  return next(state,green).state;
+}
+test('frozen paper decisions precede delayed marks and D1 duplicates cannot replace an observation',()=>{
+  const start=triggerCheck(), decision=next(start,{c:96.5}).state;
+  assert.equal(decision.confirmation.live.combined,true);
+  assert.equal(start.confirmation.live.status,'waiting');
+  assert.equal(decision.confirmation.live.marks.combined,undefined);
+  const mark=next(decision,{c:97}).state;
+  // next() replaces previously processed bars with 100, a revised close
+  // that would have invented a midpoint hit before this delayed mark.
+  assert.equal(mark.confirmation.live.marks.combined,97);
+  const ended=next(mark,{c:100}).state;
+  assert.equal(ended.confirmation.book.n,undefined);
+  const scored=next(ended,{c:99}).state;
+  const book=scored.confirmation.book;
+  assert.equal(book.n,1);
+  assert.ok(Math.abs(book.combined.net-((99/97-1)*10000-14))<1e-8);
+  assert.equal(next(scored,{c:99}).state.confirmation.book.n,1);
+  assert.equal(next(start,{c:94},start.at+2*S).state.confirmation.book.gaps,1);
+  assert.equal(next(ended,{c:99},ended.at+2*S).state.confirmation.book.gaps,1);
+  const early=next(start,{c:100}).state;
+  const skipped=next(early,{c:99}).state.confirmation.book;
+  assert.equal(skipped.n,1);
+  assert.equal(skipped.combined,undefined);
+  const db=new DatabaseSync(':memory:');
+  for(const n of ['0067_live_quotes','0071_watch_entry_observations']) db.exec(readFileSync(new URL('./migrations/'+n+'.sql',import.meta.url),'utf8'));
+  const save=state=>{for(const q of statements({state},state.at+12000)) db.prepare(q.sql).run(...q.params);};
+  for(const state of [start,decision,next(start,{c:95.1}).state,mark,ended,scored,scored,start]) save(state);
+  const events=db.prepare('SELECT phase,detail FROM watch_entry_observations ORDER BY observed_ms').all();
+  assert.deepEqual(events.map(x=>x.phase),['start','decision','delayed','terminal','outcome']);
+  assert.equal(JSON.parse(events[1].detail).combined,true);
+  assert.equal(JSON.parse(events[4].detail).exit,99);
+  db.close();
+  assert.match(entryCard(start,'NEAR'),/00:25 UTC/);
+  assert.match(entryCard(decision,'NEAR'),/No validated entry/);
+  assert.match(entryCard(scored,'NEAR'),/1 \/ 1/);
+});
+test('all displayed entry results use the same five-minute delay as the forward comparison',()=>{
+  const lines=readFileSync(new URL('./docs/entry-results.csv',import.meta.url),'utf8').trim().split('\n').slice(1);
+  for(const [sym,evidence] of Object.entries(entryReplay)){
+    const row=lines.find(line=>line.startsWith('filtered,2026,'+sym+',5,combined,')).split(',');
+    assert.deepEqual(evidence,[+row[5],+row[6],+row[9]]);
   }
 });
