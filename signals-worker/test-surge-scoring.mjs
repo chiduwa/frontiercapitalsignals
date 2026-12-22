@@ -87,3 +87,36 @@ test('the scan itself uses these: no price-now scoring, no fill history, no sile
   assert.doesNotMatch(src, /spot_bot_fills|combinePushes/);
   assert.match(src, /futuresUnread: h\.futuresUnread/);
 });
+
+test('invalid input stays ungraded and nonfinite peers cannot pollute the benchmark',async()=>{
+  for (const bad of [{cast_at:'bad'},{cast_at:iso(T+1)},{entry_price:Infinity},{entry_price:true},
+                     {dir:0},{horizon_hours:0},{horizon_hours:1.5}]) {
+    assert.equal(scoreCast({...row,...bad},closes,T+26*HOUR),null);
+  }
+  const broken=new Map([[iso(T),100],[iso(T+24*HOUR),Infinity]]);
+  assert.equal(scoreCast(row,{...closes,ABC:broken},T+26*HOUR),null);
+  const r=scoreCast(row,{...closes,BROKEN:broken},T+26*HOUR);
+  assert.equal(r.market.n,41);
+  assert.ok(Number.isFinite(r.market.marketMovePct));
+  const {held}=await loadCoinSets({nowMs:T,query:async()=>[
+    {symbol:'FAKEUSDT',observed_at:iso(T+HOUR),position_amt:1},
+    {symbol:'BADUSDT',observed_at:iso(T),position_amt:Infinity},
+    {symbol:'BOOLUSDT',observed_at:iso(T),position_amt:true}
+  ]});
+  assert.equal(held.size,0);
+});
+
+import {currentSurgeBars} from './scripts/surge-scoring.mjs';
+test('the volume scanner cannot mistake an older or broken series for the current hour',()=>{
+  const bars=Array.from({length:60},(_,i)=>({openTime:iso(T+(i-59)*HOUR),open:2,close:2,high:3,low:1,trades:55,quoteVolume:700}));
+  const read=b=>currentSurgeBars(b,T+300000);
+  assert.equal(read(bars).length,60);
+  assert.equal(read(bars.slice(0,-1)).length,0);
+  assert.equal(read([...bars,{...bars.at(-1),openTime:iso(T+HOUR)}]).length,0);
+  assert.equal(read(bars.toSpliced(40,1)).length,19);
+  assert.equal(read(bars.toSpliced(40,0,bars[40])).length,19);
+  for(const patch of [{trades:-1},{quoteVolume:NaN},{high:1},{low:4},{trades:0,quoteVolume:0,high:2,low:2}]){
+    assert.equal(read(bars.with(58,{...bars[58],...patch})).length,1);
+  }
+  assert.equal(read(bars.with(59,{...bars[59],trades:0,quoteVolume:0,high:2,low:2})).length,60);
+});

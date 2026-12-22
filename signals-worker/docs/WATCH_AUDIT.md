@@ -66,3 +66,11 @@ done
 ```
 
 The first setup replay for each coin exits unsuccessfully if the public totals differ. Automated page tests compare hour labels, warnings and overall coverage with the archived CSV.
+
+## Forward check on 22 December 2026
+
+At 06:00 UTC, an independent calculation from fresh hourly exchange candles agreed with all four published hourly bands, prior four-hour ranges, 24-hour outer levels and all 39 paired scores. BTC had nine graded hours and each other coin had ten. NEAR and XLM had lower interval loss than the benchmark so far. BTC and ETH had higher loss. This short record cannot settle which forecast is better.
+
+BTC timed out on the 05:00 UTC read. Its 05:05 update was marked late and received no credit. The four watches now allow one retry of the identical main-symbol candle request on timeout, selected network errors or HTTP 502–504, within the freshness and service time budgets. This does not retry throttling, bad candles, peer reads, writes or phone messages.
+
+The hourly spot volume scan checks that its last row is forming in the current hour and uses only consecutive observations after any broken historical row. It stops if collection crosses the hour or no current pairs remain. Invalid scores stay open and a concurrent rerun cannot replace a settled outcome.

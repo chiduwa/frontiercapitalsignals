@@ -97,6 +97,7 @@ if ! sudo -u "$RUN_USER" node --check "$STAGE_DIR/trading-bot/src/index.mjs" >"$
    || ! sudo -u "$RUN_USER" node --check "$STAGE_DIR/signals-worker/scripts/quote-relay.mjs" >>"$TEST_LOG" 2>&1 \
    || ! sudo -u "$RUN_USER" node --test "$STAGE_DIR/signals-worker/test-recorders.mjs" \
       "$STAGE_DIR/signals-worker/test-live-scan-delivery.mjs" \
+      "$STAGE_DIR/signals-worker/test-surge-scoring.mjs" \
       "$STAGE_DIR/signals-worker/test-fuel-shadow.mjs" \
       "$STAGE_DIR/signals-worker/test-liquidation-collector.mjs" \
       "$STAGE_DIR/signals-worker/test-positioning-watch.mjs" \

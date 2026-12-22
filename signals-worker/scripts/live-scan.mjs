@@ -44,7 +44,7 @@ import { loadGaps, futuresGapFor } from './futures-gap.mjs';
 import { formatPct, formatPrice } from './price-change.mjs';
 import { batchPushes } from './push-batch.mjs';
 import { deliverSurgeBatch, loadPushedBars, markQuiet, sendPush, surgeBarKey } from './live-scan-delivery.mjs';
-import { loadCoinSets, scoreMatured } from './surge-scoring.mjs';
+import { currentSurgeBars, loadCoinSets, scoreMatured } from './surge-scoring.mjs';
 import { runDecouplingWatch } from './decoupling-watch-io.mjs';
 import { runCoinRotation } from './coin-rotation-io.mjs';
 import { runExhaustionFollowups } from './exhaustion-followup.mjs';
@@ -217,7 +217,17 @@ async function main() {
   const { watch, held } = await loadCoinSets({ env, query: d1 });
   const mine = (sym) => watch.has(sym) || held.has(sym);   // coins he follows or has open
 
-  const barsBySymbol = await fetchAllBars(pairs);
+  const fetched = await fetchAllBars(pairs);
+  const barsBySymbol = {}, asOf = Date.now();
+  if (Math.floor(asOf/3600000)!==Math.floor(Date.parse(nowIso)/3600000))
+    throw Error('volume scan crossed the hour during collection');
+  for (const [sym,bars] of Object.entries(fetched)) {
+    const clean = currentSurgeBars(bars,asOf);
+    if (clean.length>=2) barsBySymbol[sym]=clean;
+  }
+  const usable = Object.keys(barsBySymbol).length;
+  if (!usable) throw Error('no current volume candles available');
+  if (usable < pairs.length) console.warn('volume scan: '+usable+' of '+pairs.length+' symbols have a current reading');
   const priceBySymbol = {};
   const closesBySymbol = {};
   const printsBySymbol = {};

@@ -188,16 +188,35 @@ export function createWatch({symbol, model, context, summarize}) {
     return {state, push:{title:symbol + ' | ' + (title || 'Daily watch'), message, click:url, priority:title && !quiet ? 'default' : 'low', tags:['chart_with_upwards_trend']}};
   }
 
-  async function getBars(step,end,n,pair=symbol) {
+  async function getBars(step,end,n,pair=symbol,retry) {
     const interval = step === H ? '1h' : '5m';
     const base = 'https://fapi.binance.com/fapi/v1/klines?symbol=' + pair + 'USDT&interval=' + interval;
     const rows = [];
     for (let start = end - step*n; start < end; start += 1000*step) {
       const limit = Math.min(1000,(end-start)/step);
-      const res = await fetch(base + '&startTime=' + start + '&endTime=' + (start + limit*step - 1) + '&limit=' + limit,
-        {signal:AbortSignal.timeout(6000)});
-      if (!res.ok) throw Error('Binance ' + pair + ' ' + res.status);
-      rows.push(...await res.json());
+      const endpoint=base + '&startTime=' + start + '&endTime=' + (start + limit*step - 1) + '&limit=' + limit;
+      const readPage=async()=>{
+        const res=await fetch(endpoint,{signal:AbortSignal.timeout(6000)});
+        if (!res.ok) {
+          const err=new Error('Binance '+pair+' '+res.status);
+          err.status=res.status;
+          throw err;
+        }
+        return res.json();
+      };
+      let page;
+      try { page=await readPage(); }
+      catch (err) {
+        // Retry only a transient public read. Never retry throttle responses,
+        // bad data, peer failures or any writes. Keep the same candle cutoff.
+        const transient = [502,503,504].includes(err.status) || err.name==='TimeoutError' ||
+          (err instanceof TypeError && ['ECONNRESET','EAI_AGAIN','UND_ERR_SOCKET','UND_ERR_CONNECT_TIMEOUT'].includes(err.cause?.code));
+        if (!transient || pair!==symbol || !retry?.()) throw err;
+        console.warn(symbol+' '+interval+' retrying once after '+(err.status || err.name));
+        await new Promise(resolve=>setTimeout(resolve,350));
+        page=await readPage();
+      }
+      rows.push(...page);
     }
     return checked(rows,end,step,n);
   }
@@ -215,9 +234,18 @@ export function createWatch({symbol, model, context, summarize}) {
     return out;
   }
 
-  async function run({read,write,clock=Date.now,load=getBars,loud=phoneOn('five-minute-watch')}) {
+  async function run({read,write,clock=Date.now,load,loud=phoneOn('five-minute-watch')}) {
     const now = clock(), at = floor(now,M5), hour = floor(at,H);
     if (now-at > 90000) throw Error(`${symbol} scan too late`);
+    // Budget one retry across all pages. Leave time for D1 before the
+    // 50-second systemd timeout and stay within the 90-second freshness gate.
+    let retried=false;
+    const retry=()=>{
+      if (retried || clock()>Math.min(now+35000,at+80000)) return false;
+      retried=true;
+      return true;
+    };
+    load ??= (step,end,n,pair)=>getBars(step,end,n,pair,retry);
     let prev = await read();
     if (prev && (prev.symbol ?? 'NEAR') !== symbol) throw Error('Wrong watch state');
     if (prev?.at > at) throw Error('watch clock behind latest observation');

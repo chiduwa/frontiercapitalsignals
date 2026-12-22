@@ -6,6 +6,29 @@ import { chunk, forEachConcurrent } from './d1-client.mjs';
 
 const HOUR = 3_600_000;
 
+// Only consecutive venue hours ending in the current forming bar may
+// feed a new call. A historical gap shortens the usable history instead
+// of turning a 49-hour stretch into a 48-hour baseline.
+export function currentSurgeBars(bars, nowMs) {
+  if (!Array.isArray(bars) || !Number.isFinite(nowMs)) return [];
+  let t = Math.floor(nowMs / HOUR) * HOUR;
+  for (let i=bars.length-1; i>=0; i--, t-=HOUR) {
+    const b=bars[i];
+    if (Date.parse(b?.openTime)!==t ||
+        ![b.open,b.high,b.low,b.close].every(v=>Number.isFinite(v) && v>0) ||
+        b.low>Math.min(b.open,b.close) || b.high<Math.max(b.open,b.close) ||
+        !Number.isFinite(b.quoteVolume) || b.quoteVolume<0 ||
+        !Number.isSafeInteger(b.trades) || b.trades<0 ||
+        (b.trades===0)!==(b.quoteVolume===0) ||
+        (b.trades===0 && (b.high!==b.low || i===bars.length-2))) {
+      // If the timestamp is duplicated, neither copy is authoritative.
+      const skip=Date.parse(b?.openTime)===t+HOUR ? 2 : 1;
+      return bars.slice(i+skip);
+    }
+  }
+  return bars;
+}
+
 // A cast is stamped with the OPEN time of its hour and entered at that hour's
 // CLOSE. The window therefore ends at the close of the hour that opened
 // `horizon` hours later: 25 hours after the stamp for a 24-hour call. Until
@@ -20,15 +43,23 @@ export function surgeExitAt(castAt, horizonHours) {
 // hour is still open, or when its candle is missing: an open row is honest, a
 // row scored on the wrong hour is not.
 export function scoreCast(row, closesBySymbol, nowMs) {
+  const issued=Date.parse(row.cast_at);
+  if (!Number.isSafeInteger(issued) || issued%HOUR || !Number.isFinite(nowMs) ||
+      !Number.isSafeInteger(row.horizon_hours) || row.horizon_hours<=0 ||
+      ![-1,1].includes(row.dir) || !Number.isFinite(row.entry_price) || row.entry_price<=0) return null;
+  const end=issued+row.horizon_hours*HOUR;
+  if (!Number.isSafeInteger(end) || end+HOUR>nowMs) return null;
   const at = surgeExitAt(row.cast_at, row.horizon_hours);
-  if (!(nowMs >= Date.parse(at) + HOUR)) return null;
   const exit = closesBySymbol[row.symbol]?.get(at);
-  const r = exit > 0 ? scoreSurgeCast(row.dir, row.entry_price, exit, 1) : null;
-  if (!r) return null;
+  const r = Number.isFinite(exit) && exit > 0 ? scoreSurgeCast(row.dir, row.entry_price, exit, 1) : null;
+  if (!Number.isFinite(r?.pct)) return null;
   // What every scanned coin did over the same hours: the bar a call has to
   // beat, not a coin flip.
-  const exits = {};
-  for (const [sym, closes] of Object.entries(closesBySymbol)) exits[sym] = closes.get(at);
+  const exits = {}, start = new Date(issued).toISOString();
+  for (const [sym, closes] of Object.entries(closesBySymbol)) {
+    const from = closes.get(start), to = closes.get(at);
+    if (Number.isFinite(from) && from>0 && Number.isFinite(to) && to>0 && Number.isFinite((to/from-1)*100)) exits[sym]=to;
+  }
   return { ...r, exit, market: marketWindow(closesBySymbol, row.cast_at, exits, row.dir) };
 }
 
@@ -45,7 +76,7 @@ export async function scoreMatured({ nowIso, closesBySymbol, env, query, log = c
       const r = scoreCast(row, closesBySymbol, Date.parse(nowIso));
       if (!r) continue;
       await query(env, `UPDATE surge_signal_log SET outcome = ?, exit_price = ?, move_pct = ?, scored_at = ?,
-          market_move_pct = ?, base_rate = ?, market_n = ? WHERE id = ?`,
+          market_move_pct = ?, base_rate = ?, market_n = ? WHERE id = ? AND outcome IS NULL`,
       [r.outcome, r.exit, r.pct, nowIso, r.market?.marketMovePct ?? null, r.market?.baseRate ?? null, r.market?.n ?? null, row.id]);
       scored++;
     }
@@ -66,7 +97,10 @@ export async function loadCoinSets({ env, query, nowMs = Date.now(), log = conso
   try {
     const rows = await query(env, 'SELECT symbol, position_amt, observed_at FROM account_journal_current_positions');
     for (const r of rows) {
-      if (Number(r.position_amt) > 0 && nowMs - Date.parse(r.observed_at) <= HELD_MAX_AGE_HOURS * HOUR) {
+      const age = nowMs - Date.parse(r.observed_at);
+      const amount = typeof r.position_amt === 'string' && /^-?\d+(?:\.\d+)?$/.test(r.position_amt)
+        ? Number(r.position_amt) : r.position_amt;
+      if (Number.isFinite(amount) && amount > 0 && age >= 0 && age <= HELD_MAX_AGE_HOURS * HOUR) {
         held.add(String(r.symbol || '').toUpperCase().replace(/(USDT|USDC)$/, '').replace(/^(1000000|1000|1M)(?=[A-Z])/, ''));
       }
     }

@@ -210,3 +210,29 @@ test('repair a corrupt cache without backdating, changing history or enabling ph
   now-=S;
   await assert.rejects(run(opts),/clock behind/);
 });
+
+test('one bounded retry uses the same range, never repeats a write or retries throttles and invalid candles',async ctx=>{
+  let replies=[], calls=[], writes=0,now=t+S+12000;
+  ctx.mock.method(globalThis,'fetch',async url=>{
+    calls.push(url);
+    const response=replies.shift();
+    if(response==='timeout') throw new DOMException('timeout','TimeoutError');
+    if(response==='late'){now+=36000;throw new DOMException('timeout','TimeoutError');}
+    if(response===200) return Response.json(rows(t+S).map(b=>[b.t,b.o,b.h,b.l,b.c,5,b.t+S-1,500,2]));
+    if(response==='empty') return Response.json([]);
+    return new Response('',{status:response});
+  });
+  const scan=()=>run({clock:()=>now,read:async()=>init(),write:async()=>{writes++;}});
+  replies=['timeout',200];
+  await scan();
+  assert.equal(writes,1);
+  assert.equal(calls.length,2);
+  assert.equal(calls[0],calls[1]);
+  for(const [sequence,n] of [[[503,504,200],2],[[429,200],1],[[400,200],1],[['empty',200],1],[['late',200],1]]){
+    calls=[];
+    replies=sequence;
+    await assert.rejects(scan());
+    assert.equal(calls.length,n);
+    assert.equal(writes,1);
+  }
+});
