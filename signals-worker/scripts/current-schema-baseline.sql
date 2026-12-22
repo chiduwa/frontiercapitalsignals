@@ -84,4 +84,5 @@ INSERT OR IGNORE INTO d1_migrations (name) VALUES
   ('0067_live_quotes.sql'),
   ('0068_push_outbox.sql'),
   ('0069_push_dedupe_record.sql'),
-  ('0070_forecast_outcomes_removed.sql');
+  ('0070_forecast_outcomes_removed.sql'),
+  ('0071_watch_entry_observations.sql');
