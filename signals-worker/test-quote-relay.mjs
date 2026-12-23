@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { RELAY_COINS, RELAY_MIN_TRADES_24H, deliverPushes, packQuotes, runRelay } from './scripts/quote-relay.mjs';
-import { BINANCE_LIVE_MIN_TRADES_24H, DAY_ZONE_SYMBOLS, buildLivePrices, fetchDayZoneLowQuotes, loadDayLowRecord, relayed, relayedDayZoneQuotes, attachDayRange, mergeLivePrices, dispatchDayZoneAlerts, notifyBestHours, scoreDayLowAlerts, sendPush } from './worker.js';
+import { BINANCE_LIVE_MIN_TRADES_24H, DAY_ZONE_SYMBOLS, buildLivePrices, fetchDayZoneLowQuotes, loadDayLowRecord, relayed, relayedDayZoneQuotes, attachDayRange, mergeLivePrices, updateSessionExtremes, carryForwardCollapsedClasses, dispatchDayZoneAlerts, notifyBestHours, scoreDayLowAlerts, sendPush } from './worker.js';
 
 const MIN = 60_000, DAY = 86_400_000;
 // D1 as the Worker sees it, over real SQLite with the production migrations.
@@ -120,14 +120,39 @@ test("another coin's price never lands on a row with the same ticker", () => {
   assert.equal(range('another-aero').dayRange, undefined);
 });
 
-test('a day-zone quote that expires while the bars are awaited is not used', async () => {
-  const order = [], envs = { FCS_DB: { prepare: () => ({ bind: (name) => ({ first: async () => { order.push(name); return null; } }) }) } };
-  const now = new Date().toISOString();
-  await withFetch(refused, () => relayedDayZoneQuotes(envs, { date: now.slice(0, 10), bySymbol: {} }, now));
-  assert.deepEqual(order, ['spot-bars'], 'no bars, no use for quotes');
-  const both = { FCS_DB: { prepare: () => ({ bind: (name) => ({ first: async () => { order.push(name); return { observed_at: now, body: '{"bars":{},"quotes":{}}' }; } }) }) } };
-  order.length = 0; await relayedDayZoneQuotes(both, { date: now.slice(0, 10), bySymbol: {} }, now);
-  assert.deepEqual(order, ['spot-bars', 'spot-quotes'], 'the quotes are read last');
+test('a new coin under an old ticker starts its own day', () => {
+  const iso = '2026-12-23T12:00:00Z', at = Date.parse(iso), tick = (id, price) => ({ crypto: { AERO: { id, price, at } } });
+  const first = updateSessionExtremes(null, tick('old-aero', 10), iso);
+  assert.deepEqual(updateSessionExtremes(first, tick('old-aero', 11), iso).bySymbol['crypto|AERO'], { id: 'old-aero', open: 10, high: 11, low: 10, last: 11 });
+  assert.deepEqual(updateSessionExtremes(first, tick('new-aero', 11), iso).bySymbol['crypto|AERO'], { id: 'new-aero', open: 11, high: 11, low: 11, last: 11 });
+});
+
+test('a carried board keeps the Binance matches it was built with', () => {
+  const now = Date.now(), old = { generated_at: new Date(now - 3600_000).toISOString(), binanceSpotSymbols: ['BTC'], crypto: { universe: 200, breakout: [] } };
+  const next = { generated_at: new Date(now).toISOString(), binanceSpotSymbols: ['BTC', 'AERO'], crypto: { universe: 70, breakout: [] } };
+  assert.deepEqual(carryForwardCollapsedClasses(next, old, now).binanceSpotSymbols, ['BTC']);
+  assert.deepEqual(carryForwardCollapsedClasses({ ...next, crypto: { universe: 190 } }, old, now).binanceSpotSymbols, ['BTC', 'AERO']);
+});
+
+test('day-zone data that expires while the other half is awaited is not used', async () => {
+  const day = '2026-12-23', now = `${day}T00:07:39.000Z`, ms = Date.parse(now), start = Date.parse(`${day}T00:00:00Z`);
+  const zones = { date: day, bySymbol: { XLM: { source: 'binance-spot', open: 100, bottom: 95, medianDownPct: 3 } } };
+  const read = (slow, age) => relayedDayZoneQuotes({ FCS_DB: { prepare: () => ({ bind: (name) => ({ first: async () => {
+    if (name === slow) await new Promise((r) => setTimeout(r, 1000));
+    return { observed_at: new Date(ms - (name === slow ? 0 : age)).toISOString(), body: name === 'spot-quotes' ? '{"quotes":{"XLM":[94]}}' : JSON.stringify({ bars: { XLM: [[start, 94, 94, 1, 1], [start + 300_000, 94, 94, 1, 1]] } }) };
+  } }) }) } }, zones, now);
+  const asked = []; const none = async (u) => { asked.push(u); return refused(u); };
+  await withFetch(none, () => read('spot-quotes', 4 * MIN)); assert.equal(asked.length, 0, 'fresh bars are used');
+  await withFetch(none, () => read('spot-quotes', 5 * MIN - 500)); assert.ok(asked.length > 0, 'expired bars are not');
+});
+
+test('an older quote does not hide a newer candle in the buy band', async () => {
+  const day = '2026-12-23', start = Date.parse(`${day}T00:00:00Z`), nowIso = `${day}T00:06:00.000Z`;
+  const z = { source: 'binance-spot', open: 100, bottom: 95, medianDownPct: 3 }, zones = { date: day, bySymbol: { XLM: z } };
+  const bars = { XLM: [[start, 93, 94, 1e6, 5], [start + 300_000, 93, 94, 1e6, 5]] };
+  const direct = await fetchDayZoneLowQuotes(zones, nowIso, null, { quotes: {}, bars });
+  const hidden = await fetchDayZoneLowQuotes(zones, nowIso, null, { quotes: { XLM: [100] }, bars });
+  assert.equal(direct.XLM?.price, 94); assert.deepEqual(hidden, direct);
 });
 
 test('past Buy watch pushes are scored from the stored days', async () => {

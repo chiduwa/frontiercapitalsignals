@@ -5395,7 +5395,11 @@ const RELAY_MAX_AGE_MS = 5 * 60_000;
 export const RELAY_WAIT_MS = 20_000;
 const RELAY_RETRY_MS = Object.freeze([1000, 4000, 8000]);
 const d1Busy = (error) => /overloaded|too many (requests|resources)|\b7429\b/i.test(String(error?.message || error));
-export async function relayed(env, name, nowMs = Date.now(), maxAgeMs = RELAY_MAX_AGE_MS, retryUntil = 0) {
+export async function relayed(...args) {
+  return (await relayedRow(...args))?.body ?? null;
+}
+// With the time it was stored, for a caller that waits on something else before using it.
+async function relayedRow(env, name, nowMs = Date.now(), maxAgeMs = RELAY_MAX_AGE_MS, retryUntil = 0) {
   if (!env?.FCS_DB) return null;
   const started = Date.now();
   const read = async (tries = 0) => {
@@ -5409,9 +5413,9 @@ export async function relayed(env, name, nowMs = Date.now(), maxAgeMs = RELAY_MA
   };
   try {
     const row = await read();
-    const age = nowMs + (Date.now() - started) - Date.parse(row?.observed_at); // the wait counts
+    const at = Date.parse(row?.observed_at), age = nowMs + (Date.now() - started) - at; // the wait counts
     if (!(age >= -LIVE_QUOTE_MAX_AHEAD_MS && age <= maxAgeMs)) throw new Error(row ? `stored at ${row.observed_at}` : 'no row');
-    return JSON.parse(row.body);
+    return { at, body: JSON.parse(row.body) };
   } catch (error) {
     console.error(`Relayed ${name} not usable:`, error.message);
     return null;
@@ -5956,6 +5960,8 @@ export function carryForwardCollapsedClasses(next, previous, nowMs = Date.now())
     const ageHours = (nowMs - Date.parse(from)) / 3_600_000;
     if (!Number.isFinite(ageHours) || ageHours < 0 || ageHours > CLASS_CARRY_FORWARD_MAX_HOURS) continue;
     out[key] = { ...prior, carriedForward: { from, freshUniverse, priorUniverse } };
+    // Which tickers Binance prices belongs to the board it was matched for.
+    if (key === 'crypto') out.binanceSpotSymbols = previous.binanceSpotSymbols || [];
     carried.push({ class: assetClass, from, fresh_universe: freshUniverse, carried_universe: priorUniverse });
   }
   if (carried.length) out.health.carried_forward = carried;
@@ -7088,7 +7094,7 @@ export function attachDayRange(payload, live, session) {
     // A copy from the build, or no tick at all, says nothing about where in
     // today's range the price is now.
     const tick = liveTable && liveTable[symbol];
-    const price = tick && tick.copied_from === undefined && !otherCoin(tick, rows[key]) ? tick.price : NaN;
+    const price = tick && tick.copied_from === undefined && !otherCoin(tick, rows[key]) && !otherCoin(session.bySymbol[key], rows[key]) ? tick.price : NaN;
     if (!Number.isFinite(price)) continue;
     const observed = tick.at ?? tick.traded_at;
     if (observed != null && (!Number.isSafeInteger(observed) || observed < 0 || observed > 8640000000000000 ||
@@ -7522,12 +7528,13 @@ export async function fetchDayZoneLowQuotes(zones, nowIso, getJson = fetchJson, 
   if (spot.length) {
     const pairs = encodeURIComponent(JSON.stringify(spot.map(s => s + 'USDT')));
     try {
-      // Relayed: the quote, or else the last 5-minute bar's close, so one failed Binance call cannot blind the rest.
-      const tickers = relay ? spot.map(s => ({ symbol: s + 'USDT', price: relay.quotes?.[s]?.[0] ?? relay.bars?.[s]?.at(-1)?.[2] })).filter(t => t.price > 0)
+      // Relayed: the quote and the last 5-minute close. Either in the band is reason
+      // to look, because either can be the newer one; the candles then decide.
+      const tickers = relay ? spot.flatMap(s => [relay.quotes?.[s]?.[0], relay.bars?.[s]?.at(-1)?.[2]].filter(price => price > 0).map(price => ({ symbol: s + 'USDT', price })))
         : await getJson(`${BINANCE_GLOBAL_BASE}/ticker/price?symbols=${pairs}`);
       for (const ticker of tickers) {
         const symbol = ticker.symbol?.slice(0, -4);
-        if (spot.includes(symbol) && inForecastLowBand(zones.bySymbol[symbol], Number(ticker.price))) candidates.push(symbol);
+        if (spot.includes(symbol) && !candidates.includes(symbol) && inForecastLowBand(zones.bySymbol[symbol], Number(ticker.price))) candidates.push(symbol);
       }
     } catch (error) { console.error('Day-zone spot quote failed:', error.message); }
   }
@@ -7557,12 +7564,11 @@ export async function fetchDayZoneLowQuotes(zones, nowIso, getJson = fetchJson, 
 export async function relayedDayZoneQuotes(env, zones, nowIso, retryUntil = 0) {
   if (!zones?.bySymbol || zones.date !== nowIso.slice(0, 10)) return {};
   const nowMs = Date.parse(nowIso), started = Date.now();
-  // The bars first, the quotes last: a quote read while the bars were still
-  // being waited for could have expired by the time it is used.
-  const read = (name) => relayed(env, name, nowMs + (Date.now() - started), RELAY_MAX_AGE_MS, retryUntil);
-  const b = await read('spot-bars'), q = b && await read('spot-quotes');
-  // Judged at the time the answer came, not the time it was asked for.
-  return fetchDayZoneLowQuotes(zones, new Date(nowMs + (Date.now() - started)).toISOString(), fetchJson, b ? { quotes: q?.quotes || {}, bars: b.bars } : null);
+  const rows = await Promise.all(['spot-quotes', 'spot-bars'].map((name) => relayedRow(env, name, nowMs, RELAY_MAX_AGE_MS, retryUntil)));
+  // Both judged when both are here: one can expire while the other is awaited.
+  const usedMs = nowMs + (Date.now() - started);
+  const [q, b] = rows.map((r) => (r && usedMs - r.at <= RELAY_MAX_AGE_MS ? r.body : null));
+  return fetchDayZoneLowQuotes(zones, new Date(usedMs).toISOString(), fetchJson, b ? { quotes: q?.quotes || {}, bars: b.bars } : null);
 }
 const DAY_ZONE_ALERT_STATE_KEY = 'signals:day-zone-alert-state';
 const DAY_ZONE_ALERT_TTL_SECONDS = 30 * 3600;
@@ -10313,7 +10319,7 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
         var utags = (r.utility&&r.utility.length) ? '<span class="utags" aria-label="Used for">'+r.utility.map(function(t){ return '<span class="utag" title="'+esc(t.title)+'">'+esc(t.label)+'</span>'; }).join('')+'</span>' : '';
         var tagText = (r.utility||[]).map(function(t){ return String(t.label).toLowerCase(); }).join('|');
         var why = (r.drivers&&r.drivers.length)?'<span class="why">'+esc(r.drivers.join(' · '))+'</span>':'';
-        var topInd = r.topIndicator ? '<span class="topind" title="Best individually-proven indicator for '+esc(r.symbol)+' so far, out of '+r.topIndicator.total+' scored calls">Leans on '+esc(r.topIndicator.id)+' ('+Math.round(r.topIndicator.accuracy*100)+'%)</span>' : '';
+        var topInd = r.topIndicator && r.topIndicator.id!=='yieldcurve' ? '<span class="topind" title="Best individually-proven indicator for '+esc(r.symbol)+' so far, out of '+r.topIndicator.total+' scored calls">Leans on '+esc(r.topIndicator.id)+' ('+Math.round(r.topIndicator.accuracy*100)+'%)</span>' : '';
         var coil = (r.consolidating===1||r.consolidating===-1)
           ? '<span class="coil '+(r.consolidating===1?'coil-up':'coil-down')+'" title="Coiled range detected (tightening Bollinger bands or realized volatility well under baseline) with on-balance volume already leaning '+(r.consolidating===1?'up':'down')+', ahead of price confirming it">⏳ Consolidating '+(r.consolidating===1?'↑':'↓')+'</span>'
           : '';
@@ -12059,10 +12065,12 @@ export function updateSessionExtremes(prev, prices, nowIso) {
       const seen = tick.at ?? tick.traded_at;
       if (Number.isFinite(seen) && new Date(seen).toISOString().slice(0, 10) !== date) continue;
       const key = `${assetClass}|${symbol}`;
-      const cur = next[key];
+      // Another coin under the same ticker starts its own day.
+      const cur = otherCoin(tick, next[key]) ? null : next[key];
+      const id = tick.id ? { id: tick.id } : cur?.id ? { id: cur.id } : {};
       next[key] = cur
-        ? { open: cur.open, high: Math.max(cur.high, price), low: Math.min(cur.low, price), last: price }
-        : { open: price, high: price, low: price, last: price };
+        ? { ...id,  open: cur.open, high: Math.max(cur.high, price), low: Math.min(cur.low, price), last: price }
+        : { ...id, open: price, high: price, low: price, last: price };
     }
   };
   merge(prices && prices.crypto, 'crypto');
