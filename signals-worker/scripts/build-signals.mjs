@@ -153,6 +153,7 @@ if (obeyFreshnessGate) {
 // if reliability evidence is unavailable the page still refreshes prices and
 // descriptive screens while calls fail closed. Unknown evidence is never
 // treated as a full-weight heuristic vote.
+const YIELD_CURVE_VOTES = false;
 let reliability, techniquePriors, comboReliability, reliabilityByHorizon, moveStats, rangeReliability, todStats, fundingHistory, sentimentMap, leadLagSignals, leaderReturns, swingTimeStats, recentEvents, tvlSeries, ivHistory, reliabilityByRegime, srLevels, srBreakStats, marketReturn, yieldSpreadChange, qualityData, rotationStatus, callFlipData, longTermBottomStatus, directionBaselines, detailedCalibration, scoreCalibration, dailyRangeStats, todEdge;
 // Cross-sectional lane coefficients. Defaults to {} so a D1 outage makes the
 // lane abstain silently rather than throwing inside the build.
@@ -202,8 +203,15 @@ if (FCS_D1_DATABASE_ID) {
     console.log(`loaded support/resistance break-magnitude calibration for ${Object.keys(srBreakStats).length} (bucket, horizon) pairs`);
     marketReturn = await loadMarketReturn(env);
     console.log(`loaded broad-market return: ${marketReturn ? `chg24h=${marketReturn.chg24h?.toFixed(2)}% chg7d=${marketReturn.chg7d?.toFixed(2)}% (as of ${marketReturn.asOf})` : 'not enough history yet'}`);
-    yieldSpreadChange = await loadYieldSpreadChange(env);
-    console.log(`loaded 2s10s yield spread change: ${yieldSpreadChange ? `${yieldSpreadChange.chg5d.toFixed(3)} over 5d (as of ${yieldSpreadChange.asOf})` : 'not enough history yet'}`);
+    // Loaded and logged, but it does not vote (Claude and Codex, 2026-12-23).
+    // `yieldcurve` was accepted on the 2YY=F future, which often did not move
+    // for weeks. On official yields (FRED, 8 coins, 2017-2026) it showed no
+    // edge: coins fell over the next day 47.9% of the time with the signal and
+    // 49.3% without in 2017-21, 51.2% and 50.5% in 2022-26, and the difference
+    // in 20% drops within a week was within chance in both halves.
+    const spreadChange = await loadYieldSpreadChange(env);
+    yieldSpreadChange = YIELD_CURVE_VOTES ? spreadChange : null;
+    console.log(`loaded 2s10s yield spread change: ${spreadChange ? `${spreadChange.chg5d.toFixed(3)} over 5d (as of ${spreadChange.asOf})` : 'no current series'}${YIELD_CURVE_VOTES ? '' : ', not voting'}`);
     qualityData = await loadQualityData(env);
     console.log(`loaded utility/community fundamentals for ${Object.keys(qualityData).length} symbols`);
     rotationStatus = await loadRotationStatus(env);

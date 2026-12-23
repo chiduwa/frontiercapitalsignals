@@ -14,24 +14,26 @@ const iso = (ms) => new Date(ms).toISOString().slice(0, 10);
 // Newest date per table, and how many days behind today it may be when the
 // daily job ends. Weekday-only series get room for a long weekend.
 export const INPUT_FEEDS = Object.freeze([
-  { name: 'open interest and funding history', days: 2, sql: 'SELECT MAX(date) AS newest FROM derivatives_daily' },
-  { name: 'funding rates', days: 2, sql: "SELECT MAX(date) AS newest FROM funding_rate_daily WHERE symbol = 'BTC'" },
+  { name: 'open interest history', days: 2, sql: 'SELECT MAX(date) AS newest FROM derivatives_daily' },
+  { name: 'funding rates', days: 2, sql: "SELECT MAX(date) AS newest FROM funding_rate_daily WHERE symbol = 'BTC' AND funding_rate IS NOT NULL" },
   { name: 'order-book depth', days: 3, sql: "SELECT MAX(date) AS newest FROM asset_liquidity_daily WHERE symbol = 'BTC'" },
   { name: 'coin supply', days: 2, sql: 'SELECT MAX(date) AS newest FROM asset_supply_snapshot_daily' },
   { name: 'chain and stablecoin totals', days: 3, sql: "SELECT MAX(date) AS newest FROM chain_metrics_daily WHERE metric = 'stablecoin_mcap'" },
   { name: 'the 2-year Treasury yield', days: 6, sql: "SELECT MAX(date) AS newest FROM asset_daily_bars WHERE symbol = 'UST2Y'" },
   { name: 'the yield spread', days: 6, sql: "SELECT MAX(date) AS newest FROM asset_daily_bars WHERE symbol = 'SPREAD:2s10s'" }
 ]);
+// The longest normal gap: Friday's session, seen on Tuesday after a holiday.
+export const SESSION_MAX_DAYS = 5;
 export const STOCK_SHARE = 0.9;   // 287 of 290 on a normal day: three tickers were renamed or delisted
 
 // session: the newest finished US session; held: how many stocks have it.
 export function inputProblems({ feeds, stocks }, nowMs = Date.now()) {
-  const out = [];
+  const out = [], age = (date) => (date ? Math.round((Date.parse(iso(nowMs)) - Date.parse(date)) / DAY) : NaN);
   for (const f of feeds) {
-    const age = f.newest ? Math.round((Date.parse(iso(nowMs)) - Date.parse(f.newest)) / DAY) : NaN;
-    if (!(age <= f.days)) out.push(f.newest ? `${f.name} (nothing after ${f.newest})` : `${f.name} (could not be read)`);
+    const days = age(f.newest);
+    if (!(days >= 0 && days <= f.days)) out.push(f.newest ? (days < 0 ? `${f.name} (dated ${f.newest}, in the future)` : `${f.name} (nothing after ${f.newest})`) : `${f.name} (could not be read)`);
   }
-  if (!stocks?.session) out.push('stock prices (the last session could not be checked)');
+  if (!(age(stocks?.session) <= SESSION_MAX_DAYS)) out.push(`stock prices (${stocks?.session ? `the calendar ends ${stocks.session}, so` : ''} the last session could not be checked)`.replace('( ', '('));
   else if (stocks.held < stocks.total * STOCK_SHARE) out.push(`stock prices (${stocks.held} of ${stocks.total} have the ${stocks.session} close)`);
   return out;
 }

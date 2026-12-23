@@ -133,6 +133,11 @@ export async function fetchBtcChart(chartName, timespan = '5years') {
   return out;
 }
 
+// A freshly fetched series laid over the stored column of the same name.
+export function overStored(rows, column, fresh) {
+  return new Map([...rows.filter((r) => r[column] != null).map((r) => [r.date, r[column]]), ...fresh]);
+}
+
 // Merges the four BTC series into one row per date. A date missing any single
 // series still produces a row with that column null — the features abstain per
 // column rather than dropping the whole day.

@@ -5386,22 +5386,26 @@ export const BINANCE_LIVE_MIN_TRADES_24H = 500;
 const RELAY_MAX_AGE_MS = 5 * 60_000;
 // D1 refuses everyone while the hourly build runs its long scans ("overloaded.
 // Too many resources consumed within a 10 second window": 38 refused reads on
-// 2026-12-22). The cron can wait that window out; a page request cannot.
-export const RELAY_RETRY_MS = Object.freeze([1000, 4000, 8000]);
+// 2026-12-22). The cron can wait that window out; a page request cannot. All
+// reads of one cron tick share one deadline (`retryUntil`, by the real clock).
+export const RELAY_WAIT_MS = 20_000;
+const RELAY_RETRY_MS = Object.freeze([1000, 4000, 8000]);
 const d1Busy = (error) => /overloaded|too many (requests|resources)|\b7429\b/i.test(String(error?.message || error));
-export async function relayed(env, name, nowMs = Date.now(), maxAgeMs = RELAY_MAX_AGE_MS, retryMs = []) {
+export async function relayed(env, name, nowMs = Date.now(), maxAgeMs = RELAY_MAX_AGE_MS, retryUntil = 0) {
   if (!env?.FCS_DB) return null;
-  const read = async (delays) => {
+  const started = Date.now();
+  const read = async (tries = 0) => {
     try { return await env.FCS_DB.prepare('SELECT observed_at, body FROM live_quotes WHERE name = ?').bind(name).first(); }
     catch (error) {
-      if (!delays.length || !d1Busy(error)) throw error;
-      await new Promise((done) => setTimeout(done, delays[0]));
-      return read(delays.slice(1));
+      const wait = RELAY_RETRY_MS[tries];
+      if (!wait || !d1Busy(error) || Date.now() + wait > retryUntil) throw error;
+      await new Promise((done) => setTimeout(done, wait));
+      return read(tries + 1);
     }
   };
   try {
-    const row = await read(retryMs);
-    const age = nowMs - Date.parse(row?.observed_at);
+    const row = await read();
+    const age = nowMs + (Date.now() - started) - Date.parse(row?.observed_at); // the wait counts
     if (!(age >= -LIVE_QUOTE_MAX_AHEAD_MS && age <= maxAgeMs)) throw new Error(row ? `stored at ${row.observed_at}` : 'no row');
     return JSON.parse(row.body);
   } catch (error) {
@@ -5769,28 +5773,48 @@ export async function getFundingMap() {
 //   newest session blank   -> meta.regularMarketPrice, when its trade time is
 //                             in that same session;
 //   the one before blank   -> the previous close Yahoo reports with a one-day
-//                             chart (`oneDay`, asked for only then).
+//                             chart (`oneDay`, asked for only then), when no
+//                             weekday lies between the two sessions. Without
+//                             that proof it could be another day's close.
 //
 // `final` is for the archive, whose rows are never corrected: only a US stock
-// or fund whose last trade is at the closing bell counts (16:00 New York, or
-// 13:00 on the days that can close early). Anything not certain stays blank.
-const US_EARLY_CLOSE = /-(07-0[23]|11-2[2-9]|12-24)$/;
-const localDay = (seconds, meta) => new Date((seconds + (meta?.gmtoffset || 0)) * 1000).toISOString();
+// or fund whose last trade is at the closing bell counts. Anything not certain
+// stays blank.
+const nyClock = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+const isNewYork = (meta) => meta?.exchangeTimezoneName === 'America/New_York';
+// "2026-12-22 16:00" on the exchange's own clock; New York by the calendar, so
+// a trade before a clock change is not read with the offset after it.
+function exchangeTime(seconds, meta) {
+  if (!isNewYork(meta)) return new Date((seconds + (meta?.gmtoffset || 0)) * 1000).toISOString().slice(0, 16).replace('T', ' ');
+  const p = Object.fromEntries(nyClock.formatToParts(new Date(seconds * 1000)).map((x) => [x.type, x.value]));
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
+}
+// The NYSE closes at 13:00 on the day after Thanksgiving, and on July 3 and
+// December 24 when they fall from Monday to Thursday. Otherwise at 16:00.
+export function usEarlyClose(day) {
+  const d = new Date(`${day}T00:00:00Z`), week = d.getUTCDay(), md = day.slice(5);
+  if (md === '07-03' || md === '12-24') return week >= 1 && week <= 4;
+  return week === 5 && d.getUTCMonth() === 10 && d.getUTCDate() >= 23 && d.getUTCDate() <= 29;
+}
+function weekdayBetween(from, to) {
+  for (let t = Date.parse(from) + 86400000; t < Date.parse(to); t += 86400000) if (![0, 6].includes(new Date(t).getUTCDay())) return true;
+  return false;
+}
 export async function yahooCloses(result, { final = false, oneDay = null } = {}) {
   const q = result.indicators.quote[0], t = result.timestamp, meta = result.meta || {};
-  const closes = [...(q.close || [])], n = t.length - 1;
+  const closes = [...(q.close || [])], n = t.length - 1, dayOf = (i) => exchangeTime(t[i], meta).slice(0, 10);
   const inBar = (price, i) => Number.isFinite(price) && price > 0
     && (q.high?.[i] == null ? !final : price <= q.high[i] * 1.001) && (q.low?.[i] == null ? !final : price >= q.low[i] * 0.999);
-  const stock = /^(EQUITY|ETF)$/.test(meta.instrumentType || '') && meta.exchangeTimezoneName === 'America/New_York';
+  const stock = /^(EQUITY|ETF)$/.test(meta.instrumentType || '') && isNewYork(meta);
   if (n >= 0 && closes[n] == null && meta.regularMarketTime > 0) {
-    const traded = localDay(meta.regularMarketTime, meta), day = traded.slice(0, 10), at = traded.slice(11, 16);
-    const atBell = at >= '16:00' || (US_EARLY_CLOSE.test(day) && at >= '13:00' && at < '13:20');
-    if (day === localDay(t[n], meta).slice(0, 10) && (!final || (stock && atBell)) && inBar(meta.regularMarketPrice, n)) closes[n] = meta.regularMarketPrice;
+    const [day, at] = exchangeTime(meta.regularMarketTime, meta).split(' ');
+    const atBell = usEarlyClose(day) ? at >= '13:00' && at < '13:20' : at >= '16:00' && at < '16:20';
+    if (day === dayOf(n) && (!final || (stock && atBell)) && inBar(meta.regularMarketPrice, n)) closes[n] = meta.regularMarketPrice;
   }
-  if (n >= 1 && closes[n - 1] == null && closes[n] != null && oneDay && (!final || stock)) {
+  if (n >= 1 && closes[n - 1] == null && closes[n] != null && oneDay && (!final || stock) && !weekdayBetween(dayOf(n - 1), dayOf(n))) {
     try {
       const d = await oneDay(), last = d?.timestamp?.at(-1), prev = d?.meta?.chartPreviousClose;
-      if (last && localDay(last, d.meta).slice(0, 10) === localDay(t[n], meta).slice(0, 10) && inBar(prev, n - 1)) closes[n - 1] = prev;
+      if (last && exchangeTime(last, d.meta).slice(0, 10) === dayOf(n) && inBar(prev, n - 1)) closes[n - 1] = prev;
     } catch { /* still blank, and the daily job's input check reports it */ }
   }
   return closes;
@@ -7252,9 +7276,9 @@ export function dayTradingUniverse(payload) {
 
 export async function refreshLivePriceLayer(env) {
   try {
-    const cached = await getCached(env);
+    const cached = await getCached(env), retryUntil = Date.now() + RELAY_WAIT_MS;
     if (!cached) return false;
-    const body = await buildLivePrices(env, cached, { previous: await getCachedLivePrices(env), retryMs: RELAY_RETRY_MS });
+    const body = await buildLivePrices(env, cached, { previous: await getCachedLivePrices(env), retryUntil });
     if (!body) return false;
     await putCachedLivePrices(env, body);
 
@@ -7272,7 +7296,7 @@ export async function refreshLivePriceLayer(env) {
     // not notify a long/short entry until a separately scored setup earns that
     // direction; freshness cannot compensate for missing predictive evidence.
     await Promise.all([
-      dispatchDayZoneAlerts(env, cached, body, new Date().toISOString(), undefined, { tops: phoneOn('forecast-top') }).catch(error => {
+      dispatchDayZoneAlerts(env, cached, body, new Date().toISOString(), (zones, iso) => relayedDayZoneQuotes(env, zones, iso, retryUntil), { tops: phoneOn('forecast-top') }).catch(error => {
         console.error('Day-zone alerts failed:', error.message);
       }),
       (phoneOn('best-hour') ? dispatchBestHourAlerts(env, cached, nowIso) : Promise.resolve(0)).catch(error => {
@@ -7521,11 +7545,12 @@ export async function fetchDayZoneLowQuotes(zones, nowIso, getJson = fetchJson, 
   });
   return quotes;
 }
-export async function relayedDayZoneQuotes(env, zones, nowIso) {
+export async function relayedDayZoneQuotes(env, zones, nowIso, retryUntil = 0) {
   if (!zones?.bySymbol || zones.date !== nowIso.slice(0, 10)) return {};
-  const nowMs = Date.parse(nowIso);
-  const [q, b] = await Promise.all(['spot-quotes', 'spot-bars'].map((name) => relayed(env, name, nowMs, RELAY_MAX_AGE_MS, RELAY_RETRY_MS)));
-  return fetchDayZoneLowQuotes(zones, nowIso, fetchJson, b ? { quotes: q?.quotes || {}, bars: b.bars } : null);
+  const nowMs = Date.parse(nowIso), started = Date.now();
+  const [q, b] = await Promise.all(['spot-quotes', 'spot-bars'].map((name) => relayed(env, name, nowMs, RELAY_MAX_AGE_MS, retryUntil)));
+  // Judged at the time the answer came, not the time it was asked for.
+  return fetchDayZoneLowQuotes(zones, new Date(nowMs + (Date.now() - started)).toISOString(), fetchJson, b ? { quotes: q?.quotes || {}, bars: b.bars } : null);
 }
 const DAY_ZONE_ALERT_STATE_KEY = 'signals:day-zone-alert-state';
 const DAY_ZONE_ALERT_TTL_SECONDS = 30 * 3600;
@@ -7857,7 +7882,7 @@ export async function dispatchDayZoneAlerts(env, cached, live, nowIso, loadQuote
   let record = null;
   if (env.FCS_DB && due.some(d => d.side === 'bottom')) {
     try {
-      const days = (await relayed(env, 'spot-days', Date.parse(nowIso), 2 * ZONE_DAY_MS, RELAY_RETRY_MS))?.days;
+      const days = (await relayed(env, 'spot-days', Date.parse(nowIso), 2 * ZONE_DAY_MS))?.days;
       await scoreDayLowAlerts(env.FCS_DB, nowIso, fetchJson, days);
       record = await loadDayLowRecord(env.FCS_DB);
     } catch (error) { console.error('Day-low record unavailable:', error.message); }
@@ -11609,7 +11634,7 @@ function json(obj, extraHeaders) {
 // own clock is better than the hourly build's price, so one refused read no
 // longer turns the whole board back an hour (health check failures of
 // 2026-12-22 12:05 and 12-23 00:50 UTC).
-export async function buildLivePrices(env, cached, { previous = null, retryMs = [] } = {}) {
+export async function buildLivePrices(env, cached, { previous = null, retryUntil = 0 } = {}) {
   if (!cached) return null;
   const cryptoSection = (cached && cached.crypto) || {};
   // Every crypto section the dashboard actually renders, not just the two
@@ -11661,13 +11686,13 @@ export async function buildLivePrices(env, cached, { previous = null, retryMs = 
   const accepted = (t, symbol) => recent(t) && apart(t.price, buildPrice.get(symbol)) <= LIVE_PRICE_MAX_LOG_GAP;
   const spotSet = new Set(cached.binanceSpotSymbols || []);
   const wanted = [...cryptoIdToSymbol.values()].filter(s => spotSet.has(s));
-  const relay = wanted.length ? (await relayed(env, 'spot-quotes', Date.now(), RELAY_MAX_AGE_MS, retryMs))?.quotes : null;
+  const relay = wanted.length ? (await relayed(env, 'spot-quotes', Date.now(), RELAY_MAX_AGE_MS, retryUntil))?.quotes : null;
   const spot = relay ? Object.fromEntries(wanted.filter(s => Array.isArray(relay[s])).map(s => [s, { price: relay[s][0], chg24h: relay[s][1], at: relay[s][2] }]))
     : await binanceGlobalTicker24hr(wanted).catch((error) => { console.error('Binance live prices failed, asking CoinGecko:', error.message); return {}; });
   const geckoIds = [...cryptoIdToSymbol.entries()].filter(([, s]) => !accepted(spot[s], s)).map(([id]) => id);
   // CoinGecko answers 429 to Cloudflare's shared addresses, so the host asks for
   // the ids listed in feed.gecko and this tick reads its last answer.
-  const geckoRelay = geckoIds.length ? (await relayed(env, 'coingecko-quotes', Date.now(), 2 * RELAY_MAX_AGE_MS, retryMs))?.quotes || {} : {};
+  const geckoRelay = geckoIds.length ? (await relayed(env, 'coingecko-quotes', Date.now(), 2 * RELAY_MAX_AGE_MS, retryUntil))?.quotes || {} : {};
   const [geckoDirect, stockResults] = await Promise.all([
     coingeckoSimplePrice(geckoIds.filter(id => !geckoRelay[id])).catch((error) => { console.error('CoinGecko live prices failed, keeping the hourly ones:', error.message); return {}; }),
     pool(stockSymbols, 10, (s) => yahooQuote(s))
@@ -11679,15 +11704,16 @@ export async function buildLivePrices(env, cached, { previous = null, retryMs = 
   let fromBinance = 0;
   for (const [id, symbol] of cryptoIdToSymbol) {
     const b = spot[symbol], g = gecko[id];
-    if (accepted(b, symbol)) { crypto[symbol] = { price: b.price, chg24h: b.chg24h, at: b.at }; fromBinance++; }
+    if (accepted(b, symbol)) { crypto[symbol] = { price: b.price, chg24h: b.chg24h, at: b.at, id }; fromBinance++; }
     // Past 1.5x it may be a real jump: both sources must then say the same.
-    else if (accepted(g, symbol) || (recent(g) && recent(b) && apart(g.price, b.price) <= Math.log(1.05))) crypto[symbol] = { price: g.price, chg24h: g.chg24h, at: g.at };
+    else if (accepted(g, symbol) || (recent(g) && recent(b) && apart(g.price, b.price) <= Math.log(1.05))) crypto[symbol] = { price: g.price, chg24h: g.chg24h, at: g.at, id };
   }
-  // Its own time stays with a kept quote, so it ages out like any other.
+  // Its own time stays with a kept quote, so it ages out like any other. The
+  // coin id must match: a ticker can pass to another coin between two builds.
   const kept = [];
-  for (const symbol of cryptoIdToSymbol.values()) {
+  for (const [id, symbol] of cryptoIdToSymbol) {
     const t = previous?.crypto?.[symbol];
-    if (!crypto[symbol] && t && t.copied_from === undefined && accepted(t, symbol)) { crypto[symbol] = { price: t.price, chg24h: t.chg24h, at: t.at }; kept.push(symbol); }
+    if (!crypto[symbol] && t && t.copied_from === undefined && t.id === id && accepted(t, symbol)) { crypto[symbol] = { price: t.price, chg24h: t.chg24h, at: t.at, id }; kept.push(symbol); }
   }
   const stocks = {};
   for (const r of stockResults) {

@@ -9,7 +9,7 @@
 //   FUND_TIME_BUDGET_MIN    default 90
 import { d1, d1Batch, chunk, upsertChangedSql } from './d1-client.mjs';
 import {
-  fetchBookDepthDay, fetchChainTvl, fetchStablecoinSupply, fetchBtcChart, mergeBtcSeries
+  fetchBookDepthDay, fetchChainTvl, fetchStablecoinSupply, fetchBtcChart, mergeBtcSeries, overStored
 } from './fundamentals-archive.mjs';
 import { venueSymbol, dateRange } from './derivatives-archive.mjs';
 import { getCryptoMarkets } from '../worker.js';
@@ -119,20 +119,18 @@ async function laneChain() {
 async function laneNetwork() {
   console.log('\n[network] blockchain.info BTC hashrate / difficulty / miner revenue');
   // One refused chart (miners-revenue answered 404 from 2026-12-16) must not
-  // cost the other three. A missing chart is filled with what is already stored
-  // for it, so the write never blanks a good value.
+  // cost the other three, and the write sends every column, so each chart is
+  // laid over what is stored for it. A chart that is missing, short or starts
+  // later than the others then never blanks a stored value.
   const charts = { hashrate: 'hash-rate', difficulty: 'difficulty', miners_revenue_usd: 'miners-revenue', transactions: 'n-transactions' };
-  const got = {}, names = Object.keys(charts);
-  (await Promise.allSettled(names.map((n) => fetchBtcChart(charts[n])))).forEach((r, i) => {
-    if (r.status === 'fulfilled' && r.value.size) got[names[i]] = r.value;
-    else console.error(`  ${charts[names[i]]} FAILED ${String(r.reason?.message || 'empty').slice(0, 60)}`);
+  const names = Object.keys(charts), answers = await Promise.allSettled(names.map((n) => fetchBtcChart(charts[n])));
+  const stored = await d1(env, "SELECT date, hashrate, difficulty, miners_revenue_usd, transactions FROM network_cost_daily WHERE network = 'BTC'");
+  const got = {};
+  answers.forEach((r, i) => {
+    if (r.status === 'rejected' || !r.value.size) console.error(`  ${charts[names[i]]} FAILED ${String(r.reason?.message || 'empty').slice(0, 60)}`);
+    got[names[i]] = overStored(stored, names[i], r.status === 'fulfilled' ? r.value : new Map());
   });
-  if (!Object.keys(got).length) throw new Error('no chart answered');
-  const missing = names.filter((n) => !got[n]);
-  if (missing.length) {
-    const stored = await d1(env, "SELECT date, hashrate, difficulty, miners_revenue_usd, transactions FROM network_cost_daily WHERE network = 'BTC'");
-    for (const n of missing) got[n] = new Map(stored.filter((r) => r[n] != null).map((r) => [r.date, r[n]]));
-  }
+  if (answers.every((r) => r.status === 'rejected')) throw new Error('no chart answered');
   const rows = mergeBtcSeries({ hashrate: got.hashrate, difficulty: got.difficulty, revenue: got.miners_revenue_usd, transactions: got.transactions });
   await writeRows('network_cost_daily',
     ['network', 'date', 'hashrate', 'difficulty', 'miners_revenue_usd', 'transactions', 'source'], rows, 14);

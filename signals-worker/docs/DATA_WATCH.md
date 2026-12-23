@@ -42,10 +42,10 @@ Asked for by Kwame on 2026-12-20: "put systems/measures in place to ensure that 
 
 7. **Inputs that must be new** (2026-12-23, `scripts/model-inputs.mjs`). The daily job reported "ok" whenever its own steps ran. That hid a day with no stock closes and a 2-year yield that had ended on 11-27. As its last step it now checks the newest date of each input table and how many stocks have the last US session (from Yahoo's own dates, so holidays need no calendar). Anything old is added to the failed parts above, so the phone message is the one that already exists.
 8. **Old numbers are not read as today's.** `loadRecentBars` leaves out a series with no bar for 6 days and the technique abstains. Before, `yieldcurve` voted bearish on every coin sampled, every day to 12-22, on five days of yields that ended on 11-27.
-9. **Blank closes** (`yahooCloses` in `worker.js`). From 12-22 Yahoo sent `close: null` for the newest session of every stock. It is filled from Yahoo's official last price when that price is from the same session. The archive also requires the closing bell, since its rows are never corrected.
-10. **2-year yield** from the US Treasury (FRED when it is down), not the thinly traded 2YY=F future. Rows before 2026-11-28 are the old series.
-11. **Live prices through a busy database.** The Worker's cron retries a refused relay read for 13 seconds, then keeps the last quotes that are still under 15 minutes old (`feed.kept`) with their own time. Hourly copies are the last resort.
-12. **Daily job backstop.** If the daily refresh has not reported by 12:00 UTC the Worker starts it.
+9. **Blank closes** (`yahooCloses` in `worker.js`). From 12-22 Yahoo sent `close: null` for the newest session of every stock. It is filled from Yahoo's official last price when that price is from the same session. The archive also requires the closing bell, since its rows are never corrected. A blank left in the middle is filled from the next day's "previous close" only when no weekday lies between.
+10. **2-year yield** from the US Treasury (FRED when it is down), not the thinly traded 2YY=F future. Rows before 2026-11-28 are the old series. `yieldcurve` does not vote until it passes a retest on official yields (`YIELD_CURVE_VOTES` in `build-signals.mjs`).
+11. **Live prices through a busy database.** The Worker's cron waits up to 20 seconds in all for refused relay reads, and the wait counts as age. Then it keeps the last quotes that are still under 15 minutes old (`feed.kept`) with their own time. Hourly copies are the last resort.
+12. **Daily job backstop.** If the daily refresh has not reported by 12:00 UTC the Worker starts it. The job first checks whether today's run has reported, so the late one of the two does nothing (`force` overrides).
 
 ## What it does not do
 

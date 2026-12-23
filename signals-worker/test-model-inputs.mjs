@@ -2,8 +2,11 @@
 // was live on 2026-12-23.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { yahooCloses, treasuryYields, parseYields } from './worker.js';
+import { readFileSync } from 'node:fs';
+import { usEarlyClose, yahooCloses, treasuryYields, parseYields } from './worker.js';
 import { loadMarketReturn, loadRecentBars, loadYieldSpreadChange, treasuryBars, yahooRecentBars } from './scripts/archive.mjs';
+import { mergeBtcSeries, overStored } from './scripts/fundamentals-archive.mjs';
+import { dailyNeeded } from './scripts/daily-needed.mjs';
 import { checkModelInputs, inputProblems, INPUT_FEEDS, lastSession } from './scripts/model-inputs.mjs';
 
 const DAY = 86_400_000, s = (iso) => Date.parse(iso) / 1000;
@@ -32,6 +35,14 @@ test('the archive takes only a price from the closing bell, because its rows are
   assert.equal((await yahooCloses(eve, { final: true }))[1], 343, 'Christmas Eve closes at 13:00');
   const summer = chart({ days: ['2026-07-14', '2026-07-15'], closes: [342, null], traded: '2026-07-15T20:00:01Z', price: 343, offset: -14400 });
   assert.equal((await yahooCloses(summer, { final: true }))[1], 343, 'summer time');
+  // Codex review: an ordinary November Tuesday is not an early close.
+  const tuesday = chart({ days: ['2026-11-23', '2026-11-24'], closes: [342, null], traded: '2026-11-24T18:05:00Z', price: 343 });
+  assert.equal((await yahooCloses(tuesday, { final: true }))[1], null);
+  assert.deepEqual(['2026-11-24', '2026-11-26', '2026-11-27', '2026-12-24', '2027-12-24', '2025-07-03', '2026-07-03', '2026-12-22'].map(usEarlyClose),
+    [false, false, true, true, false, true, false, false]);
+  // Friday 10-30 traded in summer time; read on Monday, Yahoo's offset is winter's.
+  const change = chart({ days: ['2026-10-29', '2026-10-30'], closes: [342, null], traded: '2026-10-30T20:00:01Z', price: 343, offset: -18000 });
+  assert.equal((await yahooCloses(change, { final: true }))[1], 343, '16:00 in New York, whatever offset came with it');
 });
 
 test("yesterday's blank close, once today trades, is the previous close of a one-day chart", async () => {
@@ -40,6 +51,14 @@ test("yesterday's blank close, once today trades, is the previous close of a one
   assert.deepEqual(await yahooCloses(next, { oneDay: oneDay('2026-12-23', 341.54) }), [342.01, 341.54, 344]);
   assert.deepEqual(await yahooCloses(next, { oneDay: oneDay('2026-12-22', 342.01) }), [342.01, null, 344], 'the one-day chart is still on the day before');
   assert.deepEqual(await yahooCloses(next, { oneDay: async () => { throw new Error('HTTP 429'); } }), [342.01, null, 344]);
+  for (const final of [false, true]) {
+    assert.equal((await yahooCloses(next, { final, oneDay: oneDay('2026-12-23', 341.54) }))[1], 341.54, 'the archive recovers it too');
+    // Codex review: with 12-22 absent altogether, its close must not land on 12-21.
+    const hole = chart({ days: ['2026-12-18', '2026-12-21', '2026-12-23'], closes: [341, null, 344], traded: '2026-12-23T16:00:00Z', price: 344 });
+    assert.equal((await yahooCloses(hole, { final, oneDay: oneDay('2026-12-23', 342) }))[1], null);
+    const monday = chart({ days: ['2026-12-17', '2026-12-18', '2026-12-21'], closes: [341, null, 344], traded: '2026-12-21T16:00:00Z', price: 344 });
+    assert.equal((await yahooCloses(monday, { final, oneDay: oneDay('2026-12-21', 342) }))[1], 342, 'a weekend is not a hole');
+  }
   let asked = 0; await yahooCloses(aapl({ closes: [341, 342, 343] }), { oneDay: async () => { asked++; } }); assert.equal(asked, 0, 'no extra request on a normal day');
 });
 
@@ -94,6 +113,30 @@ test('the daily report names what is old, and nothing on a normal day', () => {
   // Monday 12-28 after Christmas: Thursday's yield is the newest there can be.
   const xmas = current.map((f) => ({ ...f, newest: f.days === 6 ? '2026-12-24' : '2026-12-27' }));
   assert.deepEqual(inputProblems({ feeds: xmas, stocks: { ...all, session: '2026-12-24' } }, Date.parse('2026-12-28T09:00:00Z')), []);
+});
+
+test('a stale calendar, a date in the future or an empty funding column does not pass as current', () => {
+  assert.match(inputProblems({ feeds: current, stocks: { ...all, session: '2026-12-17' } }, now)[0], /calendar ends 2026-12-17/);
+  assert.match(inputProblems({ feeds: current.map((f, i) => (i ? f : { ...f, newest: '2027-01-02' })), stocks: all }, now)[0], /in the future/);
+  assert.match(INPUT_FEEDS.find((f) => f.name === 'funding rates').sql, /funding_rate IS NOT NULL/);
+});
+
+test('a refused or shorter network chart never blanks what is stored', () => {
+  const stored = [{ date: '2020-12-01', hashrate: 1, miners_revenue_usd: 10 }, { date: '2026-12-08', hashrate: 2, miners_revenue_usd: 20 }];
+  const none = new Map(), rows = mergeBtcSeries({ hashrate: overStored(stored, 'hashrate', new Map([['2026-12-08', 3], ['2026-12-09', 4]])), difficulty: none, revenue: overStored(stored, 'miners_revenue_usd', none), transactions: none });
+  assert.deepEqual(rows.map((r) => [r.date, r.hashrate, r.miners_revenue_usd]), [['2020-12-01', 1, 10], ['2026-12-08', 3, 20], ['2026-12-09', 4, null]]);
+});
+
+test('the daily job runs once a day whichever trigger comes second, unless forced', async () => {
+  const at = (checked_at) => ({ nowMs: now, query: async () => [{ checked_at }] });
+  assert.equal(await dailyNeeded({}, at('2026-12-23T08:59:00Z')), false);
+  assert.equal(await dailyNeeded({}, at('2026-12-22T09:53:00Z')), true);
+  assert.equal(await dailyNeeded({}, { ...at('2026-12-23T08:59:00Z'), force: true }), true);
+  const real = console.error; console.error = () => {};
+  try { assert.equal(await dailyNeeded({}, { nowMs: now, query: async () => { throw new Error('overloaded'); } }), true); } finally { console.error = real; }
+  const steps = readFileSync(new URL('../.github/workflows/signals-daily.yml', import.meta.url), 'utf8').split(/\n      - name: /).filter((x) => /run: node scripts\//.test(x));
+  assert.ok(steps.length >= 6);
+  for (const step of steps.slice(1)) assert.match(step, /if: steps\.needed\.outputs\.run != 'false'/);
 });
 
 test('the last session comes from Yahoo\'s own dates, so holidays and weekends need no calendar', async () => {

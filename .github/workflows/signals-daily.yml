@@ -19,6 +19,12 @@ on:
     # minute scheduling contention).
     - cron: "37 2 * * *"
   workflow_dispatch:
+    inputs:
+      force:
+        description: "Run even if today's run has already reported"
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: signals-daily
@@ -55,8 +61,22 @@ jobs:
         with:
           node-version: "24"
 
+      # GitHub's schedule and the Worker's noon backstop (CADENCE_DISPATCHES in
+      # worker.js) can both start this job. Runs queue behind each other, so the
+      # second one sees the first one's report here and does nothing.
+      - name: Has today's run already reported?
+        id: needed
+        working-directory: signals-worker
+        run: node scripts/daily-needed.mjs >> "$GITHUB_OUTPUT"
+        env:
+          FORCE: ${{ inputs.force }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          FCS_D1_DATABASE_ID: ${{ vars.FCS_D1_DATABASE_ID }}
+
       - name: Keep the historical archive current
         working-directory: signals-worker
+        if: steps.needed.outputs.run != 'false'
         run: node scripts/backfill-history.mjs
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -91,6 +111,7 @@ jobs:
       # sentiment current.
       - name: Keep the derivatives archive current
         working-directory: signals-worker
+        if: steps.needed.outputs.run != 'false'
         continue-on-error: true
         run: node scripts/backfill-derivatives.mjs
         env:
@@ -117,6 +138,7 @@ jobs:
       # supplier outage must not fail the job keeping the live archive current.
       - name: Keep the fundamentals lanes current
         working-directory: signals-worker
+        if: steps.needed.outputs.run != 'false'
         continue-on-error: true
         run: node scripts/backfill-fundamentals.mjs
         env:
@@ -150,6 +172,7 @@ jobs:
       # keeping the archive and sentiment current.
       - name: Refit cross-sectional lane
         working-directory: signals-worker
+        if: steps.needed.outputs.run != 'false'
         continue-on-error: true
         run: node scripts/cross-sectional.mjs
         env:
@@ -159,6 +182,7 @@ jobs:
 
       - name: Refresh per-asset sentiment
         working-directory: signals-worker
+        if: steps.needed.outputs.run != 'false'
         run: node scripts/daily-refresh.mjs
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

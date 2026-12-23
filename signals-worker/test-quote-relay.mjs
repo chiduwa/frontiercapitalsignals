@@ -80,7 +80,9 @@ test('an overloaded database does not turn good prices back an hour', async () =
     if (reads++ < times) throw new Error('D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.');
     return env.FCS_DB.prepare(sql).bind(...a).first(); } }) }) } });
   // The cron waits the window out.
-  const waited = await withFetch(refused, () => buildLivePrices(failing(2), payload, { retryMs: [1, 1, 1] }));
+  const real = globalThis.setTimeout; globalThis.setTimeout = (f, ms, ...x) => real(f, ms >= 1000 && ms <= 8000 ? 1 : ms, ...x);
+  let waited; try { waited = await withFetch(refused, () => buildLivePrices(failing(2), payload, { retryUntil: now + 20_000 }));
+  } finally { globalThis.setTimeout = real; }
   assert.equal(waited.feed.live, 2); assert.equal(waited.feed.kept, undefined); assert.equal(reads, 3);
   // Still refused: the last good quotes stay, with their own time.
   const previous = { ...good, crypto: { BTC: { ...good.crypto.BTC, at: now - 7 * MIN }, XLM: { ...good.crypto.XLM, at: now - 6 * MIN } } };
@@ -88,13 +90,24 @@ test('an overloaded database does not turn good prices back an hour', async () =
   assert.deepEqual([kept.feed.live, kept.feed.kept, kept.feed.copied], [2, ['BTC', 'XLM'], []]);
   assert.equal(kept.crypto.BTC.at, now - 7 * MIN); assert.equal(kept.generated_at, new Date(now - 7 * MIN).toISOString(), 'the layer says how old it is');
   // A quote past 15 minutes, a copy, or one far from the build's price is not kept.
-  for (const bad of [{ ...good.crypto.BTC, at: now - 16 * MIN }, { price: 94, copied_from: built }, { ...good.crypto.BTC, price: 200 }]) {
+  for (const bad of [{ ...good.crypto.BTC, at: now - 16 * MIN }, { ...good.crypto.BTC, copied_from: built }, { ...good.crypto.BTC, price: 200 }, { ...good.crypto.BTC, id: 'another-coin' }]) {
     const p = await withFetch(refused, () => buildLivePrices(failing(99), payload, { previous: { crypto: { BTC: bad } } }));
     assert.deepEqual([p.feed.live, p.crypto.BTC.copied_from, p.generated_at], [0, built, built]);
   }
   // Any other database error is not waited for.
   reads = 0; const broken = { FCS_DB: { prepare: () => ({ bind: () => ({ first: async () => { reads++; throw new Error('no such table'); } }) }) } };
-  await withFetch(refused, () => relayed(broken, 'spot-quotes', now, 5 * MIN, [1, 1])); assert.equal(reads, 1);
+  await withFetch(refused, () => relayed(broken, 'spot-quotes', now, 5 * MIN, now + 60_000)); assert.equal(reads, 1);
+});
+
+test('waiting for the database has one limit for all reads, and the wait counts as age', async () => {
+  const { env, write } = d1(), now = Date.now(); await runRelay({ fetchJson: exchange(now), write, now, ...quiet });
+  let reads = 0; const busy = { FCS_DB: { prepare: () => ({ bind: () => ({ first: async () => { reads++; throw new Error('D1 DB is overloaded.'); } }) }) } };
+  await withFetch(refused, () => relayed(busy, 'spot-quotes', now, 5 * MIN, Date.now() + 500)); assert.equal(reads, 1, 'no wait past the shared deadline');
+  await withFetch(refused, () => relayed(busy, 'spot-quotes', now)); assert.equal(reads, 2, 'a page request never waits');
+  // Stored 4:59.5 ago by the caller's clock; the answer takes a second.
+  const slow = { FCS_DB: { prepare: (sql) => ({ bind: (...a) => ({ first: async () => { await new Promise((r) => setTimeout(r, 1000)); return env.FCS_DB.prepare(sql).bind(...a).first(); } }) }) } };
+  const asked = now + 5 * MIN - 500;
+  assert.ok(await relayed(env, 'spot-quotes', asked)); assert.equal(await withFetch(refused, () => relayed(slow, 'spot-quotes', asked)), null);
 });
 
 test('past Buy watch pushes are scored from the stored days', async () => {
