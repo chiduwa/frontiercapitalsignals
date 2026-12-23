@@ -131,7 +131,8 @@ async function main() {
   // live model INPUT (m.corr, via correlationWithBenchmark) that had never been
   // archived, so the walk-forward replay could not reconstruct it and ran the
   // whole stock class with m.corr null. See ARCHIVED_OVERVIEW_SYMBOLS.
-  const benchmarkUniverse = [...BENCHMARK_SYMBOLS, ...ARCHIVED_OVERVIEW_SYMBOLS]
+  // UST2Y is stored by daily-refresh.mjs from the Treasury, never from Yahoo.
+  const benchmarkUniverse = [...BENCHMARK_SYMBOLS, ...ARCHIVED_OVERVIEW_SYMBOLS].filter((b) => b.yahoo)
     .map((b) => ({ symbol: b.symbol, assetClass: 'benchmark', yahooTicker: b.yahoo }));
   // Benchmarks first, not last: found live — the crypto leg alone can burn
   // an entire run's row budget on deep-history assets (see PRICE_ROW_BUDGET's

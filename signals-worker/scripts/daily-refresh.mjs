@@ -17,14 +17,14 @@
 // Optional env: CMC_API_KEY, CRYPTOPANIC_API_TOKEN, NTFY_TOPIC — all three
 //   simply produce/send nothing (not an error) when unset, same pattern
 //   as TREFIS_OVERRIDES elsewhere in this pipeline.
-import { getCryptoMarkets, getGlobal, CRYPTO_BLOCKLIST, CRYPTO_MIN_MCAP, CRYPTO_MIN_VOLUME, mapCategoriesToSectors, STOCK_WATCHLIST, getCrumb, hasCrossClassTickerCollision } from '../worker.js';
+import { getCryptoMarkets, getGlobal, CRYPTO_BLOCKLIST, CRYPTO_MIN_MCAP, CRYPTO_MIN_VOLUME, mapCategoriesToSectors, STOCK_WATCHLIST, getCrumb, hasCrossClassTickerCollision, treasuryYields } from '../worker.js';
 import {
   coingeckoSentiment, cryptoPanicSentiment, cmcFearGreed,
   upsertAssetSentiment, upsertMarketSentiment,
   computeLeadLag, replaceLeadLagSignals,
   fetchDefiLlamaHacks, matchHacksToUniverse, upsertAssetEvents,
   replaceAssetSectors, computeSectorComposites, upsertDailyBars,
-  computeYieldSpread,
+  computeYieldSpread, treasuryBars, sessionTimestamps,
   fetchDefiLlamaProtocols, matchProtocolsToUniverse, defiLlamaProtocolTvlHistory,
   fetchDeribitDvolHistory, upsertIvDaily, fetchStockAtmIv,
   computeSrLevelsAndBreaks, replaceSrLevels, replaceSrBreakStats, computeDailyRangeStats, computeTimeOfDayEdge,
@@ -37,6 +37,7 @@ import { d1, readAllDailyBars } from './d1-client.mjs';
 import { evaluateYesterdaySwingTimes } from './reliability.mjs';
 import { notifyOnNewHacks } from './notify.mjs';
 import { refreshMarketContext } from './market-context.mjs';
+import { checkModelInputs } from './model-inputs.mjs';
 
 const { CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, FCS_D1_DATABASE_ID, CMC_API_KEY, CRYPTOPANIC_API_TOKEN, NTFY_TOPIC } = process.env;
 for (const [name, v] of Object.entries({ CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, FCS_D1_DATABASE_ID })) {
@@ -215,6 +216,14 @@ async function main() {
     console.log(`market-cycle context: ${context.attempted} immutable row(s) attempted; ${JSON.stringify(context.status)}`);
   } catch (e) {
     console.error('market-cycle context refresh failed (no value fabricated; remaining legs continue):', e.message);
+  }
+
+  // Before the spread: the 2-year yield, and the spread taken from one source.
+  try {
+    const rows = treasuryBars(await treasuryYields());
+    console.log(`Treasury yields: ${await upsertDailyBars(env, rows)} rows attempted, through ${rows.at(-1)?.date}`);
+  } catch (e) {
+    console.error('Treasury yields failed:', e.message);
   }
 
   try {
@@ -409,7 +418,17 @@ async function main() {
     console.error('lead/lag recompute failed:', e.message); failed.push('leaders and followers');
   }
 
-  await heartbeat('daily-refresh', failed.length ? 'failed' : 'ok', { failed }, { env });
+  // Last, when every feed above has had its turn.
+  let inputs = null;
+  try {
+    inputs = await checkModelInputs(env, { symbols: STOCK_WATCHLIST, sessions: sessionTimestamps });
+    failed.push(...inputs.problems);
+    console.log(`model inputs: ${inputs.problems.length ? inputs.problems.join('; ') : 'all current'} ${JSON.stringify(inputs.stocks)}`);
+  } catch (e) {
+    console.error('model input check failed:', e.message); failed.push('the check of the model inputs');
+  }
+
+  await heartbeat('daily-refresh', failed.length ? 'failed' : 'ok', { failed, newest: inputs?.newest, stocks: inputs?.stocks }, { env });
   console.log(`daily-refresh complete${failed.length ? `, WITHOUT: ${failed.join(', ')}` : ''}`);
 }
 

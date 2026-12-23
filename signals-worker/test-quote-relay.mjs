@@ -70,6 +70,33 @@ test('the Buy watch reads the stored bars and reaches the same answer as asking 
   assert.deepEqual(Object.keys(barsOnly), ['XLM', 'NEAR']); assert.equal(barsOnly.XLM.price, 94); assert.equal(barsOnly.XLM.dayLow, relayedQuotes.XLM.dayLow);
 });
 
+test('an overloaded database does not turn good prices back an hour', async () => {
+  const { env, write } = d1(), now = Date.now();
+  await runRelay({ fetchJson: exchange(now), write, now, ...quiet });
+  const built = new Date(now - 50 * MIN).toISOString();
+  const payload = { generated_at: built, binanceSpotSymbols: ['BTC', 'XLM'], crypto: { favorites: [{ symbol: 'BTC', id: 'bitcoin', price: 95 }, { symbol: 'XLM', id: 'stellar', price: 95 }] } };
+  const good = await buildLivePrices(env, payload);
+  let reads = 0; const failing = (times) => ({ FCS_DB: { prepare: (sql) => ({ bind: (...a) => ({ first: async () => {
+    if (reads++ < times) throw new Error('D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.');
+    return env.FCS_DB.prepare(sql).bind(...a).first(); } }) }) } });
+  // The cron waits the window out.
+  const waited = await withFetch(refused, () => buildLivePrices(failing(2), payload, { retryMs: [1, 1, 1] }));
+  assert.equal(waited.feed.live, 2); assert.equal(waited.feed.kept, undefined); assert.equal(reads, 3);
+  // Still refused: the last good quotes stay, with their own time.
+  const previous = { ...good, crypto: { BTC: { ...good.crypto.BTC, at: now - 7 * MIN }, XLM: { ...good.crypto.XLM, at: now - 6 * MIN } } };
+  const kept = await withFetch(refused, () => buildLivePrices(failing(99), payload, { previous }));
+  assert.deepEqual([kept.feed.live, kept.feed.kept, kept.feed.copied], [2, ['BTC', 'XLM'], []]);
+  assert.equal(kept.crypto.BTC.at, now - 7 * MIN); assert.equal(kept.generated_at, new Date(now - 7 * MIN).toISOString(), 'the layer says how old it is');
+  // A quote past 15 minutes, a copy, or one far from the build's price is not kept.
+  for (const bad of [{ ...good.crypto.BTC, at: now - 16 * MIN }, { price: 94, copied_from: built }, { ...good.crypto.BTC, price: 200 }]) {
+    const p = await withFetch(refused, () => buildLivePrices(failing(99), payload, { previous: { crypto: { BTC: bad } } }));
+    assert.deepEqual([p.feed.live, p.crypto.BTC.copied_from, p.generated_at], [0, built, built]);
+  }
+  // Any other database error is not waited for.
+  reads = 0; const broken = { FCS_DB: { prepare: () => ({ bind: () => ({ first: async () => { reads++; throw new Error('no such table'); } }) }) } };
+  await withFetch(refused, () => relayed(broken, 'spot-quotes', now, 5 * MIN, [1, 1])); assert.equal(reads, 1);
+});
+
 test('past Buy watch pushes are scored from the stored days', async () => {
   const now = Date.parse('2026-12-20T18:03:42Z'), { db, env, write } = d1();
   await runRelay({ fetchJson: exchange(now), write, now, ...quiet });

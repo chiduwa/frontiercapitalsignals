@@ -40,10 +40,17 @@ Asked for by Kwame on 2026-12-20: "put systems/measures in place to ensure that 
 
 6. **Jobs that say what failed** (2026-12-21). The daily refresh carries on when one part fails, and it reported success for six weeks while the best-hour table and the fundamentals half of the cross-section failed every day: one read had outgrown D1's 50 MB answer limit. Both are now read a few coins at a time (`readBySymbol` in `d1-client.mjs`), and the refresh leaves a `data_health` row naming every failed part, which the records group reports.
 
+7. **Inputs that must be new** (2026-12-23, `scripts/model-inputs.mjs`). The daily job reported "ok" whenever its own steps ran. That hid a day with no stock closes and a 2-year yield that had ended on 11-27. As its last step it now checks the newest date of each input table and how many stocks have the last US session (from Yahoo's own dates, so holidays need no calendar). Anything old is added to the failed parts above, so the phone message is the one that already exists.
+8. **Old numbers are not read as today's.** `loadRecentBars` leaves out a series with no bar for 6 days and the technique abstains. Before, `yieldcurve` voted bearish on every coin sampled, every day to 12-22, on five days of yields that ended on 11-27.
+9. **Blank closes** (`yahooCloses` in `worker.js`). From 12-22 Yahoo sent `close: null` for the newest session of every stock. It is filled from Yahoo's official last price when that price is from the same session. The archive also requires the closing bell, since its rows are never corrected.
+10. **2-year yield** from the US Treasury (FRED when it is down), not the thinly traded 2YY=F future. Rows before 2026-11-28 are the old series.
+11. **Live prices through a busy database.** The Worker's cron retries a refused relay read for 13 seconds, then keeps the last quotes that are still under 15 minutes old (`feed.kept`) with their own time. Hourly copies are the last resort.
+12. **Daily job backstop.** If the daily refresh has not reported by 12:00 UTC the Worker starts it.
+
 ## What it does not do
 
 - It does not switch off a model, an alert or an order. It tells a person.
-- It does not check equities or CoinMarketCap totals against a second source.
+- It does not check stock prices or CoinMarketCap totals against a second source. It checks that stock closes arrived, not that they are right.
 - The feed clock records an update attempt. Crypto board rows show individual observation times in UTC and mark an older retained value with “Last”. Stock quotes still use the feed clock.
 
 ## Switching it on

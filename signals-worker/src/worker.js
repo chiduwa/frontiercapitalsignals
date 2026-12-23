@@ -122,7 +122,8 @@ const GITHUB_REFRESH_DISPATCH_URL = GITHUB_WORKFLOW_DISPATCH_BASE + 'signals-ref
 // one daily job whose value decays by the hour is the big-move watch: its
 // digest reached the phone 9-10 hours after the close it ranks, by which time
 // 30% of the moves it flags had already happened (docs/ROTATION.md section 9).
-// It gets a day-aligned lane below; nothing else daily belongs here.
+// It gets a day-aligned lane below. Signals Daily itself has only a backstop,
+// for a day on which GitHub has not run it by noon UTC.
 //
 // Both jobs listed here are idempotent against an extra firing by construction
 // -- microstructure rejects an overlapping window at write time, live-scan's
@@ -197,6 +198,19 @@ export const CADENCE_DISPATCHES = Object.freeze([
     alignToDay: true,
     afterHour: 7,
     afterMinute: 0
+  }),
+  Object.freeze({
+    workflow: 'signals-daily.yml',
+    // A backstop, not a new schedule (2026-12-23). GitHub usually starts the
+    // daily data job between 08:30 and 11:30 UTC, but from 12-07 to 12-16 it
+    // slid to between 12:00 and 22:01, and every daily input waited with it.
+    // From 12:00 the Worker starts it, only if it has not reported today.
+    key: 'signals:cadence:daily',
+    intervalSeconds: 24 * 3600,
+    alignToDay: true,
+    afterHour: 12,
+    afterMinute: 0,
+    unlessReported: 'daily-refresh'
   })
 ]);
 // 250, raised from 100 on 2026-09-06. The old value's stated reason was that
@@ -656,10 +670,10 @@ export const ARCHIVED_OVERVIEW_SYMBOLS = [
 // often leads crypto/gold weaker, oil leads inflation-sensitive equities,
 // etc.). `yahoo` is the fetch ticker; `symbol` is the stable name used
 // everywhere else in the pipeline (archive rows, payload.overview, D1).
-// UST2Y/UST10Y confirmed live on Yahoo with no auth needed (same no-crumb
-// chart endpoint as yahooDaily): ^TNX is the 10-year yield directly,
-// 2YY=F is 2-year yield futures (no clean ^-prefixed 2Y spot index exists
-// on Yahoo). Their daily spread (UST10Y - UST2Y, the standard "2s10s"
+// UST10Y is Yahoo's ^TNX (same no-crumb chart endpoint as yahooDaily). UST2Y
+// comes from the US Treasury since 2026-12-23 (treasuryYields): Yahoo has no
+// 2-year index, and the futures used until then (2YY=F) hardly trade. They sat
+// at 4.775 from 11-02 to 11-27 while the real yield moved, then stopped. Their daily spread (UST10Y - UST2Y, the standard "2s10s"
 // convention — negative means an inverted curve, a classic recession
 // signal) is computed separately as a derived SPREAD:2s10s pseudo-symbol,
 // same pattern as the SECTOR:* composites from the prior round.
@@ -667,7 +681,7 @@ export const BENCHMARK_SYMBOLS = [
   { symbol: 'DXY', yahoo: 'DX-Y.NYB', label: 'US Dollar Index' },
   { symbol: 'GOLD', yahoo: 'GC=F', label: 'Gold futures' },
   { symbol: 'OIL', yahoo: 'CL=F', label: 'WTI crude futures' },
-  { symbol: 'UST2Y', yahoo: '2YY=F', label: '2-Year Treasury yield' },
+  { symbol: 'UST2Y', treasury: true, label: '2-Year Treasury yield' },
   { symbol: 'UST10Y', yahoo: '^TNX', label: '10-Year Treasury yield' }
 ];
 
@@ -5370,10 +5384,23 @@ export const BINANCE_LIVE_MIN_TRADES_24H = 500;
 // (scripts/quote-relay.mjs). A row that is missing, old or from the future is
 // null here, and the caller falls back.
 const RELAY_MAX_AGE_MS = 5 * 60_000;
-export async function relayed(env, name, nowMs = Date.now(), maxAgeMs = RELAY_MAX_AGE_MS) {
+// D1 refuses everyone while the hourly build runs its long scans ("overloaded.
+// Too many resources consumed within a 10 second window": 38 refused reads on
+// 2026-12-22). The cron can wait that window out; a page request cannot.
+export const RELAY_RETRY_MS = Object.freeze([1000, 4000, 8000]);
+const d1Busy = (error) => /overloaded|too many (requests|resources)|\b7429\b/i.test(String(error?.message || error));
+export async function relayed(env, name, nowMs = Date.now(), maxAgeMs = RELAY_MAX_AGE_MS, retryMs = []) {
   if (!env?.FCS_DB) return null;
+  const read = async (delays) => {
+    try { return await env.FCS_DB.prepare('SELECT observed_at, body FROM live_quotes WHERE name = ?').bind(name).first(); }
+    catch (error) {
+      if (!delays.length || !d1Busy(error)) throw error;
+      await new Promise((done) => setTimeout(done, delays[0]));
+      return read(delays.slice(1));
+    }
+  };
   try {
-    const row = await env.FCS_DB.prepare('SELECT observed_at, body FROM live_quotes WHERE name = ?').bind(name).first();
+    const row = await read(retryMs);
     const age = nowMs - Date.parse(row?.observed_at);
     if (!(age >= -LIVE_QUOTE_MAX_AHEAD_MS && age <= maxAgeMs)) throw new Error(row ? `stored at ${row.observed_at}` : 'no row');
     return JSON.parse(row.body);
@@ -5732,6 +5759,78 @@ export async function getFundingMap() {
   return map;
 }
 
+// Yahoo's daily bars with a blank close filled in from the same source.
+//
+// From 2026-12-22 the newest session came back with `close: null` for every
+// ticker while its high, low and official last price were there. The blank was
+// skipped, so "one day" of change spanned two sessions, every indicator missed
+// a day, and the archive stored nothing for 287 stocks without a warning.
+//
+//   newest session blank   -> meta.regularMarketPrice, when its trade time is
+//                             in that same session;
+//   the one before blank   -> the previous close Yahoo reports with a one-day
+//                             chart (`oneDay`, asked for only then).
+//
+// `final` is for the archive, whose rows are never corrected: only a US stock
+// or fund whose last trade is at the closing bell counts (16:00 New York, or
+// 13:00 on the days that can close early). Anything not certain stays blank.
+const US_EARLY_CLOSE = /-(07-0[23]|11-2[2-9]|12-24)$/;
+const localDay = (seconds, meta) => new Date((seconds + (meta?.gmtoffset || 0)) * 1000).toISOString();
+export async function yahooCloses(result, { final = false, oneDay = null } = {}) {
+  const q = result.indicators.quote[0], t = result.timestamp, meta = result.meta || {};
+  const closes = [...(q.close || [])], n = t.length - 1;
+  const inBar = (price, i) => Number.isFinite(price) && price > 0
+    && (q.high?.[i] == null ? !final : price <= q.high[i] * 1.001) && (q.low?.[i] == null ? !final : price >= q.low[i] * 0.999);
+  const stock = /^(EQUITY|ETF)$/.test(meta.instrumentType || '') && meta.exchangeTimezoneName === 'America/New_York';
+  if (n >= 0 && closes[n] == null && meta.regularMarketTime > 0) {
+    const traded = localDay(meta.regularMarketTime, meta), day = traded.slice(0, 10), at = traded.slice(11, 16);
+    const atBell = at >= '16:00' || (US_EARLY_CLOSE.test(day) && at >= '13:00' && at < '13:20');
+    if (day === localDay(t[n], meta).slice(0, 10) && (!final || (stock && atBell)) && inBar(meta.regularMarketPrice, n)) closes[n] = meta.regularMarketPrice;
+  }
+  if (n >= 1 && closes[n - 1] == null && closes[n] != null && oneDay && (!final || stock)) {
+    try {
+      const d = await oneDay(), last = d?.timestamp?.at(-1), prev = d?.meta?.chartPreviousClose;
+      if (last && localDay(last, d.meta).slice(0, 10) === localDay(t[n], meta).slice(0, 10) && inBar(prev, n - 1)) closes[n - 1] = prev;
+    } catch { /* still blank, and the daily job's input check reports it */ }
+  }
+  return closes;
+}
+
+// The Treasury's own daily yields for the last months, oldest first:
+// [{ date, y2, y10 }] in percent. FRED republishes the same figures a day
+// later and stands in when the Treasury site does not answer.
+export function parseYields(csv, [dateCol, twoCol, tenCol]) {
+  const [head, ...lines] = String(csv).trim().split(/\r?\n/).map((l) => l.split(',').map((c) => c.replace(/"/g, '').trim()));
+  const [d, two, ten] = [dateCol, twoCol, tenCol].map((c) => head.indexOf(c));
+  if (d < 0 || two < 0 || ten < 0) throw new Error('yield table has other columns');
+  return lines.map((c) => {
+    const m = /^(\d\d)\/(\d\d)\/(\d{4})$/.exec(c[d]);
+    return { date: m ? `${m[3]}-${m[1]}-${m[2]}` : c[d], y2: parseFloat(c[two]), y10: parseFloat(c[ten]) };
+  }).filter((r) => /^\d{4}-\d\d-\d\d$/.test(r.date) && [r.y2, r.y10].every((y) => y > -5 && y < 25)).sort((a, b) => a.date.localeCompare(b.date));
+}
+export async function treasuryYields(nowMs = Date.now(), getText = fetchText) {
+  const from = new Date(nowMs - 200 * 86400000).toISOString().slice(0, 10), year = new Date(nowMs).getUTCFullYear();
+  const good = (rows) => {
+    const kept = rows.filter((r) => r.date >= from && Date.parse(r.date) <= nowMs);
+    if (kept.length < 2 || nowMs - Date.parse(kept.at(-1).date) > 7 * 86400000) throw new Error(`yields end ${kept.at(-1)?.date || 'nowhere'}`);
+    return kept;
+  };
+  try {
+    const years = from.startsWith(String(year)) ? [year] : [year - 1, year];
+    const rows = [];
+    for (const y of years) rows.push(...parseYields(await getText(`https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/${y}/all?type=daily_treasury_yield_curve&field_tdr_date_value=${y}&page&_format=csv`), ['Date', '2 Yr', '10 Yr']));
+    return good(rows);
+  } catch (error) {
+    console.error('Treasury yields failed, asking FRED:', error.message);
+    return good(parseYields(await getText(`https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS2,DGS10&cosd=${from}`), ['observation_date', 'DGS2', 'DGS10']));
+  }
+}
+const benchmarkDaily = async (b) => {
+  if (!b.treasury) return { ...(await yahooDaily(b.yahoo, '6mo')), symbol: b.symbol };
+  const closes = (await treasuryYields()).map((r) => r.y2);
+  return { symbol: b.symbol, price: closes.at(-1), closes };
+};
+
 async function yahooDaily(symbol, range = '1y', host = 'query1') {
   const url = `https://${host}.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}`
     + `?range=${range}&interval=1d&includePrePost=false&events=div%2Csplit`;
@@ -5739,13 +5838,14 @@ async function yahooDaily(symbol, range = '1y', host = 'query1') {
   const r = j && j.chart && j.chart.result && j.chart.result[0];
   if (!r || !r.timestamp) throw new Error(`empty chart for ${symbol}`);
   const q = r.indicators.quote[0];
+  const filled = await yahooCloses(r, { oneDay: async () => (await fetchJson(url.replace(`range=${range}`, 'range=1d')))?.chart?.result?.[0] });
   const closes = [], volumes = [], highs = [], lows = [], dates = [];
   for (let i = 0; i < r.timestamp.length; i++) {
-    if (q.close[i] != null) {
-      closes.push(q.close[i]);
+    if (filled[i] != null) {
+      closes.push(filled[i]);
       volumes.push(q.volume[i] || 0);
-      highs.push(q.high[i] != null ? q.high[i] : q.close[i]);
-      lows.push(q.low[i] != null ? q.low[i] : q.close[i]);
+      highs.push(q.high[i] != null ? q.high[i] : filled[i]);
+      lows.push(q.low[i] != null ? q.low[i] : filled[i]);
       dates.push(new Date(r.timestamp[i] * 1000).toISOString().slice(0, 10));
     }
   }
@@ -6457,7 +6557,7 @@ export async function buildPayload(env, reliability, reliabilityByHorizon, moveS
     // Macro benchmarks (see BENCHMARK_SYMBOLS docs) — fetched by Yahoo
     // ticker, relabeled to the stable `symbol` name before use since the
     // two differ (e.g. yahoo 'DX-Y.NYB' -> symbol 'DXY').
-    pool(BENCHMARK_SYMBOLS, 3, (b) => yahooDaily(b.yahoo, '6mo').then((r) => ({ ...r, symbol: b.symbol }))),
+    pool(BENCHMARK_SYMBOLS, 3, benchmarkDaily),
     // One extra request per build, and the thing that lets tier 1 of
     // fetchCryptoDailyHistories know which coins it can even ask for.
     binanceGlobalTradablePairs(),
@@ -7024,6 +7124,11 @@ export async function dispatchWorkflowOnCadence(env, spec, nowMs = Date.now()) {
     ttl = 2 * 86400;
   }
   if (await env.FCS_CACHE.get(key)) return false;
+  // Not knowing is not "it has not run": an unreadable report waits for the next tick.
+  if (spec.unlessReported) {
+    const row = await env.FCS_DB.prepare('SELECT checked_at FROM data_health WHERE source = ?').bind(spec.unlessReported).first();
+    if (row?.checked_at?.slice(0, 10) === new Date(nowMs).toISOString().slice(0, 10)) return false;
+  }
   try {
     if (!env.GITHUB_ACTIONS_TOKEN) throw new Error(`GITHUB_ACTIONS_TOKEN Worker secret is required to dispatch ${spec.workflow}`);
     await env.FCS_CACHE.put(key, new Date().toISOString(), { expirationTtl: ttl });
@@ -7149,7 +7254,7 @@ export async function refreshLivePriceLayer(env) {
   try {
     const cached = await getCached(env);
     if (!cached) return false;
-    const body = await buildLivePrices(env, cached);
+    const body = await buildLivePrices(env, cached, { previous: await getCachedLivePrices(env), retryMs: RELAY_RETRY_MS });
     if (!body) return false;
     await putCachedLivePrices(env, body);
 
@@ -7419,7 +7524,7 @@ export async function fetchDayZoneLowQuotes(zones, nowIso, getJson = fetchJson, 
 export async function relayedDayZoneQuotes(env, zones, nowIso) {
   if (!zones?.bySymbol || zones.date !== nowIso.slice(0, 10)) return {};
   const nowMs = Date.parse(nowIso);
-  const [q, b] = await Promise.all([relayed(env, 'spot-quotes', nowMs), relayed(env, 'spot-bars', nowMs)]);
+  const [q, b] = await Promise.all(['spot-quotes', 'spot-bars'].map((name) => relayed(env, name, nowMs, RELAY_MAX_AGE_MS, RELAY_RETRY_MS)));
   return fetchDayZoneLowQuotes(zones, nowIso, fetchJson, b ? { quotes: q?.quotes || {}, bars: b.bars } : null);
 }
 const DAY_ZONE_ALERT_STATE_KEY = 'signals:day-zone-alert-state';
@@ -7752,7 +7857,7 @@ export async function dispatchDayZoneAlerts(env, cached, live, nowIso, loadQuote
   let record = null;
   if (env.FCS_DB && due.some(d => d.side === 'bottom')) {
     try {
-      const days = (await relayed(env, 'spot-days', Date.parse(nowIso), 2 * ZONE_DAY_MS))?.days;
+      const days = (await relayed(env, 'spot-days', Date.parse(nowIso), 2 * ZONE_DAY_MS, RELAY_RETRY_MS))?.days;
       await scoreDayLowAlerts(env.FCS_DB, nowIso, fetchJson, days);
       record = await loadDayLowRecord(env.FCS_DB);
     } catch (error) { console.error('Day-low record unavailable:', error.message); }
@@ -11499,7 +11604,12 @@ function json(obj, extraHeaders) {
 // have that problem, so prices, changes and range positions are refreshed here
 // on a trigger that actually fires, and only the slow-moving learned layer
 // (technique weights, calibration, reliability) waits on the heavy build.
-export async function buildLivePrices(env, cached) {
+//
+// `previous` is the last price layer. A quote in it that is still recent by its
+// own clock is better than the hourly build's price, so one refused read no
+// longer turns the whole board back an hour (health check failures of
+// 2026-12-22 12:05 and 12-23 00:50 UTC).
+export async function buildLivePrices(env, cached, { previous = null, retryMs = [] } = {}) {
   if (!cached) return null;
   const cryptoSection = (cached && cached.crypto) || {};
   // Every crypto section the dashboard actually renders, not just the two
@@ -11551,13 +11661,13 @@ export async function buildLivePrices(env, cached) {
   const accepted = (t, symbol) => recent(t) && apart(t.price, buildPrice.get(symbol)) <= LIVE_PRICE_MAX_LOG_GAP;
   const spotSet = new Set(cached.binanceSpotSymbols || []);
   const wanted = [...cryptoIdToSymbol.values()].filter(s => spotSet.has(s));
-  const relay = wanted.length ? (await relayed(env, 'spot-quotes'))?.quotes : null;
+  const relay = wanted.length ? (await relayed(env, 'spot-quotes', Date.now(), RELAY_MAX_AGE_MS, retryMs))?.quotes : null;
   const spot = relay ? Object.fromEntries(wanted.filter(s => Array.isArray(relay[s])).map(s => [s, { price: relay[s][0], chg24h: relay[s][1], at: relay[s][2] }]))
     : await binanceGlobalTicker24hr(wanted).catch((error) => { console.error('Binance live prices failed, asking CoinGecko:', error.message); return {}; });
   const geckoIds = [...cryptoIdToSymbol.entries()].filter(([, s]) => !accepted(spot[s], s)).map(([id]) => id);
   // CoinGecko answers 429 to Cloudflare's shared addresses, so the host asks for
   // the ids listed in feed.gecko and this tick reads its last answer.
-  const geckoRelay = geckoIds.length ? (await relayed(env, 'coingecko-quotes', Date.now(), 2 * RELAY_MAX_AGE_MS))?.quotes || {} : {};
+  const geckoRelay = geckoIds.length ? (await relayed(env, 'coingecko-quotes', Date.now(), 2 * RELAY_MAX_AGE_MS, retryMs))?.quotes || {} : {};
   const [geckoDirect, stockResults] = await Promise.all([
     coingeckoSimplePrice(geckoIds.filter(id => !geckoRelay[id])).catch((error) => { console.error('CoinGecko live prices failed, keeping the hourly ones:', error.message); return {}; }),
     pool(stockSymbols, 10, (s) => yahooQuote(s))
@@ -11572,6 +11682,12 @@ export async function buildLivePrices(env, cached) {
     if (accepted(b, symbol)) { crypto[symbol] = { price: b.price, chg24h: b.chg24h, at: b.at }; fromBinance++; }
     // Past 1.5x it may be a real jump: both sources must then say the same.
     else if (accepted(g, symbol) || (recent(g) && recent(b) && apart(g.price, b.price) <= Math.log(1.05))) crypto[symbol] = { price: g.price, chg24h: g.chg24h, at: g.at };
+  }
+  // Its own time stays with a kept quote, so it ages out like any other.
+  const kept = [];
+  for (const symbol of cryptoIdToSymbol.values()) {
+    const t = previous?.crypto?.[symbol];
+    if (!crypto[symbol] && t && t.copied_from === undefined && accepted(t, symbol)) { crypto[symbol] = { price: t.price, chg24h: t.chg24h, at: t.at }; kept.push(symbol); }
   }
   const stocks = {};
   for (const r of stockResults) {
@@ -11589,8 +11705,11 @@ export async function buildLivePrices(env, cached) {
   // "how old are these prices". When most of them are copies the honest answer
   // is the build's time: before this, a full outage of both sources still said
   // "just now" (measured 2026-12-20 17:52 UTC, all 37 prices an hour old).
-  return { crypto, stocks, generated_at: total && live < total / 2 && builtAt ? builtAt : now, fetched_at: now,
-    feed: { live, total, binance: fromBinance, copied, gecko: geckoIds } };
+  // Mostly kept quotes are as old as the oldest of them.
+  const asOf = total && live < total / 2 && builtAt ? builtAt
+    : total && live - kept.length < total / 2 && kept.length ? new Date(Math.min(Date.now(), ...kept.map((s) => crypto[s].at))).toISOString() : now;
+  return { crypto, stocks, generated_at: asOf, fetched_at: now,
+    feed: { live, total, binance: fromBinance, copied, gecko: geckoIds, ...(kept.length ? { kept } : {}) } };
 }
 
 // ----------------------------- SCALPING VIEW --------------------------------
@@ -12083,7 +12202,7 @@ export default {
         return json(cachedLive, { 'Cache-Control': 'no-store', 'X-FCS-Live-Cache': 'hit' });
       }
 
-      const body = await buildLivePrices(env, cached);
+      const body = await buildLivePrices(env, cached, { previous: cachedLive });
       ctx.waitUntil(putCachedLivePrices(env, body));
       return json(body, { 'Cache-Control': 'no-store', 'X-FCS-Live-Cache': 'miss' });
     }

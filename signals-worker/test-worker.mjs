@@ -323,6 +323,11 @@ function stubbedFetch(url) {
     const sym = u.split('quoteSummary/')[1].split('?')[0];
     return ok({ quoteSummary: { result: [{ financialData: { targetMeanPrice: { raw: 200 }, targetHighPrice: { raw: 260 }, targetLowPrice: { raw: 150 }, numberOfAnalystOpinions: { raw: 30 }, recommendationMean: { raw: 2.1 }, recommendationKey: 'buy' }, defaultKeyStatistics: { forwardPE: { raw: 22 } } }] } });
   }
+  if (u.includes('daily-treasury-rates.csv')) {
+    const d = (back) => new Date(Date.now() - back * 86400000).toISOString().slice(0, 10).split('-');
+    const line = (back, two) => { const [y, m, day] = d(back); return `${m}/${day}/${y},4.3,${two},5.02`; };
+    return ok(`Date,"1 Mo","2 Yr","10 Yr"\n${line(1, 4.85)}\n${line(2, 4.86)}`, true);
+  }
   if (u.includes('finance/chart/')) {
     return ok({ chart: { result: [{
       timestamp: dailyTs,
@@ -535,7 +540,9 @@ console.log('\n== cadence dispatch: the Worker cron drives the sub-daily workflo
 // only day-aligned lane; every other lane stays sub-daily.
 // A second day lane since 2026-12-07: the site's daily briefs, whose GitHub
 // cron had slid 8-12 hours late and tripped the health probe every afternoon.
-const DAY_LANES = ['signals-big-move-watch.yml', 'daily-intelligence.yml'];
+// And since 2026-12-23 a backstop for Signals Daily, which GitHub started as
+// late as 22:01 on 12-15. It fires from noon, only if the job has not reported.
+const DAY_LANES = ['signals-big-move-watch.yml', 'daily-intelligence.yml', 'signals-daily.yml'];
 check('the Worker cron dispatches sub-daily workflows, plus the big-move watch and the daily briefs once a day; the daily research jobs keep their own schedules',
   mod.CADENCE_DISPATCHES.every((spec) => spec.intervalSeconds <= 3600
     || (spec.alignToDay === true && DAY_LANES.includes(spec.workflow)))
@@ -627,6 +634,26 @@ check('the KV slot carries the interval as its own TTL, so the key expiring IS t
   check('a day not yet dispatched catches up on its first later tick',
     await mod.dispatchWorkflowOnCadence({ FCS_CACHE: new MockKV(), GITHUB_ACTIONS_TOKEN: 't' }, briefSpec, at('2026-12-07T19:40:00Z')) === true
     && briefCalls.length === 2);
+}
+
+// The daily job's backstop: silent when the job has reported today, or when
+// nobody can tell; once a day otherwise.
+{
+  const spec = mod.CADENCE_DISPATCHES.find((s2) => s2.workflow === 'signals-daily.yml');
+  const calls = [];
+  global.fetch = async (url) => { calls.push(String(url)); return { ok: true, status: 204 }; };
+  const envWith = (first) => ({ FCS_CACHE: new MockKV(), GITHUB_ACTIONS_TOKEN: 't', FCS_DB: { prepare: () => ({ bind: (name) => ({ first: async () => first(name) }) }) } });
+  const noon = Date.parse('2026-12-23T12:00:10Z');
+  const ran = envWith((name) => (name === 'daily-refresh' ? { checked_at: '2026-12-23T09:26:57Z' } : null));
+  check('the daily backstop stays silent once the job has reported today', await mod.dispatchWorkflowOnCadence(ran, spec, noon) === false && calls.length === 0);
+  const late = envWith(() => ({ checked_at: '2026-12-22T09:53:11Z' }));
+  check('the daily backstop waits for noon', await mod.dispatchWorkflowOnCadence(late, spec, noon - 600_000) === false && calls.length === 0);
+  check('a day with no report by noon starts the daily job once',
+    await mod.dispatchWorkflowOnCadence(late, spec, noon) === true && await mod.dispatchWorkflowOnCadence(late, spec, noon + 300_000) === false
+    && calls.length === 1 && calls[0].endsWith('/actions/workflows/signals-daily.yml/dispatches'));
+  let unreadable; const busy = envWith(() => { throw new Error('D1 DB is overloaded'); });
+  try { await mod.dispatchWorkflowOnCadence(busy, spec, noon); } catch (e) { unreadable = e; }
+  check('an unreadable report starts nothing and takes no slot, so the next tick asks again', !!unreadable && calls.length === 1 && busy.FCS_CACHE.store.size === 0);
 }
 
 const cadenceFailEnv = { FCS_CACHE: new MockKV(), GITHUB_ACTIONS_TOKEN: 'test-dispatch-token' };
@@ -886,6 +913,7 @@ check('funding fed to crypto', built.crypto.breakout.concat(built.crypto.breakdo
 check('open interest fed to crypto', built.crypto.breakout.concat(built.crypto.breakdown).some(r => r.openInterest != null));
 check('DXY/Gold/Oil macro benchmarks reach payload.overview', built.overview.dxy && built.overview.gold && built.overview.oil, JSON.stringify(built.overview));
 check('UST2Y/UST10Y Treasury yield benchmarks reach payload.overview too', built.overview.ust2y && built.overview.ust10y, JSON.stringify(built.overview));
+check('the 2-year yield is the Treasury figure, newest last', built.overview.ust2y?.price === 4.85 && built.overview.ust2y.chg24h < 0, JSON.stringify(built.overview.ust2y));
 check('health counts sane', built.health.stocks_ok === built.health.stocks_total && built.health.valuation_ok > 0);
 check('crypto_daily health reflects all five eligible fetch attempts even though only three may enter the daily model', built.health.crypto_daily_total === 5 && built.health.crypto_daily_ok === 3, `ok=${built.health.crypto_daily_ok} total=${built.health.crypto_daily_total}`);
 check('votesLog/priceLog/rangeLog/allSymbols not leaked into the public payload', built.crypto.votesLog === undefined && built.crypto.priceLog === undefined && built.crypto.rangeLog === undefined && built.crypto.allSymbols === undefined && built.stocks.votesLog === undefined && built.stocks.rangeLog === undefined && built.stocks.allSymbols === undefined);

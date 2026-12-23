@@ -16,7 +16,7 @@
 // "what's each coin's live funding right now."
 import { chunk, d1, d1Batch, readAllDailyBars } from './d1-client.mjs';
 import { completedDailyBars, alignDailyResearchBars } from './archive-policy.mjs';
-import { laggedCorrelation, slotsForTimestamp, computeSectorCompositeSeries, computeSpreadSeries, levelChangeBefore, detectOutperformanceRotation, detectPossibleLongTermBottom, isNonDirectionalAsset } from '../worker.js';
+import { laggedCorrelation, slotsForTimestamp, computeSectorCompositeSeries, computeSpreadSeries, levelChangeBefore, detectOutperformanceRotation, detectPossibleLongTermBottom, isNonDirectionalAsset, yahooCloses } from '../worker.js';
 
 const UA = 'Mozilla/5.0 (compatible; FrontierCapitalSignals/2.0)';
 
@@ -58,7 +58,7 @@ export async function yahooFullHistory(ticker) {
   const period2 = Math.floor(Date.now() / 1000);
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}`
     + `?period1=0&period2=${period2}&interval=1d`;
-  return yahooChartBars(await fetchJson(url));
+  return yahooChartBars(await fetchJson(url), Date.now(), () => yahooOneDay(ticker));
 }
 
 // The last `days` of daily bars: the same parsing and the same explicit epoch
@@ -69,25 +69,30 @@ export async function yahooRecentBars(ticker, days = 40, { nowMs = Date.now(), f
   const period2 = Math.floor(nowMs / 1000);
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}`
     + `?period1=${period2 - days * 86400}&period2=${period2}&interval=1d`;
-  return yahooChartBars(await fetcher(url), nowMs);
+  return yahooChartBars(await fetcher(url), nowMs, () => yahooOneDay(ticker, fetcher));
 }
 
-function yahooChartBars(j, nowMs = Date.now()) {
+const yahooOneDay = async (ticker, fetcher = fetchJson) =>
+  (await fetcher(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?range=1d&interval=1d`))?.chart?.result?.[0];
+
+// A blank close is filled only where yahooCloses (worker.js) is certain of it.
+async function yahooChartBars(j, nowMs = Date.now(), oneDay = null) {
   const r = j && j.chart && j.chart.result && j.chart.result[0];
   if (!r || !r.timestamp || !r.timestamp.length) throw new Error('empty chart');
   const q = r.indicators.quote[0];
+  const closes = await yahooCloses(r, { final: true, oneDay });
   const bars = [];
   for (let i = 0; i < r.timestamp.length; i++) {
-    if (q.close[i] != null) {
+    if (closes[i] != null) {
       bars.push({
         date: new Date(r.timestamp[i] * 1000).toISOString().slice(0, 10),
         // `open` was always present in this response and simply never read.
         // It is what makes the close-to-open ("overnight") effect testable at
         // all — without it the archive can only see close-to-close.
         open: q.open[i] != null ? q.open[i] : null,
-        close: q.close[i],
-        high: q.high[i] != null ? q.high[i] : q.close[i],
-        low: q.low[i] != null ? q.low[i] : q.close[i],
+        close: closes[i],
+        high: q.high[i] != null ? q.high[i] : closes[i],
+        low: q.low[i] != null ? q.low[i] : closes[i],
         volume: q.volume[i] != null ? q.volume[i] : null
       });
     }
@@ -1243,7 +1248,7 @@ export async function upsertMarketCapTotal(env, date, totalMarketCapUsd) {
 // else-proxy-fallback shape used elsewhere in this engine, just for a data
 // source rather than a statistical estimate. Returns null (abstain, not a
 // guess) if neither has enough recent history yet.
-export async function loadMarketReturn(env) {
+export async function loadMarketReturn(env, nowMs = Date.now()) {
   const rows = await d1(env, `SELECT symbol, date, close FROM asset_daily_bars WHERE symbol IN ('MCAP:TOTAL', 'MCAP:BROAD') ORDER BY symbol, date`);
   const bySymbol = {};
   for (const r of rows) (bySymbol[r.symbol] ??= []).push(r);
@@ -1251,6 +1256,7 @@ export async function loadMarketReturn(env) {
   const fromSeries = (bars) => {
     if (!bars || bars.length < 8) return null;
     const last = bars[bars.length - 1];
+    if (nowMs - Date.parse(last.date) > 4 * 86400000) return null; // an ended series is not today's market
     const prev1d = bars[bars.length - 2];
     const prev7d = bars[bars.length - 8];
     return {
@@ -1273,10 +1279,13 @@ export async function loadMarketReturn(env) {
 // "rates are moving" signal. Reuses the already-archived SPREAD:2s10s
 // series (computeYieldSpread/daily-refresh.mjs) and levelChangeBefore
 // (worker.js) — no new fetches.
-export async function loadYieldSpreadChange(env, lookbackDays = 5) {
-  const bars = await loadRecentBars(env, ['SPREAD:2s10s'], lookbackDays + 5);
+export async function loadYieldSpreadChange(env, lookbackDays = 5, nowMs = Date.now()) {
+  const bars = await loadRecentBars(env, ['SPREAD:2s10s'], lookbackDays + 5, { nowMs });
   const series = bars['SPREAD:2s10s'];
   if (!series || series.length < lookbackDays + 1) return null;
+  // Five sessions span at most eleven days. More means days are missing.
+  const last = series[series.length - 1].date, then = series[series.length - 1 - lookbackDays].date;
+  if (Date.parse(last) - Date.parse(then) > 12 * 86400000) return null;
   const chg = levelChangeBefore(series, series[series.length - 1].date, lookbackDays);
   return chg == null ? null : { chg5d: chg, asOf: series[series.length - 1].date };
 }
@@ -1411,11 +1420,32 @@ export async function computeYieldSpread(env, symbolA, symbolB, spreadSymbol) {
   return series.map((p) => ({ symbol: spreadSymbol, assetClass: 'benchmark', date: p.date, close: p.close, high: null, low: null, volume: null, source: 'derived' }));
 }
 
+// Archive rows from the Treasury table: the 2-year yield, and the spread with
+// both legs from that table (a 0.015-point change is a signal, so legs from two
+// suppliers would add noise). Only from the day after the futures series ended:
+// older rows stay as they were stored.
+const TREASURY_FROM = '2026-11-28';
+export function treasuryBars(yields) {
+  return yields.filter((y) => y.date >= TREASURY_FROM).flatMap((y) => [['UST2Y', y.y2], ['SPREAD:2s10s', y.y10 - y.y2]].map(([symbol, close]) =>
+    ({ symbol, assetClass: 'benchmark', date: y.date, close, high: null, low: null, volume: null, source: 'us-treasury' })));
+}
+
+// When recent US sessions opened, from a stock that trades every session.
+export async function sessionTimestamps(fetcher = fetchJson) {
+  return (await fetcher('https://query1.finance.yahoo.com/v8/finance/chart/SPY?range=1mo&interval=1d'))?.chart?.result?.[0]?.timestamp;
+}
+
 // Most recent `days` closes per symbol from asset_daily_bars, date-sorted
 // ascending — lets the leadlag technique (worker.js) compute a registered
 // leader's actual recent N-day return at hourly-build time straight from
 // the archive, no live re-fetch needed (the archive already has it).
-export async function loadRecentBars(env, symbols, days = 15) {
+//
+// A series that has ended is left out, so the technique reading it abstains.
+// Without that, the last known move is reported as today's: the 2s10s spread
+// ended on 2026-11-27, and `yieldcurve` voted bearish on its last five days for
+// every coin on every build until 12-23. Six days covers a long weekend.
+export const RECENT_BARS_MAX_AGE_DAYS = 6;
+export async function loadRecentBars(env, symbols, days = 15, { nowMs = Date.now(), maxAgeDays = RECENT_BARS_MAX_AGE_DAYS } = {}) {
   if (!symbols.length) return {};
   const out = {};
   for (const batch of chunk(symbols, 20)) {
@@ -1428,7 +1458,12 @@ export async function loadRecentBars(env, symbols, days = 15) {
       (out[r.symbol] ??= []).push(r);
     }
   }
-  for (const symbol of Object.keys(out)) out[symbol].sort((a, b) => a.date.localeCompare(b.date));
+  const ended = [];
+  for (const symbol of Object.keys(out)) {
+    out[symbol].sort((a, b) => a.date.localeCompare(b.date));
+    if (nowMs - Date.parse(out[symbol].at(-1).date) > (maxAgeDays + 1) * 86400000) { ended.push(symbol); delete out[symbol]; }
+  }
+  if (ended.length) console.warn(`not used, no bar for more than ${maxAgeDays} days: ${ended.join(', ')}`);
   return out;
 }
 

@@ -118,14 +118,27 @@ async function laneChain() {
 // --- production cost (BTC) ---
 async function laneNetwork() {
   console.log('\n[network] blockchain.info BTC hashrate / difficulty / miner revenue');
-  const [hashrate, difficulty, revenue, transactions] = await Promise.all([
-    fetchBtcChart('hash-rate'), fetchBtcChart('difficulty'),
-    fetchBtcChart('miners-revenue'), fetchBtcChart('n-transactions')
-  ]);
-  const rows = mergeBtcSeries({ hashrate, difficulty, revenue, transactions });
+  // One refused chart (miners-revenue answered 404 from 2026-12-16) must not
+  // cost the other three. A missing chart is filled with what is already stored
+  // for it, so the write never blanks a good value.
+  const charts = { hashrate: 'hash-rate', difficulty: 'difficulty', miners_revenue_usd: 'miners-revenue', transactions: 'n-transactions' };
+  const got = {}, names = Object.keys(charts);
+  (await Promise.allSettled(names.map((n) => fetchBtcChart(charts[n])))).forEach((r, i) => {
+    if (r.status === 'fulfilled' && r.value.size) got[names[i]] = r.value;
+    else console.error(`  ${charts[names[i]]} FAILED ${String(r.reason?.message || 'empty').slice(0, 60)}`);
+  });
+  if (!Object.keys(got).length) throw new Error('no chart answered');
+  const missing = names.filter((n) => !got[n]);
+  if (missing.length) {
+    const stored = await d1(env, "SELECT date, hashrate, difficulty, miners_revenue_usd, transactions FROM network_cost_daily WHERE network = 'BTC'");
+    for (const n of missing) got[n] = new Map(stored.filter((r) => r[n] != null).map((r) => [r.date, r[n]]));
+  }
+  const rows = mergeBtcSeries({ hashrate: got.hashrate, difficulty: got.difficulty, revenue: got.miners_revenue_usd, transactions: got.transactions });
   await writeRows('network_cost_daily',
     ['network', 'date', 'hashrate', 'difficulty', 'miners_revenue_usd', 'transactions', 'source'], rows, 14);
-  console.log(`[network] ${rows.length} days ${rows[0]?.date}..${rows[rows.length - 1]?.date}`);
+  const newest = rows[rows.length - 1].date;
+  console.log(`[network] ${rows.length} days ${rows[0].date}..${newest}`);
+  if (Date.now() - Date.parse(newest) > 4 * 86400000) console.warn(`[network] the source itself has nothing after ${newest}`);
 }
 
 // --- order-book liquidity ---
