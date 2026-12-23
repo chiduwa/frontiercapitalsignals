@@ -1602,7 +1602,10 @@ export const TECHNIQUE_META = {
   srbreak:     { leading: false, horizonDays: 1 },
   accum:       { leading: true,  horizonDays: 5 },
   mktoutlier:  { leading: true,  horizonDays: 4 },
-  yieldcurve:  { leading: true,  horizonDays: 5 }
+  // paused: measured on a series that turned out to be wrong, so it does not
+  // vote and is not named as an asset's best indicator until it passes a
+  // retest (2026-12-23, see build-signals.mjs).
+  yieldcurve:  { leading: true,  horizonDays: 5, paused: true }
 };
 
 export function horizonLabel(days) {
@@ -3363,6 +3366,7 @@ export function topIndicator(reliability, symbol, assetClass, baselines) {
   if (!reliability) return null;
   let best = null;
   for (const id of Object.keys(TECHNIQUE_META)) {
+    if (TECHNIQUE_META[id].paused) continue;
     const rec = reliability[`${symbol}|${id}`];
     if (!rec || rec.total < MIN_RELIABILITY_SAMPLES) continue;
     const baseline = baselineFor(baselines, assetClass, null, rec);
@@ -5811,7 +5815,7 @@ export async function yahooCloses(result, { final = false, oneDay = null } = {})
     const atBell = usEarlyClose(day) ? at >= '13:00' && at < '13:20' : at >= '16:00' && at < '16:20';
     if (day === dayOf(n) && (!final || (stock && atBell)) && inBar(meta.regularMarketPrice, n)) closes[n] = meta.regularMarketPrice;
   }
-  if (n >= 1 && closes[n - 1] == null && closes[n] != null && oneDay && (!final || stock) && !weekdayBetween(dayOf(n - 1), dayOf(n))) {
+  if (n >= 1 && closes[n - 1] == null && closes[n] != null && oneDay && (!final || stock) && dayOf(n - 1) < dayOf(n) && !weekdayBetween(dayOf(n - 1), dayOf(n))) {
     try {
       const d = await oneDay(), last = d?.timestamp?.at(-1), prev = d?.meta?.chartPreviousClose;
       if (last && exchangeTime(last, d.meta).slice(0, 10) === dayOf(n) && inBar(prev, n - 1)) closes[n - 1] = prev;
@@ -7022,11 +7026,14 @@ async function getRefreshDispatchStatus(env) {
 // the model run and must keep the timestamp they were actually computed at.
 // Returns the payload unchanged when there is no live layer, so this can never
 // make the response worse than it was.
+const otherCoin = (tick, row) => !!(tick?.id && row?.id && tick.id !== row.id);
 export function mergeLivePrices(payload, live) {
   if (!payload || !live || (!live.crypto && !live.stocks)) return payload;
   const apply = (rows, table, builtAt) => (Array.isArray(rows) ? rows.map((r) => {
     const tick = r && table && table[r.symbol];
     if (!tick || tick.price == null) return r;
+    // A ticker can pass to another coin between two builds; its price must not.
+    if (otherCoin(tick, r)) return { ...r, price_at: builtAt };
     // A copy can come from the build before this one, and a price layer that
     // stopped can be older than the board. Neither may replace the board's price.
     // Stocks carry the time of the last trade: Friday's close never replaces a newer board price.
@@ -7081,7 +7088,7 @@ export function attachDayRange(payload, live, session) {
     // A copy from the build, or no tick at all, says nothing about where in
     // today's range the price is now.
     const tick = liveTable && liveTable[symbol];
-    const price = tick && tick.copied_from === undefined ? tick.price : NaN;
+    const price = tick && tick.copied_from === undefined && !otherCoin(tick, rows[key]) ? tick.price : NaN;
     if (!Number.isFinite(price)) continue;
     const observed = tick.at ?? tick.traded_at;
     if (observed != null && (!Number.isSafeInteger(observed) || observed < 0 || observed > 8640000000000000 ||
@@ -7150,8 +7157,10 @@ export async function dispatchWorkflowOnCadence(env, spec, nowMs = Date.now()) {
   if (await env.FCS_CACHE.get(key)) return false;
   // Not knowing is not "it has not run": an unreadable report waits for the next tick.
   if (spec.unlessReported) {
-    const row = await env.FCS_DB.prepare('SELECT checked_at FROM data_health WHERE source = ?').bind(spec.unlessReported).first();
-    if (row?.checked_at?.slice(0, 10) === new Date(nowMs).toISOString().slice(0, 10)) return false;
+    // The day a run started counts: one that crossed midnight was yesterday's.
+    // A run that reported a failed part gets this one more try.
+    const row = await env.FCS_DB.prepare("SELECT status, COALESCE(json_extract(detail_json, '$.started_at'), checked_at) AS started_at FROM data_health WHERE source = ?").bind(spec.unlessReported).first();
+    if (row?.status !== 'failed' && row?.started_at?.slice(0, 10) === new Date(nowMs).toISOString().slice(0, 10)) return false;
   }
   try {
     if (!env.GITHUB_ACTIONS_TOKEN) throw new Error(`GITHUB_ACTIONS_TOKEN Worker secret is required to dispatch ${spec.workflow}`);
@@ -7548,7 +7557,10 @@ export async function fetchDayZoneLowQuotes(zones, nowIso, getJson = fetchJson, 
 export async function relayedDayZoneQuotes(env, zones, nowIso, retryUntil = 0) {
   if (!zones?.bySymbol || zones.date !== nowIso.slice(0, 10)) return {};
   const nowMs = Date.parse(nowIso), started = Date.now();
-  const [q, b] = await Promise.all(['spot-quotes', 'spot-bars'].map((name) => relayed(env, name, nowMs, RELAY_MAX_AGE_MS, retryUntil)));
+  // The bars first, the quotes last: a quote read while the bars were still
+  // being waited for could have expired by the time it is used.
+  const read = (name) => relayed(env, name, nowMs + (Date.now() - started), RELAY_MAX_AGE_MS, retryUntil);
+  const b = await read('spot-bars'), q = b && await read('spot-quotes');
   // Judged at the time the answer came, not the time it was asked for.
   return fetchDayZoneLowQuotes(zones, new Date(nowMs + (Date.now() - started)).toISOString(), fetchJson, b ? { quotes: q?.quotes || {}, bars: b.bars } : null);
 }
@@ -8921,7 +8933,7 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
     <div class="method">
       <p class="model-introduction">Quant screens across <b>150+ cryptocurrencies</b> and <b>290 US equities</b>. Up to <b>32 candidate evidence sources</b> are measured, but an unknown or unproven source receives zero live weight. A direction, timeframe, and range are published only when the asset class and the <b>exact asset/side/score/horizon setup</b> beat their measured no-skill baselines on independent outcomes. Otherwise the page says <b>withheld</b>. <b>Analysis syncs hourly; price and 24h change tick live</b> in between.</p>
       <p><b>The confluence model.</b> Every asset is evaluated by up to 32 candidate techniques. They are not assumed statistically independent. Each raw vote is logged for learning, but unknown, weak, or baseline-level techniques receive zero live weight. A board direction survives only when class-level evidence and the exact current asset/side/score/horizon calibration both have enough independent periods and a conservative edge over the measured no-skill baseline.</p>
-      <p><b>The 32 techniques.</b> Multi-horizon momentum alignment; Wilder RSI(14) regime and direction; MACD(12/26/9) histogram level and direction; moving-average stack (SMA20/50/200, computed from real daily bars for both equities and crypto); Bollinger %B with squeeze-and-expansion detection; stochastic (14,3) crosses; Donchian 20-bar breakout or breakdown proximity; volume confirmation versus baseline; on-balance volume trend; swing structure of higher-highs and higher-lows; a momentum divergence proxy that flags new price extremes without RSI support; a volatility regime read separating coiled compression from climactic expansion; a reversal-pattern read (below); how long an asset has been coiled at its own long-run high or low and whether it's decoupled from the broader market (below); a seasonal-analog read comparing the current pattern against the asset's own history one or more years back (below); a valuation-or-positioning layer, positioning now weighted by this asset's own funding-rate percentile once enough of its own history exists rather than a fixed global threshold; a Fibonacci retracement read off the asset's most recent swing, direction-aware and never firing without independent confirmation; open interest relative to this asset's own recent history, paired with price direction to separate real participation from a thin, untrusted move; a time-of-day and day-of-week behavioral profile (UTC, New York, London, and Tokyo session hours — which alone captures midnight ET and the NYSE's 9am/4pm hours — and day of week), learned per asset once a slot has real sample depth and a real effect size; market sentiment (Fear &amp; Greed for crypto, VIX's position in its own recent range for equities, pooled with per-asset community/news sentiment where available); a swing-timing read that separately learns what time of day this specific asset's own daily high or low tends to land, firing only when that proven timing pattern and the asset's current price position both confirm; a hack/exploit-severity read that turns a recent, matched security incident from a public hacks tracker into a bearish signal sized to the dollar loss relative to this asset's own market cap, decaying over roughly two weeks; a cross-asset and cross-sector lead/lag read that looks up whichever other assets or curated crypto-sector composites (DeFi, layer-1s, layer-2s, governance tokens, gaming/metaverse, meme, and other baskets) — in either asset class, including the dollar, gold, oil, and the 2-year/10-year Treasury yield spread — have proven, over the full historical archive, to predict this one's moves some number of days later; for crypto, sustained capital flowing into or out of a matched DeFi protocol's on-chain total value locked, paired with price direction before it fires; options-implied volatility (Deribit's DVOL for Bitcoin and Ether, the front-month options chain for equities) at an extreme relative to that asset's own history, a contrarian fear-or-euphoria read that only fires alongside a genuinely stretched price; for equities, an earnings-calendar awareness read that never votes a direction, only flags elevated gap risk and pulls down conviction accordingly, whenever a stock's next reported earnings date falls inside a call's own expected timeframe; a key support/resistance break read that only counts a level once price has reversed off it more than once, sized by how far this asset has historically moved in the 24 hours after that same kind of break; an accumulation/distribution read that looks for a genuinely coiled range — tightening Bollinger bands or realized volatility well under its own baseline, with price itself still flat — and asks which way on-balance volume is quietly leaning inside it, before that lean shows up in price at all; for crypto, a broad-market-outlier read that compares this asset's own 7-day move against the whole tracked crypto market's, voting only when the asset is genuinely decoupled — moving well beyond, or opposite to, what the market itself is doing — not when it's simply riding the same wave everything else is; and, for crypto, a yield-curve read: the one candidate, out of nineteen tested against the full historical record of every major crypto breakout and breakdown, that actually held up independently in both halves of that history — the 2-year/10-year Treasury spread moving more negative over the preceding five days measurably precedes a crypto breakdown, and only that direction, since the mirror case for breakouts did not hold up the same way.</p>
+      <p><b>The 32 techniques.</b> Multi-horizon momentum alignment; Wilder RSI(14) regime and direction; MACD(12/26/9) histogram level and direction; moving-average stack (SMA20/50/200, computed from real daily bars for both equities and crypto); Bollinger %B with squeeze-and-expansion detection; stochastic (14,3) crosses; Donchian 20-bar breakout or breakdown proximity; volume confirmation versus baseline; on-balance volume trend; swing structure of higher-highs and higher-lows; a momentum divergence proxy that flags new price extremes without RSI support; a volatility regime read separating coiled compression from climactic expansion; a reversal-pattern read (below); how long an asset has been coiled at its own long-run high or low and whether it's decoupled from the broader market (below); a seasonal-analog read comparing the current pattern against the asset's own history one or more years back (below); a valuation-or-positioning layer, positioning now weighted by this asset's own funding-rate percentile once enough of its own history exists rather than a fixed global threshold; a Fibonacci retracement read off the asset's most recent swing, direction-aware and never firing without independent confirmation; open interest relative to this asset's own recent history, paired with price direction to separate real participation from a thin, untrusted move; a time-of-day and day-of-week behavioral profile (UTC, New York, London, and Tokyo session hours — which alone captures midnight ET and the NYSE's 9am/4pm hours — and day of week), learned per asset once a slot has real sample depth and a real effect size; market sentiment (Fear &amp; Greed for crypto, VIX's position in its own recent range for equities, pooled with per-asset community/news sentiment where available); a swing-timing read that separately learns what time of day this specific asset's own daily high or low tends to land, firing only when that proven timing pattern and the asset's current price position both confirm; a hack/exploit-severity read that turns a recent, matched security incident from a public hacks tracker into a bearish signal sized to the dollar loss relative to this asset's own market cap, decaying over roughly two weeks; a cross-asset and cross-sector lead/lag read that looks up whichever other assets or curated crypto-sector composites (DeFi, layer-1s, layer-2s, governance tokens, gaming/metaverse, meme, and other baskets) — in either asset class, including the dollar, gold, oil, and the 2-year/10-year Treasury yield spread — have proven, over the full historical archive, to predict this one's moves some number of days later; for crypto, sustained capital flowing into or out of a matched DeFi protocol's on-chain total value locked, paired with price direction before it fires; options-implied volatility (Deribit's DVOL for Bitcoin and Ether, the front-month options chain for equities) at an extreme relative to that asset's own history, a contrarian fear-or-euphoria read that only fires alongside a genuinely stretched price; for equities, an earnings-calendar awareness read that never votes a direction, only flags elevated gap risk and pulls down conviction accordingly, whenever a stock's next reported earnings date falls inside a call's own expected timeframe; a key support/resistance break read that only counts a level once price has reversed off it more than once, sized by how far this asset has historically moved in the 24 hours after that same kind of break; an accumulation/distribution read that looks for a genuinely coiled range — tightening Bollinger bands or realized volatility well under its own baseline, with price itself still flat — and asks which way on-balance volume is quietly leaning inside it, before that lean shows up in price at all; for crypto, a broad-market-outlier read that compares this asset's own 7-day move against the whole tracked crypto market's, voting only when the asset is genuinely decoupled — moving well beyond, or opposite to, what the market itself is doing — not when it's simply riding the same wave everything else is; and, for crypto, a yield-curve read, which is paused: on official Treasury yields it showed no edge in a December 2026 retest, so it does not count toward any call.</p>
       <p><b>Reversal detection.</b> A separate read from plain RSI level: it looks for RSI having actually bottomed or topped over the last ~10 bars and turned back, confirmed by at least one independent signal (a stochastic cross, a Bollinger band extreme, swing structure, on-balance volume, or the divergence proxy) — it never fires on RSI alone. Market-wide sentiment adds confidence on top when it lines up: extreme fear on the Fear &amp; Greed index for a crypto bottom, or VIX sitting high in its own recent range for an equity bottom (and the mirror image — extreme greed or a complacent VIX — for tops).</p>
       <p><b>Dwell time and market correlation.</b> Real 52-week (or as much history as exists) highs and lows, and specifically how many days an asset has been sitting within a few percent of one, not just whether it currently is — a fresh one-day touch and a multi-week base at the same level are different setups. Long dwell at a low is read as stored energy for a bounce, the mirror at a high for a pullback, and it carries extra weight when the asset has also decoupled from its usual correlation with the broader market (BTC for crypto, SPY for equities) over the last 30 days, since a move happening on its own is a different setup than one just riding the market. This is a starting assumption, not a fixed rule — the adaptive weighting above corrects it per asset from what actually happens next.</p>
       <p><b>Seasonal analogs.</b> Where an asset has enough of its own history, the current pattern over the last ~90 days is compared against the same-length window roughly one, two, or more years back, using the same correlation math as the market-correlation read above but against the asset's own past. A real resemblance has to clear a fairly high bar (a correlation of at least 0.5) before it counts at all, since only a handful of candidate years exist to compare against and a looser bar would just be fitting noise. When one clears that bar, what happened in the days right after that historical analog becomes a genuine, data-grounded forward hint. In practice this only applies to equities: CoinGecko's free tier caps crypto history at 365 days, which isn't enough to compare against even one year back, so this abstains for every crypto asset rather than reaching for a shorter, less meaningful comparison.</p>
@@ -10356,7 +10368,7 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
         var range = rowSide==='withheld'
           ? '<span class="dim" title="A projected price band is not shown without a validated current setup">withheld</span>'
           : r.range ? '<span class="range '+(r.range.basis==='historical'?'hz-hist':'hz-meth')+'" title="'+rangeTitle+'. This is an expected-move band, not an exact top, bottom, target, or stop.'+referencePrice+'">'+fmtPrice(r.range.low)+'–'+fmtPrice(r.range.high)+'</span>' : '<span class="dim">—</span>';
-        h+='<tr class="in" style="animation-delay:'+(i*30)+'ms" data-symbol="'+esc(r.symbol)+'" data-name="'+esc(String(r.name||'').toLowerCase())+'" data-tags="'+esc(tagText)+'" data-class="'+cfg.assetClass+'">'
+        h+='<tr class="in" style="animation-delay:'+(i*30)+'ms" data-symbol="'+esc(r.symbol)+'" data-name="'+esc(String(r.name||'').toLowerCase())+'" data-tags="'+esc(tagText)+'" data-class="'+cfg.assetClass+'"'+(r.id?' data-coin="'+esc(r.id)+'"':'')+'>'
           +'<td class="rk">#'+(i+1)+'</td>'
           +'<td class="asset">'+symHtml+name+utags+flipNote+'<details class="asset-details"><summary>Asset details</summary><div>'+why+topInd+coil+quality+rotation+ltpNote+profitNote+moveNote+'</div></details></td>'
           +'<td class="live-price-cell" data-at="'+boardObservation(r)+'" data-label="Price" ><span class="live-price">'+fmtPrice(r.price)+'</span>'+(cfg.assetClass==='crypto'?quoteTime(r):'')+'</td>'
@@ -11245,7 +11257,7 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
     ['crypto','stocks'].forEach(function(kind){
       var prev=state.live&&state.live[kind]||{}, table=Object.assign({},incoming[kind]||{});
       Object.keys(table).forEach(function(sym){
-        if(liveObservation(table[sym],kind) && liveObservation(prev[sym],kind)>liveObservation(table[sym],kind)) table[sym]=prev[sym];
+        if(liveObservation(table[sym],kind) && prev[sym] && prev[sym].id===table[sym].id && liveObservation(prev[sym],kind)>liveObservation(table[sym],kind)) table[sym]=prev[sym];
       });
       next[kind]=table;
     });
@@ -11279,6 +11291,9 @@ if(!d.requiresConsent){gtag('consent','update',{ad_storage:'granted',ad_user_dat
       var sym = row.getAttribute('data-symbol'), cls = row.getAttribute('data-class');
       var map = cls==='crypto' ? d.crypto : cls==='stock' ? d.stocks : null;
       var v = map && map[sym];
+      // The same ticker can be another coin than the one on this row.
+      var coin=row.getAttribute('data-coin');
+      if(v && v.id && coin && v.id!==coin) return;
       // A copy is an earlier build's price, not a tick; the board's own stands.
       var label=row.querySelector('.quote-time'), cell=row.querySelector('.live-price-cell');
       var at=liveObservation(v,cls), last=Number(cell&&cell.getAttribute('data-at'));

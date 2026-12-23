@@ -13,7 +13,7 @@ import { loadSessionHealth } from './session-health.mjs';
 // Required env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, FCS_KV_NAMESPACE_ID
 // Optional env: TREFIS_OVERRIDES
 // Optional (enables reliability weighting when set): FCS_D1_DATABASE_ID
-import { buildPayload, sanitizePayloadForPublication, carryForwardCollapsedClasses, CACHE_KEY, coingeckoSimplePrice, yahooQuote, getCryptoMarkets, getFundingMap, CRYPTO_BLOCKLIST, CRYPTO_MIN_MCAP, CRYPTO_MIN_VOLUME, STOCK_WATCHLIST, hasCrossClassTickerCollision } from '../worker.js';
+import { TECHNIQUE_META, buildPayload, sanitizePayloadForPublication, carryForwardCollapsedClasses, CACHE_KEY, coingeckoSimplePrice, yahooQuote, getCryptoMarkets, getFundingMap, CRYPTO_BLOCKLIST, CRYPTO_MIN_MCAP, CRYPTO_MIN_VOLUME, STOCK_WATCHLIST, hasCrossClassTickerCollision } from '../worker.js';
 import { ledgerCacheStatus } from './ledger-cache.mjs';
 import { loadReliability, loadTechniquePriors, loadComboReliability, loadMoveStats, loadRangeReliability, loadCalibration, loadDetailedCalibration, loadDirectionBaselines, loadDailyRangeStats, loadTimeOfDayEdge, loadTimeOfDayStats, loadFundingHistory, loadSentimentMap, loadLeadLagSignals, loadSwingTimeStats, loadRecentEvents, loadIvHistory, loadRegimeReliability, loadSrLevels, loadSrBreakStats, loadQualityData, loadRotationStatus, loadCallFlipData, loadLongTermBottomStatus, loadRetrospective, loadQuantResearch, loadExcursionEvidence, EXCURSION_MIN_SAMPLES, buildPublicationSnapshots, logRun, evaluateMatured, evaluateTimeOfDay, snapshotAssetScores, detectAndLogCallFlips, evaluateCallFlips } from './reliability.mjs';
 import { checkAndNotifyReversals, checkAndNotifySuddenMoves, checkAndNotifyConsolidations, checkAndNotifyConfidentMoves } from './notify.mjs';
@@ -153,7 +153,7 @@ if (obeyFreshnessGate) {
 // if reliability evidence is unavailable the page still refreshes prices and
 // descriptive screens while calls fail closed. Unknown evidence is never
 // treated as a full-weight heuristic vote.
-const YIELD_CURVE_VOTES = false;
+const YIELD_CURVE_VOTES = !TECHNIQUE_META.yieldcurve.paused;
 let reliability, techniquePriors, comboReliability, reliabilityByHorizon, moveStats, rangeReliability, todStats, fundingHistory, sentimentMap, leadLagSignals, leaderReturns, swingTimeStats, recentEvents, tvlSeries, ivHistory, reliabilityByRegime, srLevels, srBreakStats, marketReturn, yieldSpreadChange, qualityData, rotationStatus, callFlipData, longTermBottomStatus, directionBaselines, detailedCalibration, scoreCalibration, dailyRangeStats, todEdge;
 // Cross-sectional lane coefficients. Defaults to {} so a D1 outage makes the
 // lane abstain silently rather than throwing inside the build.

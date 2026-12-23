@@ -363,13 +363,16 @@ export function chunk(arr, n) {
 // with one secondary index; both measured on production 2026-09-30). A changed
 // value is still written, so upstream corrections land exactly as before.
 // Table and column names are code-controlled literals, never caller input.
-export function upsertChangedSql(table, cols, keyCols, rowCount) {
+// `keep`: a null in the new row means "not known this time" and leaves the
+// stored value, decided inside the statement so two writers cannot race.
+export function upsertChangedSql(table, cols, keyCols, rowCount, { keep = false } = {}) {
+  const next = (c) => (keep ? `COALESCE(excluded.${c}, ${table}.${c})` : `excluded.${c}`);
   const valueCols = cols.filter((c) => !keyCols.includes(c));
   if (!valueCols.length || keyCols.some((c) => !cols.includes(c))) {
     throw new Error(`upsertChangedSql(${table}): key must be a strict subset of the inserted columns`);
   }
   const row = `(${cols.map(() => '?').join(', ')})`;
   return `INSERT INTO ${table} (${cols.join(', ')}) VALUES ${Array(rowCount).fill(row).join(', ')}`
-    + ` ON CONFLICT (${keyCols.join(', ')}) DO UPDATE SET ${valueCols.map((c) => `${c} = excluded.${c}`).join(', ')}`
-    + ` WHERE ${valueCols.map((c) => `${table}.${c} IS NOT excluded.${c}`).join(' OR ')}`;
+    + ` ON CONFLICT (${keyCols.join(', ')}) DO UPDATE SET ${valueCols.map((c) => `${c} = ${next(c)}`).join(', ')}`
+    + ` WHERE ${valueCols.map((c) => `${table}.${c} IS NOT ${next(c)}`).join(' OR ')}`;
 }

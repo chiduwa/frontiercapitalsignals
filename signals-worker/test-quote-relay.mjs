@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { RELAY_COINS, RELAY_MIN_TRADES_24H, deliverPushes, packQuotes, runRelay } from './scripts/quote-relay.mjs';
-import { BINANCE_LIVE_MIN_TRADES_24H, DAY_ZONE_SYMBOLS, buildLivePrices, fetchDayZoneLowQuotes, loadDayLowRecord, relayed, relayedDayZoneQuotes, dispatchDayZoneAlerts, notifyBestHours, scoreDayLowAlerts, sendPush } from './worker.js';
+import { BINANCE_LIVE_MIN_TRADES_24H, DAY_ZONE_SYMBOLS, buildLivePrices, fetchDayZoneLowQuotes, loadDayLowRecord, relayed, relayedDayZoneQuotes, attachDayRange, mergeLivePrices, dispatchDayZoneAlerts, notifyBestHours, scoreDayLowAlerts, sendPush } from './worker.js';
 
 const MIN = 60_000, DAY = 86_400_000;
 // D1 as the Worker sees it, over real SQLite with the production migrations.
@@ -108,6 +108,26 @@ test('waiting for the database has one limit for all reads, and the wait counts 
   const slow = { FCS_DB: { prepare: (sql) => ({ bind: (...a) => ({ first: async () => { await new Promise((r) => setTimeout(r, 1000)); return env.FCS_DB.prepare(sql).bind(...a).first(); } }) }) } };
   const asked = now + 5 * MIN - 500;
   assert.ok(await relayed(env, 'spot-quotes', asked)); assert.equal(await withFetch(refused, () => relayed(slow, 'spot-quotes', asked)), null);
+});
+
+test("another coin's price never lands on a row with the same ticker", () => {
+  const now = Date.now(), built = new Date(now - 60_000).toISOString();
+  const board = (id) => ({ generated_at: built, crypto: { breakout: [{ symbol: 'AERO', id, price: 10 }] } });
+  const live = { generated_at: new Date(now).toISOString(), crypto: { AERO: { price: 11, at: now, id: 'aerodrome-finance' } } };
+  assert.equal(mergeLivePrices(board('aerodrome-finance'), live).crypto.breakout[0].price, 11);
+  assert.equal(mergeLivePrices(board('another-aero'), live).crypto.breakout[0].price, 10);
+  const range = (id) => attachDayRange({ ...board(id), dailyRange: {} }, live, { date: built.slice(0, 10), bySymbol: {} });
+  assert.equal(range('another-aero').dayRange, undefined);
+});
+
+test('a day-zone quote that expires while the bars are awaited is not used', async () => {
+  const order = [], envs = { FCS_DB: { prepare: () => ({ bind: (name) => ({ first: async () => { order.push(name); return null; } }) }) } };
+  const now = new Date().toISOString();
+  await withFetch(refused, () => relayedDayZoneQuotes(envs, { date: now.slice(0, 10), bySymbol: {} }, now));
+  assert.deepEqual(order, ['spot-bars'], 'no bars, no use for quotes');
+  const both = { FCS_DB: { prepare: () => ({ bind: (name) => ({ first: async () => { order.push(name); return { observed_at: now, body: '{"bars":{},"quotes":{}}' }; } }) }) } };
+  order.length = 0; await relayedDayZoneQuotes(both, { date: now.slice(0, 10), bySymbol: {} }, now);
+  assert.deepEqual(order, ['spot-bars', 'spot-quotes'], 'the quotes are read last');
 });
 
 test('past Buy watch pushes are scored from the stored days', async () => {

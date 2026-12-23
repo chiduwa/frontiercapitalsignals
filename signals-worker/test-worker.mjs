@@ -644,9 +644,13 @@ check('the KV slot carries the interval as its own TTL, so the key expiring IS t
   global.fetch = async (url) => { calls.push(String(url)); return { ok: true, status: 204 }; };
   const envWith = (first) => ({ FCS_CACHE: new MockKV(), GITHUB_ACTIONS_TOKEN: 't', FCS_DB: { prepare: () => ({ bind: (name) => ({ first: async () => first(name) }) }) } });
   const noon = Date.parse('2026-12-23T12:00:10Z');
-  const ran = envWith((name) => (name === 'daily-refresh' ? { checked_at: '2026-12-23T09:26:57Z' } : null));
+  const ran = envWith((name) => (name === 'daily-refresh' ? { started_at: '2026-12-23T09:26:57Z' } : null));
   check('the daily backstop stays silent once the job has reported today', await mod.dispatchWorkflowOnCadence(ran, spec, noon) === false && calls.length === 0);
-  const late = envWith(() => ({ checked_at: '2026-12-22T09:53:11Z' }));
+  const partly = envWith(() => ({ started_at: '2026-12-23T09:26:57Z', status: 'failed' }));
+  check('a run that reported a failed part is tried once more at noon',
+    await mod.dispatchWorkflowOnCadence(partly, spec, noon) === true && await mod.dispatchWorkflowOnCadence(partly, spec, noon + 300_000) === false && calls.length === 1);
+  calls.length = 0;
+  const late = envWith(() => ({ started_at: '2026-12-22T09:53:11Z' }));
   check('the daily backstop waits for noon', await mod.dispatchWorkflowOnCadence(late, spec, noon - 600_000) === false && calls.length === 0);
   check('a day with no report by noon starts the daily job once',
     await mod.dispatchWorkflowOnCadence(late, spec, noon) === true && await mod.dispatchWorkflowOnCadence(late, spec, noon + 300_000) === false
@@ -1398,6 +1402,7 @@ check('this specific, checked-in-advance fixture picks the shortest candidate (f
 
 console.log('\n== topIndicator: which specific indicator this asset leans on ==');
 check('no reliability data: null, not a guess', mod.topIndicator(undefined, 'BTC') === null);
+check('a paused indicator is never named as the best one', mod.topIndicator({ 'BTC|yieldcurve': { correct: 95, total: 100 } }, 'BTC') === null && mod.topIndicator({ 'BTC|rsi': { correct: 95, total: 100 } }, 'BTC')?.id === 'rsi');
 const multiTechReliability = {
   'BTC|rsi': { accuracy: 17 / 30, correct: 17, total: 30 },
   'BTC|divergence': { accuracy: 0.88, correct: 22, total: 25 },

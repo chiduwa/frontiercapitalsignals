@@ -428,7 +428,7 @@ async function main() {
     console.error('model input check failed:', e.message); failed.push('the check of the model inputs');
   }
 
-  await heartbeat('daily-refresh', failed.length ? 'failed' : 'ok', { failed, newest: inputs?.newest, stocks: inputs?.stocks }, { env });
+  await heartbeat('daily-refresh', failed.length ? 'failed' : 'ok', { failed, started_at: process.env.JOB_STARTED_AT || undefined, newest: inputs?.newest, stocks: inputs?.stocks }, { env });
   console.log(`daily-refresh complete${failed.length ? `, WITHOUT: ${failed.join(', ')}` : ''}`);
 }
 

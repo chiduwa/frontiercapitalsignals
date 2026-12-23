@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { usEarlyClose, yahooCloses, treasuryYields, parseYields } from './worker.js';
 import { loadMarketReturn, loadRecentBars, loadYieldSpreadChange, treasuryBars, yahooRecentBars } from './scripts/archive.mjs';
-import { mergeBtcSeries, overStored } from './scripts/fundamentals-archive.mjs';
+import { DatabaseSync } from 'node:sqlite';
+import { upsertChangedSql } from './scripts/d1-client.mjs';
 import { dailyNeeded } from './scripts/daily-needed.mjs';
 import { checkModelInputs, inputProblems, INPUT_FEEDS, lastSession } from './scripts/model-inputs.mjs';
 
@@ -56,6 +57,10 @@ test("yesterday's blank close, once today trades, is the previous close of a one
     // Codex review: with 12-22 absent altogether, its close must not land on 12-21.
     const hole = chart({ days: ['2026-12-18', '2026-12-21', '2026-12-23'], closes: [341, null, 344], traded: '2026-12-23T16:00:00Z', price: 344 });
     assert.equal((await yahooCloses(hole, { final, oneDay: oneDay('2026-12-23', 342) }))[1], null);
+    // Codex review 2: two bars of one session are not two sessions.
+    const twice = chart({ days: ['2026-12-22', '2026-12-23', '2026-12-23'], closes: [341, null, 344], traded: '2026-12-23T19:30:00Z', price: 344 });
+    twice.timestamp[2] = s('2026-12-23T19:30:00Z');
+    assert.equal((await yahooCloses(twice, { final, oneDay: oneDay('2026-12-23', 342) }))[1], null);
     const monday = chart({ days: ['2026-12-17', '2026-12-18', '2026-12-21'], closes: [341, null, 344], traded: '2026-12-21T16:00:00Z', price: 344 });
     assert.equal((await yahooCloses(monday, { final, oneDay: oneDay('2026-12-21', 342) }))[1], 342, 'a weekend is not a hole');
   }
@@ -121,14 +126,27 @@ test('a stale calendar, a date in the future or an empty funding column does not
   assert.match(INPUT_FEEDS.find((f) => f.name === 'funding rates').sql, /funding_rate IS NOT NULL/);
 });
 
-test('a refused or shorter network chart never blanks what is stored', () => {
-  const stored = [{ date: '2020-12-01', hashrate: 1, miners_revenue_usd: 10 }, { date: '2026-12-08', hashrate: 2, miners_revenue_usd: 20 }];
-  const none = new Map(), rows = mergeBtcSeries({ hashrate: overStored(stored, 'hashrate', new Map([['2026-12-08', 3], ['2026-12-09', 4]])), difficulty: none, revenue: overStored(stored, 'miners_revenue_usd', none), transactions: none });
-  assert.deepEqual(rows.map((r) => [r.date, r.hashrate, r.miners_revenue_usd]), [['2020-12-01', 1, 10], ['2026-12-08', 3, 20], ['2026-12-09', 4, null]]);
+test('a refused or shorter network chart never blanks what is stored, whoever wrote it last', () => {
+  const db = new DatabaseSync(':memory:'); db.exec('CREATE TABLE n (date TEXT PRIMARY KEY, hash REAL, revenue REAL)');
+  const put = (rows, how) => db.prepare(upsertChangedSql('n', ['date', 'hash', 'revenue'], ['date'], rows.length, how)).run(...rows.flat());
+  put([['2020-12-01', 1, 10], ['2026-12-08', 2, null]]);
+  put([['2026-12-08', 2, 100]], { keep: true }); // another run stores the revenue
+  put([['2020-12-01', null, null], ['2026-12-08', 3, null], ['2026-12-09', 4, null]], { keep: true });
+  assert.deepEqual(db.prepare('SELECT * FROM n ORDER BY date').all().map((r) => Object.values(r)), [['2020-12-01', 1, 10], ['2026-12-08', 3, 100], ['2026-12-09', 4, null]]);
+  const before = db.prepare('SELECT total_changes() n').get().n; put([['2026-12-08', null, null]], { keep: true });
+  assert.equal(db.prepare('SELECT total_changes() n').get().n, before, 'nothing new writes nothing');
+  assert.match(readFileSync(new URL('./scripts/backfill-fundamentals.mjs', import.meta.url), 'utf8'), /'network_cost_daily',[^;]*keep: true/);
 });
 
 test('the daily job runs once a day whichever trigger comes second, unless forced', async () => {
-  const at = (checked_at) => ({ nowMs: now, query: async () => [{ checked_at }] });
+  // The real query over the real table.
+  const at = (checked_at, status = 'ok', detail = {}) => {
+    const db = new DatabaseSync(':memory:'); db.exec('CREATE TABLE data_health (source TEXT, checked_at TEXT, status TEXT, detail_json TEXT)');
+    db.prepare('INSERT INTO data_health VALUES (?, ?, ?, ?)').run('daily-refresh', checked_at, status, JSON.stringify(detail));
+    return { nowMs: now, query: async (_, sql) => db.prepare(sql).all() };
+  };
+  assert.equal(await dailyNeeded({}, at('2026-12-23T00:20:00Z', 'ok', { started_at: '2026-12-22T22:30:00Z' })), true, "a run that crossed midnight was yesterday's");
+  assert.equal(await dailyNeeded({}, at('2026-12-23T08:59:00Z', 'failed')), true, 'a failed part is tried again');
   assert.equal(await dailyNeeded({}, at('2026-12-23T08:59:00Z')), false);
   assert.equal(await dailyNeeded({}, at('2026-12-22T09:53:00Z')), true);
   assert.equal(await dailyNeeded({}, { ...at('2026-12-23T08:59:00Z'), force: true }), true);

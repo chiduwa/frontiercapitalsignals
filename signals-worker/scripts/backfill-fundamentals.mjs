@@ -9,7 +9,7 @@
 //   FUND_TIME_BUDGET_MIN    default 90
 import { d1, d1Batch, chunk, upsertChangedSql } from './d1-client.mjs';
 import {
-  fetchBookDepthDay, fetchChainTvl, fetchStablecoinSupply, fetchBtcChart, mergeBtcSeries, overStored
+  fetchBookDepthDay, fetchChainTvl, fetchStablecoinSupply, fetchBtcChart, mergeBtcSeries
 } from './fundamentals-archive.mjs';
 import { venueSymbol, dateRange } from './derivatives-archive.mjs';
 import { getCryptoMarkets } from '../worker.js';
@@ -56,12 +56,12 @@ const PRIMARY_KEYS = {
   asset_liquidity_daily: ['symbol', 'date']
 };
 
-async function writeRows(table, cols, rows, perStatement) {
+async function writeRows(table, cols, rows, perStatement, how) {
   if (!rows.length) return;
   const key = PRIMARY_KEYS[table];
   if (!key) throw new Error(`writeRows: no primary key declared for ${table}`);
   const statements = chunk(rows, perStatement).map((group) => ({
-    sql: upsertChangedSql(table, cols, key, group.length),
+    sql: upsertChangedSql(table, cols, key, group.length, how),
     params: group.flatMap((r) => cols.map((c) => (r[c] === undefined ? null : r[c])))
   }));
   for (const batch of chunk(statements, 40)) await d1Batch(env, batch);
@@ -119,21 +119,19 @@ async function laneChain() {
 async function laneNetwork() {
   console.log('\n[network] blockchain.info BTC hashrate / difficulty / miner revenue');
   // One refused chart (miners-revenue answered 404 from 2026-12-16) must not
-  // cost the other three, and the write sends every column, so each chart is
-  // laid over what is stored for it. A chart that is missing, short or starts
-  // later than the others then never blanks a stored value.
-  const charts = { hashrate: 'hash-rate', difficulty: 'difficulty', miners_revenue_usd: 'miners-revenue', transactions: 'n-transactions' };
+  // cost the other three. A chart that is missing or shorter than the others
+  // leaves nulls, and `keep` leaves the stored value where the new one is null.
+  const charts = { hashrate: 'hash-rate', difficulty: 'difficulty', revenue: 'miners-revenue', transactions: 'n-transactions' };
   const names = Object.keys(charts), answers = await Promise.allSettled(names.map((n) => fetchBtcChart(charts[n])));
-  const stored = await d1(env, "SELECT date, hashrate, difficulty, miners_revenue_usd, transactions FROM network_cost_daily WHERE network = 'BTC'");
   const got = {};
   answers.forEach((r, i) => {
-    if (r.status === 'rejected' || !r.value.size) console.error(`  ${charts[names[i]]} FAILED ${String(r.reason?.message || 'empty').slice(0, 60)}`);
-    got[names[i]] = overStored(stored, names[i], r.status === 'fulfilled' ? r.value : new Map());
+    got[names[i]] = r.status === 'fulfilled' ? r.value : new Map();
+    if (!got[names[i]].size) console.error(`  ${charts[names[i]]} FAILED ${String(r.reason?.message || 'empty').slice(0, 60)}`);
   });
-  if (answers.every((r) => r.status === 'rejected')) throw new Error('no chart answered');
-  const rows = mergeBtcSeries({ hashrate: got.hashrate, difficulty: got.difficulty, revenue: got.miners_revenue_usd, transactions: got.transactions });
+  if (names.every((n) => !got[n].size)) throw new Error('no chart answered');
+  const rows = mergeBtcSeries(got);
   await writeRows('network_cost_daily',
-    ['network', 'date', 'hashrate', 'difficulty', 'miners_revenue_usd', 'transactions', 'source'], rows, 14);
+    ['network', 'date', 'hashrate', 'difficulty', 'miners_revenue_usd', 'transactions', 'source'], rows, 14, { keep: true });
   const newest = rows[rows.length - 1].date;
   console.log(`[network] ${rows.length} days ${rows[0].date}..${newest}`);
   if (Date.now() - Date.parse(newest) > 4 * 86400000) console.warn(`[network] the source itself has nothing after ${newest}`);

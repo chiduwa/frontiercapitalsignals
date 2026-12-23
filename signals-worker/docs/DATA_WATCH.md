@@ -45,7 +45,7 @@ Asked for by Kwame on 2026-12-20: "put systems/measures in place to ensure that 
 9. **Blank closes** (`yahooCloses` in `worker.js`). From 12-22 Yahoo sent `close: null` for the newest session of every stock. It is filled from Yahoo's official last price when that price is from the same session. The archive also requires the closing bell, since its rows are never corrected. A blank left in the middle is filled from the next day's "previous close" only when no weekday lies between.
 10. **2-year yield** from the US Treasury (FRED when it is down), not the thinly traded 2YY=F future. Rows before 2026-11-28 are the old series. `yieldcurve` does not vote until it passes a retest on official yields (`YIELD_CURVE_VOTES` in `build-signals.mjs`).
 11. **Live prices through a busy database.** The Worker's cron waits up to 20 seconds in all for refused relay reads, and the wait counts as age. Then it keeps the last quotes that are still under 15 minutes old (`feed.kept`) with their own time. Hourly copies are the last resort.
-12. **Daily job backstop.** If the daily refresh has not reported by 12:00 UTC the Worker starts it. The job first checks whether today's run has reported, so the late one of the two does nothing (`force` overrides).
+12. **Daily job backstop.** If the daily refresh has not reported by 12:00 UTC the Worker starts it. The job first checks whether today's run has reported, so the late one of the two does nothing (`force` overrides). A run that reported a failed part gets one more try at noon.
 
 ## What it does not do
 
