@@ -5820,7 +5820,7 @@ export async function yahooCloses(result, { final = false, oneDay = null } = {})
     const atBell = usEarlyClose(day) ? at >= '13:00' && at < '13:20' : at >= '16:00' && at < '16:20';
     if (day === dayOf(n) && (!final || (stock && atBell)) && inBar(meta.regularMarketPrice, n)) closes[n] = meta.regularMarketPrice;
   }
-  if (n >= 1 && closes[n - 1] == null && closes[n] != null && oneDay && (!final || stock) && dayOf(n - 1) < dayOf(n) && !weekdayBetween(dayOf(n - 1), dayOf(n))) {
+  if (n >= 1 && closes[n - 1] == null && oneDay && (!final || stock) && dayOf(n - 1) < dayOf(n) && !weekdayBetween(dayOf(n - 1), dayOf(n))) {
     try {
       const d = await oneDay(), last = d?.timestamp?.at(-1), prev = d?.meta?.chartPreviousClose;
       if (last && exchangeTime(last, d.meta).slice(0, 10) === dayOf(n) && inBar(prev, n - 1)) closes[n - 1] = prev;
@@ -7557,6 +7557,12 @@ export async function fetchDayZoneLowQuotes(zones, nowIso, getJson = fetchJson, 
         bars = rows.filter(r => r.s === symbol && r.i === '5m').map(r => [r.t, Number(r.l), Number(r.c), Number(r.v) * Number(r.c), r.n]);
       }
       const quote = dayZoneQuoteFromBars(z, bars, nowMs);
+      // A candle remains necessary. An in-time ticker outside the band
+      // vetoes an old low unless the candle is provably newer.
+      const t = z.source === 'binance-spot' && relay?.quotes?.[symbol];
+      if (quote && t?.[0] > 0 && Number.isSafeInteger(t[2])
+          && t[2] >= nowMs - RELAY_MAX_AGE_MS && t[2] <= nowMs + LIVE_QUOTE_MAX_AHEAD_MS
+          && t[2] >= bars.at(-1)[0] && !inForecastLowBand(z, t[0])) return;
       if (quote) quotes[symbol] = quote;
     } catch (error) { console.error('Day-zone candles failed:', symbol, error.message); }
   });
@@ -11735,7 +11741,12 @@ export async function buildLivePrices(env, cached, { previous = null, retryUntil
   const kept = [];
   for (const [id, symbol] of cryptoIdToSymbol) {
     const t = previous?.crypto?.[symbol];
-    if (!crypto[symbol] && t && t.copied_from === undefined && t.id === id && accepted(t, symbol)) { crypto[symbol] = { price: t.price, chg24h: t.chg24h, at: t.at, id }; kept.push(symbol); }
+    if (t && t.copied_from === undefined && t.id === id && accepted(t, symbol)
+        && (!crypto[symbol] || t.at > crypto[symbol].at)) {
+      if (crypto[symbol] && accepted(spot[symbol], symbol)) fromBinance--;
+      crypto[symbol] = { price: t.price, chg24h: t.chg24h, at: t.at, id };
+      kept.push(symbol);
+    }
   }
   const stocks = {};
   for (const r of stockResults) {

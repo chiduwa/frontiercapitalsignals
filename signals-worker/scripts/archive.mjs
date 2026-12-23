@@ -1241,6 +1241,11 @@ export async function upsertMarketCapTotal(env, date, totalMarketCapUsd) {
   }]);
 }
 
+function validArchiveDate(date, nowMs) {
+  const ms = Date.parse(date);
+  return Number.isFinite(ms) && ms <= nowMs && new Date(ms).toISOString().slice(0, 10) === date;
+}
+
 // Most recent 24h/168h % change for the broad market, for the mktoutlier
 // technique (worker.js) to compare an asset's own move against. Prefers
 // MCAP:TOTAL (the real figure) once it has enough days; falls back to
@@ -1251,14 +1256,18 @@ export async function upsertMarketCapTotal(env, date, totalMarketCapUsd) {
 export async function loadMarketReturn(env, nowMs = Date.now()) {
   const rows = await d1(env, `SELECT symbol, date, close FROM asset_daily_bars WHERE symbol IN ('MCAP:TOTAL', 'MCAP:BROAD') ORDER BY symbol, date`);
   const bySymbol = {};
-  for (const r of rows) (bySymbol[r.symbol] ??= []).push(r);
+  for (const r of rows) if (validArchiveDate(r.date, nowMs)) (bySymbol[r.symbol] ??= []).push(r);
 
   const fromSeries = (bars) => {
     if (!bars || bars.length < 8) return null;
     const last = bars[bars.length - 1];
     if (nowMs - Date.parse(last.date) > 4 * 86400000) return null; // an ended series is not today's market
-    const prev1d = bars[bars.length - 2];
-    const prev7d = bars[bars.length - 8];
+    const onDay = (back) => new Date(Date.parse(last.date) - back * 86400000).toISOString().slice(0, 10);
+    // A missed daily snapshot must never widen the comparison window.
+    const yesterday = onDay(1), weekAgo = onDay(7);
+    const prev1d = bars.find((r) => r.date === yesterday);
+    const prev7d = bars.find((r) => r.date === weekAgo);
+    if (!(last.close > 0 && prev7d?.close > 0)) return null;
     return {
       chg24h: prev1d && prev1d.close ? ((last.close / prev1d.close) - 1) * 100 : null,
       chg7d: prev7d && prev7d.close ? ((last.close / prev7d.close) - 1) * 100 : null,
@@ -1453,6 +1462,7 @@ export async function loadRecentBars(env, symbols, days = 15, { nowMs = Date.now
     const rows = await d1(env, `SELECT symbol, date, close FROM asset_daily_bars WHERE symbol IN (${placeholders}) ORDER BY date DESC`, batch);
     const seenPerSymbol = {};
     for (const r of rows) {
+      if (!validArchiveDate(r.date, nowMs)) continue;
       const count = (seenPerSymbol[r.symbol] = (seenPerSymbol[r.symbol] || 0) + 1);
       if (count > days) continue; // DESC order, so anything past `days` is older than we need
       (out[r.symbol] ??= []).push(r);

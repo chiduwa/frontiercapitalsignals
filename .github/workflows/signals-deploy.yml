@@ -63,6 +63,7 @@ jobs:
           node --test test-tracked-assets.mjs
           node --test test-archive-sources.mjs
           node --test test-model-inputs.mjs
+          node --test test-feed-regressions.mjs test-feed-ordering.mjs
           node --test test-lead-lag.mjs
           node --test test-model-tournament-io.mjs
           node --test test-big-move-watch-io.mjs

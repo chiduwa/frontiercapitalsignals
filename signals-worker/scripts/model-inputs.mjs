@@ -23,7 +23,7 @@ export const INPUT_FEEDS = Object.freeze([
   { name: 'the yield spread', days: 6, sql: "SELECT MAX(date) AS newest FROM asset_daily_bars WHERE symbol = 'SPREAD:2s10s'" }
 ]);
 // The longest normal gap: Friday's session, seen on Tuesday after a holiday.
-export const SESSION_MAX_DAYS = 5;
+export const SESSION_MAX_DAYS = 4;
 export const STOCK_SHARE = 0.9;   // 287 of 290 on a normal day: three tickers were renamed or delisted
 
 // session: the newest finished US session; held: how many stocks have it.
