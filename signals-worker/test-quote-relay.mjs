@@ -118,6 +118,10 @@ test("another coin's price never lands on a row with the same ticker", () => {
   assert.equal(mergeLivePrices(board('another-aero'), live).crypto.breakout[0].price, 10);
   const range = (id) => attachDayRange({ ...board(id), dailyRange: {} }, live, { date: built.slice(0, 10), bySymbol: {} });
   assert.equal(range('another-aero').dayRange, undefined);
+  // A coin that is not on the board, with a day still stored for the ticker's last owner.
+  const btc = (id) => attachDayRange({ generated_at: built, crypto: {}, dailyRange: { BTC: { medianPct: 3, samples: 500 } } },
+    { crypto: { BTC: { price: 100, at: now, id: 'bitcoin' } } }, { date: new Date(now).toISOString().slice(0, 10), bySymbol: { 'crypto|BTC': { id, open: 99, high: 101, low: 98, last: 100 } } });
+  assert.ok(btc('bitcoin').dayRange); assert.equal(btc('old').dayRange, undefined);
 });
 
 test('a new coin under an old ticker starts its own day', () => {

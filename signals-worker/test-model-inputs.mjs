@@ -23,6 +23,10 @@ test('a blank newest close is the official last price of that same session', asy
   assert.deepEqual(await yahooCloses(aapl(), { final: true }), [341, 342.01, 341.54]);
   assert.deepEqual(await yahooCloses(aapl({ traded: '2026-12-21T21:00:01Z' })), [341, 342.01, null], "another day's price is not this day's close");
   assert.deepEqual(await yahooCloses(aapl({ price: 400 })), [341, 342.01, null], 'nor is a price outside the day');
+  // From Codex's unfinished fourth review: the session listed twice, the second time blank.
+  const again = aapl({ days: ['2026-12-21', '2026-12-22', '2026-12-22'], closes: [342.01, 341.54, null] });
+  again.timestamp[2] = s('2026-12-22T21:00:01Z');
+  assert.deepEqual(await yahooCloses(again), [342.01, 341.54, null]);
   assert.deepEqual(await yahooCloses(aapl({ closes: [341, 342.01, 341.6] })), [341, 342.01, 341.6], 'a close Yahoo gives is never replaced');
 });
 

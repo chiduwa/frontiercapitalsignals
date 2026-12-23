@@ -5814,7 +5814,8 @@ export async function yahooCloses(result, { final = false, oneDay = null } = {})
   const inBar = (price, i) => Number.isFinite(price) && price > 0
     && (q.high?.[i] == null ? !final : price <= q.high[i] * 1.001) && (q.low?.[i] == null ? !final : price >= q.low[i] * 0.999);
   const stock = /^(EQUITY|ETF)$/.test(meta.instrumentType || '') && isNewYork(meta);
-  if (n >= 0 && closes[n] == null && meta.regularMarketTime > 0) {
+  // A second bar for the same session is not another day: filling it would make the day's change zero.
+  if (n >= 0 && closes[n] == null && meta.regularMarketTime > 0 && !(n >= 1 && dayOf(n - 1) >= dayOf(n))) {
     const [day, at] = exchangeTime(meta.regularMarketTime, meta).split(' ');
     const atBell = usEarlyClose(day) ? at >= '13:00' && at < '13:20' : at >= '16:00' && at < '16:20';
     if (day === dayOf(n) && (!final || (stock && atBell)) && inBar(meta.regularMarketPrice, n)) closes[n] = meta.regularMarketPrice;
@@ -7094,7 +7095,7 @@ export function attachDayRange(payload, live, session) {
     // A copy from the build, or no tick at all, says nothing about where in
     // today's range the price is now.
     const tick = liveTable && liveTable[symbol];
-    const price = tick && tick.copied_from === undefined && !otherCoin(tick, rows[key]) && !otherCoin(session.bySymbol[key], rows[key]) ? tick.price : NaN;
+    const price = tick && tick.copied_from === undefined && !otherCoin(tick, rows[key]) && !otherCoin(session.bySymbol[key], rows[key]) && !otherCoin(tick, session.bySymbol[key]) ? tick.price : NaN;
     if (!Number.isFinite(price)) continue;
     const observed = tick.at ?? tick.traded_at;
     if (observed != null && (!Number.isSafeInteger(observed) || observed < 0 || observed > 8640000000000000 ||
