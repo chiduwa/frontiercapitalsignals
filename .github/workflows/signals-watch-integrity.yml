@@ -1,0 +1,41 @@
+name: Signals Watch Integrity
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: signals-watch-integrity
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: main
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Test read-only checks
+        working-directory: watch-integrity
+        run: |
+          node --test test.mjs
+          python3 -B test_archive.py
+      - name: Reconcile four snapshots with the paper journal
+        working-directory: watch-integrity
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          FCS_D1_DATABASE_ID: ${{ vars.FCS_D1_DATABASE_ID }}
+        run: node read.mjs "$RUNNER_TEMP/marks.json"
+      - name: Compare the last seven days with published exchange archives
+        working-directory: watch-integrity
+        run: python3 -B archive.py "$RUNNER_TEMP/marks.json"
