@@ -54,18 +54,24 @@ export async function loadState() {
 // Exact bot ledger only; personal fills, transfers and shadow rows never
 // enter this accounting. The running sum reconstructs the realized peak
 // after a restart without resetting either loss history or account state.
-export async function loadBotLossSummary(nowIso, query = d1) {
+export async function loadBotLossSummary(nowIso, query = d1, sinceIso = config.bankrollSince) {
   const [row] = await query(env, `WITH paths AS (
       SELECT closed_at, net_pnl,
         SUM(net_pnl) OVER (ORDER BY closed_at, id ROWS UNBOUNDED PRECEDING) AS running
-      FROM trading_bot_trades WHERE origin = 'bot' AND closed_at <= ?
+      FROM trading_bot_trades WHERE origin = 'bot' AND closed_at <= ? AND closed_at >= ?
     ) SELECT COUNT(*) AS closedCount,
       COALESCE(SUM(CASE WHEN net_pnl IS NULL THEN 1 ELSE 0 END), 0) AS incomplete,
       COALESCE(SUM(net_pnl), 0) AS netPnl,
       MAX(0, COALESCE(MAX(running), 0)) AS peakNetPnl,
       COALESCE(SUM(CASE WHEN closed_at >= ? THEN net_pnl ELSE 0 END), 0) AS dailyNetPnl
-    FROM paths`, [nowIso, `${nowIso.slice(0, 10)}T00:00:00.000Z`]);
+    FROM paths`, [nowIso, sinceIso ?? '', `${nowIso.slice(0, 10)}T00:00:00.000Z`]);
   return row;
+}
+
+// What the data watch last found (signals-worker/scripts/data-watch.mjs).
+export async function loadDataHealth() {
+  const [row] = await d1(env, "SELECT checked_at, detail_json FROM data_health WHERE source = 'host'");
+  return row ?? null;
 }
 
 // Called once at the end of a cycle. Diffs against nothing — just
@@ -124,6 +130,8 @@ export async function saveState(state) {
           timeExitPositionBefore: o.timeExitPositionBefore ?? null,
           timeExitOrderPending: !!o.timeExitOrderPending,
           timeExitSubmissionUnknownAt: o.timeExitSubmissionUnknownAt ?? null,
+          signalLostSince: o.signalLostSince ?? null,
+          staleReason: o.staleReason ?? null,
           exitReason: o.exitReason ?? null,
           outcomePending: o.outcomePending === true,
           closedDetectedAt: o.closedDetectedAt ?? null,

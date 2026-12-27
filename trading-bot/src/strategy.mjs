@@ -6,6 +6,8 @@
 import { config } from './config.mjs';
 import { activeExecutionEligible } from './active-limit.mjs';
 import { TOURNAMENT_SOURCE } from './contract.mjs';
+import { potMode } from './pot.mjs';
+import { checkCandidate } from './checker.mjs';
 import {
   conservativeEdge, sizePosition, wouldExceedExposure, wouldExceedResearchExposure, wouldExceedTournamentExposure,
   circuitBreakerTripped, dailyLossLimitHit, inCooldown, fundingUnfavorable,
@@ -89,6 +91,15 @@ export function evaluateCandidate(candidate, ctx) {
     };
   }
 
+  // The checker only ever turns an OPEN into a recorded, unexecuted proposal.
+  if (config.checkerMode === 'live') {
+    const veto = checkCandidate(candidate, { facts: ctx.checkerFacts, openPositions, balance, positionPct });
+    if (veto) return {
+      action: 'SHADOW', symbol, side, positionPct, leverage, extremeBoost,
+      vetoedBy: veto.check, reason: veto.reason
+    };
+  }
+
   return {
     action: 'OPEN', symbol, side, positionPct, leverage, extremeBoost,
     edge: candidate.authorized ? conservativeEdge(candidate) : null
@@ -108,7 +119,9 @@ export function decideEntries(candidates, ctx) {
   if (ctx.haltReason) {
     paused = 'operator_halt';
     pauseReason = `operator halt: ${ctx.haltReason}`;
-  } else if (config.activeLimitMode) {
+  } else if (config.activeLimitMode || potMode()) {
+    // The pot has its own loss limits. The account's drawdown includes the
+    // operator's own trades and transfers, so it says nothing about the pot.
     if (ctx.botRisk?.ok !== true) {
       paused = 'bot_risk';
       pauseReason = ctx.botRisk?.reason || 'bot risk accounting unavailable';
@@ -146,6 +159,7 @@ export function decideEntries(candidates, ctx) {
       openPositions.push({
         notional: ctx.balance * decision.positionPct * decision.leverage,
         leverage: decision.leverage,
+        side: decision.side,
         source: candidate.source
       });
     }

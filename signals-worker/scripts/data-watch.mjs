@@ -526,7 +526,7 @@ export async function runDataWatch({ fetchJson, readUnits, query, post, dataDir,
   if (!pushed) for (const { key, ...o } of told.fixed) st.open[key] = o;
   st.checks = { ...st.checks, ...checks };
 
-  const confirmed = Object.entries(st.open).filter(([, o]) => o.n >= DW.confirm).map(([key, o]) => ({ key, text: o.text, since: new Date(o.since).toISOString(), important: o.important }));
+  const confirmed = Object.entries(st.open).filter(([, o]) => o.n >= DW.confirm).map(([key, o]) => ({ key, text: o.text, since: new Date(o.since).toISOString(), important: o.important, coins: o.coins || [] }));
   const row = { checkedAt: new Date(now).toISOString(), status: confirmed.length ? 'problems' : 'ok', problems: confirmed, checks: st.checks };
   const tmp = `${statePath}.tmp`; writeFileSync(tmp, JSON.stringify(st)); renameSync(tmp, statePath);
   if (query) {
