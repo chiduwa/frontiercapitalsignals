@@ -94,6 +94,7 @@ export async function getExchangeInfo() {
   for (const s of info.symbols) {
     const lot = s.filters.find((f) => f.filterType === 'LOT_SIZE');
     const price = s.filters.find((f) => f.filterType === 'PRICE_FILTER');
+    const notional = s.filters.find((f) => f.filterType === 'MIN_NOTIONAL');
     bySymbol[s.symbol] = {
       status: s.status,
       contractType: s.contractType,
@@ -107,6 +108,8 @@ export async function getExchangeInfo() {
       timeInForce: Array.isArray(s.timeInForce) ? s.timeInForce : [],
       quantityStep: Number(lot?.stepSize || 1),
       quantityPrecision: s.quantityPrecision,
+      minQuantity: Number(lot?.minQty) || null,
+      minNotional: Number(notional?.notional) || null,
       pricePrecision: s.pricePrecision,
       priceStep: Number(price?.tickSize || 0.01)
     };
@@ -248,6 +251,20 @@ export async function getPositionRiskMap() {
 
 export async function setLeverage(symbol, leverage) {
   return signedRequest('POST', '/fapi/v1/leverage', { symbol, leverage: Math.round(leverage) });
+}
+
+// Isolated margin caps what a position can lose at the margin set aside for
+// it. In cross margin a gap through the stop draws on the rest of the account,
+// which is the operator's money, not the bot's pot. The caller has already
+// verified the symbol holds no position or order, so Binance allows the
+// change; -4046 means it was isolated already. Any other refusal (an account
+// in Multi-Assets mode, for one) must stop the entry.
+export async function setIsolatedMargin(symbol) {
+  try {
+    await signedRequest('POST', '/fapi/v1/marginType', { symbol, marginType: 'ISOLATED' });
+  } catch (error) {
+    if (Number(error.binanceCode) !== -4046) throw error;
+  }
 }
 
 // Realized P&L, commission and funding for one symbol since a given time,

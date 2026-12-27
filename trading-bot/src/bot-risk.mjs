@@ -23,7 +23,10 @@ export function entryCapitalIssue(account, positionPct) {
 // Entry-risk accounting, not a fund NAV. Settled net P&L includes recorded
 // fees/funding; open P&L is Binance's mark reading and does not yet include
 // unsettled fees/funding. Open gains cannot cancel a booked loss here.
-export function assessBotEntryRisk(summary, account, state) {
+//
+// With a bankroll (pot.mjs) the loss limits are measured against the pot, not
+// the account, and `pot` is what the bot may size from.
+export function assessBotEntryRisk(summary, account, state, bankrollUsd = null) {
   const fail = reason => ({ ok: false, reason, basis: 'bot-settled-net-plus-open-loss' });
   const capital = numeric(account?.totalMarginBalance);
   const maintenance = numeric(account?.totalMaintMargin);
@@ -58,14 +61,17 @@ export function assessBotEntryRisk(summary, account, state) {
   // Account cash flows and personal P&L change available capital, but never
   // enter either loss numerator. Add back the attributed loss to compare it
   // with capital before that loss. No account high-water mark is reset.
-  const drawdownPct = drawdownLoss / (capital + drawdownLoss);
-  const dailyLossPct = dailyLoss / (capital + dailyLoss);
+  const own = bankrollUsd == null ? capital : bankrollUsd + net - openLoss;
+  if (!(own > 0)) return fail('the bot has lost its whole pot');
+  const drawdownPct = drawdownLoss / (own + drawdownLoss);
+  const dailyLossPct = dailyLoss / (own + dailyLoss);
   const reason = drawdownPct >= config.circuitBreakerDrawdownPct
     ? 'bot-attributable drawdown limit reached'
     : dailyLossPct >= config.dailyLossLimitPct ? 'bot-attributable daily loss limit reached' : null;
   return {
     ok: reason == null, reason, basis: 'bot-settled-net-plus-open-loss',
-    capital, settledNetPnl: net, settledPeakPnl: peak, settledDailyPnl: daily,
+    capital, pot: bankrollUsd == null ? null : Math.min(own, capital), bankrollUsd,
+    settledNetPnl: net, settledPeakPnl: peak, settledDailyPnl: daily,
     openLoss, drawdownPct, dailyLossPct,
     openCostsBasis: 'fees and funding enter the settled ledger after exact outcome reconciliation'
   };

@@ -12,6 +12,29 @@ export function parseBoolean(name, value, defaultValue) {
 
 const bool = (name, v, d) => parseBoolean(name, v, d);
 
+// Unset means the owner's $30. Trading the whole account takes the literal
+// word "off", so a typo or an empty line can never widen what the bot may use.
+export function parseBankroll(value) {
+  if (value == null || String(value).trim() === '') return 30;
+  if (value === 'off') return null;
+  const usd = Number(value);
+  if (!Number.isFinite(usd) || !(usd > 0)) throw new Error(`BOT_BANKROLL_USD must be a positive amount or "off"; received ${JSON.stringify(value)}`);
+  return usd;
+}
+
+export function parseBankrollSince(value) {
+  if (value == null || String(value).trim() === '') return null;
+  const at = Date.parse(value);
+  if (!Number.isFinite(at)) throw new Error(`BOT_BANKROLL_SINCE must be a date; received ${JSON.stringify(value)}`);
+  return new Date(at).toISOString();
+}
+
+function parseCheckerMode(value) {
+  if (value == null || value === '') return 'live';
+  if (value === 'live' || value === 'off') return value;
+  throw new Error(`CHECKER_MODE must be exactly live or off; received ${JSON.stringify(value)}`);
+}
+
 const { BINANCE_API_KEY, BINANCE_API_SECRET, CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, FCS_D1_DATABASE_ID } = process.env;
 
 // Same D1 database the rest of this repo's scripts already write to —
@@ -55,6 +78,18 @@ export const config = {
   d1DatabaseId: FCS_D1_DATABASE_ID,
 
   signalsBase: process.env.SIGNALS_API_BASE || 'https://frontiercapitalsignals.com/signals',
+
+  // The bot's own money (pot.mjs). Owner, 2026-12-27: "it's gonna use only
+  // about $30 on my futures binance account. If say it doubles the money, then
+  // it uses 60 and so on." Every percentage below is a percentage of this pot.
+  // bankrollSince restarts the count: only bot trades closed after it move the pot.
+  bankrollUsd: parseBankroll(process.env.BOT_BANKROLL_USD),
+  bankrollSince: parseBankrollSince(process.env.BOT_BANKROLL_SINCE),
+  // The veto step (checker.mjs), and its cap on all bot longs, or all bot
+  // shorts, together. Ten small longs are one large bet.
+  checkerMode: parseCheckerMode(process.env.CHECKER_MODE),
+  maxSideExposurePct: num(process.env.MAX_SIDE_EXPOSURE_PCT, 0.25),
+  eventDataDir: process.env.EVENT_DATA_DIR || '/var/lib/fcs-events',
 
   // Position sizing: margin committed per trade, as a fraction of account
   // balance. User: "trade a percentage of the portfolio (5 to 20%) per
@@ -189,6 +224,8 @@ export const config = {
   shadowLedger: bool('SHADOW_LEDGER', process.env.SHADOW_LEDGER, true),
   shadowMaxOpen: num(process.env.SHADOW_MAX_OPEN, 40) // cap concurrent unresolved shadow entries so the resolver's per-cycle price reads stay bounded
 };
+
+if (!(config.maxSideExposurePct > 0 && config.maxSideExposurePct <= 1)) throw new Error('MAX_SIDE_EXPOSURE_PCT must be above 0 and at most 1');
 
 if (config.activeLimitMode && (
   !Number.isFinite(config.activeLimitOffsetFloorPct)
