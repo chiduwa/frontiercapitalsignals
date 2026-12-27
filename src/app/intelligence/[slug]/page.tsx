@@ -2,7 +2,8 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import Image from "next/image";
 import Link from "next/link";
-import { getPostBySlug, getAllPosts } from "@/lib/posts";
+import { getPostBySlug, getAllPosts, getRelatedPosts } from "@/lib/posts";
+import { isFintech } from "../../../../scripts/lib/fintech.mjs";
 import JsonLd, { articleSchema } from "@/components/JsonLd";
 import { seoTitle, seoDescription } from "@/lib/seo";
 
@@ -79,6 +80,8 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
   // Same reasoning as the og:image: the site's own generated card, which
   // renders this headline, beats a random stock photo as the hero.
   const imageUrl = post.image ?? `/intelligence/${slug}/opengraph-image`;
+  const related = getRelatedPosts(post);
+  const feed = isFintech(post) ? { href: "/fintech", label: "All fintech briefs" } : { href: "/intelligence", label: "All briefs" };
   const catStyle = categoryColor[post.category] ?? categoryColor.General;
 
   return (
@@ -124,21 +127,30 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
           </p>
         )}
 
+        {related.length > 0 && (
+          <nav aria-labelledby="keep-reading" className="mt-12 pt-8 border-t border-gray-200">
+            <div className="flex items-baseline justify-between gap-4 mb-2">
+              <h2 id="keep-reading" className="text-lg font-black text-ink tracking-tight">Keep reading</h2>
+              <Link href={feed.href} className="text-gold-dim text-sm font-semibold hover:text-gold transition-colors">{feed.label}</Link>
+            </div>
+            <ul className="divide-y divide-gray-100">
+              {related.map((p) => (
+                <li key={p.slug}>
+                  <Link href={`/intelligence/${p.slug}`} className="group block py-4">
+                    <span className="block text-ink font-semibold leading-snug group-hover:text-gold-dim transition-colors">{p.title}</span>
+                    <span className="block text-slate-600 text-xs mt-1">{p.country} &middot; {p.date}</span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </nav>
+        )}
+
         {/* Disclaimer */}
-        <div className="mt-12 pt-8 border-t border-gray-100">
+        <div className="mt-10 pt-8 border-t border-gray-100">
           <p className="text-slate-600 text-xs leading-relaxed">
             This brief was drafted with AI assistance from public news reporting. It is provided for informational purposes only and does not constitute investment advice. Frontier Capital Signals makes no representations as to the accuracy, completeness, or timeliness of this information. Always conduct independent due diligence before making investment decisions.
           </p>
-        </div>
-
-        {/* Back */}
-        <div className="mt-8">
-          <Link href="/intelligence" className="inline-flex items-center gap-2 text-gold-dim text-sm font-semibold hover:text-gold transition-colors">
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-            </svg>
-            Back to Intelligence Feed
-          </Link>
         </div>
       </div>
     </article>

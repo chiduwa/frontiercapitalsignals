@@ -70,6 +70,7 @@ export default function Footer() {
               {[
                 { label: "About Us", href: "/about" },
                 { label: "Intelligence Feed", href: "/intelligence" },
+                { label: "African Fintech", href: "/fintech" },
                 { label: "Investor Resources", href: "/resources" },
                 { label: "Stock Exchanges", href: "/exchanges" },
                 { label: "Free Site Scan", href: "/scan" },
