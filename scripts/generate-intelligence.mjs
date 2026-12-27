@@ -15,6 +15,7 @@ import { fileURLToPath } from "url";
 import { createHash } from "crypto";
 import os from "os";
 import { countriesWithoutFeed, interleaveByCountry } from "./lib/intel-sources.mjs";
+import { GeminiChainExhausted, GeminiDeadlineReached, createChainState, generateWithFallback, geminiModels } from "./lib/gemini-chain.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CONTENT_DIR = path.join(__dirname, "../content/intelligence");
@@ -28,9 +29,24 @@ if (!process.env.GOOGLE_AI_API_KEY) {
 
 const genAI = new GoogleGenerativeAI(process.env.GOOGLE_AI_API_KEY);
 
-// gemini-2.5-flash has its own free-tier quota bucket separate from gemini-2.0-flash
-const PRIMARY_MODEL = "gemini-2.5-flash";
-const FALLBACK_MODEL = "gemini-2.0-flash-lite";
+// Model chain and fallback rules: scripts/lib/gemini-chain.mjs. GEMINI_MODELS
+// (comma-separated) overrides the chain.
+const MODELS = geminiModels();
+const chainState = createChainState();
+
+// The fallback models are slow: 89-142 s a brief when tested on 2026-12-17,
+// against ~3 s for the primary. The job has timeout-minutes: 30 and commits
+// only after this script ends, so stop starting Gemini calls 20 minutes in.
+// A slow day then ships fewer briefs instead of losing all of them to the
+// job timeout. One call is cut off after REQUEST_TIMEOUT_MS and retried.
+const GEMINI_DEADLINE = Date.now() + 20 * 60 * 1000;
+const REQUEST_TIMEOUT_MS = 150 * 1000;
+
+async function callGemini(modelName, prompt) {
+  const model = genAI.getGenerativeModel({ model: modelName }, { timeout: REQUEST_TIMEOUT_MS });
+  const result = await model.generateContent(prompt);
+  return result.response.text();
+}
 
 const parser = new RSSParser({
   timeout: 10000,
@@ -134,42 +150,6 @@ function hashTitle(title) {
   return createHash("md5").update(title).digest("hex").slice(0, 8);
 }
 
-// Parse the suggested retry delay (seconds) from a Google API 429 error message.
-function parseRetryDelay(errorMessage) {
-  const match = errorMessage?.match(/Please retry in (\d+(?:\.\d+)?)s/);
-  return match ? parseFloat(match[1]) * 1000 : null;
-}
-
-// Returns true if the error is a per-day quota exhaustion (not a per-minute rate limit).
-function isDailyQuotaExhausted(errorMessage) {
-  return (
-    errorMessage?.includes("GenerateRequestsPerDayPerProjectPerModel") ||
-    errorMessage?.includes("GenerateContentInputTokensPerDay")
-  );
-}
-
-// Retry a Gemini call up to maxRetries times, respecting the API's suggested retry delay.
-// Per-minute rate limits are retried. Per-day quota exhaustion is surfaced immediately.
-async function callWithRetry(modelName, prompt, maxRetries = 2) {
-  const model = genAI.getGenerativeModel({ model: modelName });
-  let attempt = 0;
-  while (true) {
-    try {
-      const result = await model.generateContent(prompt);
-      return result.response.text().trim();
-    } catch (err) {
-      const msg = err.message ?? "";
-      if (!msg.includes("429")) throw err;
-      if (isDailyQuotaExhausted(msg)) throw err; // no point retrying same-day
-      if (attempt >= maxRetries) throw err;
-      const waitMs = parseRetryDelay(msg) ?? Math.min(30000 * (attempt + 1), 90000);
-      console.log(`    Rate limited (${modelName}). Waiting ${Math.round(waitMs / 1000)}s (attempt ${attempt + 1}/${maxRetries})...`);
-      await new Promise((r) => setTimeout(r, waitMs));
-      attempt++;
-    }
-  }
-}
-
 async function rewrite(item, countryHint, sourceName) {
   const prompt = `You are a financial intelligence analyst writing for Frontier Capital Signals, a platform helping international investors discover opportunities in Ghana, Nigeria, Kenya, Malawi, and Uganda.
 
@@ -198,23 +178,17 @@ Otherwise write a concise investment intelligence brief. Rules:
   "imageQuery": "3-4 descriptive words for an Unsplash photo that represents this topic"
 }`;
 
-  // Try primary model first, fall back to lite model if it fails with quota issues
-  let text;
-  try {
-    text = await callWithRetry(PRIMARY_MODEL, prompt);
-  } catch (primaryErr) {
-    const msg = primaryErr.message ?? "";
-    if (msg.includes("429")) {
-      if (isDailyQuotaExhausted(msg)) {
-        console.log(`  Daily quota exhausted on ${PRIMARY_MODEL}, trying ${FALLBACK_MODEL}...`);
-        text = await callWithRetry(FALLBACK_MODEL, prompt);
-      } else {
-        throw primaryErr;
-      }
-    } else {
-      throw primaryErr;
-    }
-  }
+  // Each model in turn: retired, out of quota, overloaded, blocked or
+  // non-JSON answers all move on to the next one.
+  const { text, model } = await generateWithFallback({
+    prompt,
+    call: callGemini,
+    models: MODELS,
+    state: chainState,
+    accept: (t) => /\{[\s\S]*\}/.test(t),
+    deadline: GEMINI_DEADLINE,
+  });
+  if (model !== MODELS[0]) console.log(`  Written by fallback model ${model}`);
 
   const jsonMatch = text.match(/\{[\s\S]*\}/);
   if (!jsonMatch) throw new Error("No JSON in response");
@@ -231,10 +205,14 @@ async function processItem(item, countryHint, sourceName, quotaState) {
     }
     return data;
   } catch (err) {
-    const msg = err.message ?? "";
-    if (msg.includes("429") && isDailyQuotaExhausted(msg)) {
+    if (err instanceof GeminiDeadlineReached) {
       quotaState.exhausted = true;
-      console.error(`  DAILY QUOTA EXHAUSTED on both models. No further generation possible today.`);
+      quotaState.reason = "20-minute Gemini time budget spent (models slow or overloaded)";
+      console.log(`::warning title=Gemini time budget spent::Stopped starting new briefs so the job can commit what it has.`);
+    } else if (err instanceof GeminiChainExhausted) {
+      quotaState.exhausted = true;
+      quotaState.reason = err.message;
+      console.error(`  ${err.message}. No further generation possible today.`);
     } else {
       console.error(`  Skipped "${item.title}": ${err.message}`);
     }
@@ -297,7 +275,7 @@ ${data.body}
 async function run() {
   console.log(`\nFrontier Capital Signals — Daily Intelligence Generation`);
   console.log(`Date: ${today()}`);
-  console.log(`Model: ${PRIMARY_MODEL} (fallback: ${FALLBACK_MODEL})\n`);
+  console.log(`Models: ${MODELS.join(" -> ")}\n`);
 
   // Skip if today already has enough posts (prevents quota waste on manual re-runs)
   const existingToday = fs.readdirSync(CONTENT_DIR).filter((f) => f.startsWith(today()));
@@ -356,7 +334,7 @@ async function run() {
 
   for (const { item, link, country, sourceName } of queue) {
     if (quotaState.exhausted) {
-      console.log(`\nStopping — daily API quota is exhausted.`);
+      console.log(`\nStopping — no Gemini model left for today (${quotaState.reason}).`);
       break;
     }
     const data = await processItem(item, country, sourceName, quotaState);
@@ -389,16 +367,19 @@ async function run() {
   // Fail visibly if quota exhausted and not enough posts — prevents silent "success" with 0 content
   if (quotaState.exhausted && totalToday < MIN_NEW_POSTS) {
     console.error(
-      `\nERROR: Daily Gemini API quota exhausted on both ${PRIMARY_MODEL} and ${FALLBACK_MODEL}.`
+      `\nERROR: ${quotaState.reason}.`
     );
     console.error(
       `Only ${totalToday} posts exist for today (need ${MIN_NEW_POSTS}).`
     );
     console.error(
-      `Fix: Go to https://aistudio.google.com/ and enable billing on your Google AI project,`
+      `Fix: "daily-quota" resets at midnight Pacific time, or enable billing at https://aistudio.google.com/.`
     );
     console.error(
-      `or wait until UTC midnight for the free tier quota to reset.`
+      `"gone" means Google retired that model: set GEMINI_MODELS or update scripts/lib/gemini-chain.mjs.`
+    );
+    console.error(
+      `A spent time budget means the models were slow; the next run carries on.`
     );
     process.exit(1);
   }
