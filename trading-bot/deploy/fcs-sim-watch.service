@@ -12,6 +12,8 @@ WorkingDirectory=/opt/fcs/signals-worker
 EnvironmentFile=/etc/fcs-trading-bot.env
 StateDirectory=fcs-sim-watch
 Environment=SIM_DATA_DIR=/var/lib/fcs-sim-watch
+# Time-of-year forecasts (docs/SEASONAL_WATCH.md). "on" starts recording; the phone message has its own switch in push-policy.js.
+Environment=SEASONAL_WATCH=off
 ExecStart=/usr/bin/node scripts/sim-watch.mjs
 TimeoutStartSec=600
 

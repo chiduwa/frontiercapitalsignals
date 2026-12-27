@@ -38,6 +38,7 @@ Followed coins: XLM, NEAR, BTC, ETH, SOL, XRP, HBAR, ARB, HYPE.
 | Big-move list | No direction |
 | Missed moves | Already over |
 | Positioning builds, unwinds, account extremes and their daily digest | No direction |
+| Season check | Research only, held back until its independent review is in. See [SEASONAL_WATCH.md](SEASONAL_WATCH.md) |
 
 ## Bring one back
 
