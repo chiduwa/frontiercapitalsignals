@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { countriesWithoutFeed, interleaveByCountry } from "../lib/intel-sources.mjs";
+import { countriesWithoutFeed, interleaveByCountry, sameStory } from "../lib/intel-sources.mjs";
 
 const item = (country, sourceName, n) => ({ country, sourceName, id: `${country}-${sourceName}-${n}` });
 
@@ -39,4 +39,24 @@ test("names focus countries left without a working feed", () => {
     { country: "Uganda", itemCount: 10 },
   ];
   assert.deepEqual(countriesWithoutFeed(results), ["Ghana", "Kenya"]);
+});
+
+test("a topic lane has its own cap and leaves the countries' allowances alone", () => {
+  const lane = (n) => ({ ...item("Africa", "WeeTracker", n), lane: "Fintech" });
+  const candidates = [lane(1), lane(2), lane(3), item("Africa", "Africa Briefing", 1), item("Africa", "Africa Briefing", 2), item("Ghana", "MyJoyOnline", 1)];
+  const queue = interleaveByCountry(candidates, { cap: 4, laneCaps: { Fintech: 2 } });
+  assert.equal(queue.filter((c) => c.lane === "Fintech").length, 2);
+  assert.equal(queue.filter((c) => !c.lane).length, 3);
+  assert.equal(interleaveByCountry(candidates, { cap: 4, laneCaps: { Fintech: 2 }, alreadyToday: { Fintech: 2 } }).filter((c) => c.lane).length, 0);
+});
+
+test("spots one story under two headlines, not two similar funding rounds", () => {
+  assert.equal(sameStory(
+    "Grey\u2019s Paycheck hits $1 million one month after launch as it courts foreign salary earners",
+    "Nigerian startup Grey\u2019s salary account Paycheck processes $1m in first month",
+  ), true);
+  assert.equal(sameStory(
+    "Egyptian Fintech Axis Pay Raises USD 34.5 M Series A Led By EBRD",
+    "Egyptian Fintech Bokra Raises USD 7.4 M Pre-Series A To Expand Into Nigeria",
+  ), false);
 });

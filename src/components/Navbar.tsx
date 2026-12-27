@@ -5,11 +5,11 @@ import { useState } from "react";
 
 const links = [
   { href: "/intelligence", label: "Intelligence" },
+  { href: "/fintech", label: "Fintech" },
   { href: "/markets", label: "Markets" },
   { href: "/exchanges", label: "Exchanges" },
   { href: "/services", label: "Services" },
   { href: "/resources", label: "Resources" },
-  { href: "/about", label: "About" },
 ];
 
 // /signals is served by a separate Cloudflare Worker, not a route in this
@@ -36,7 +36,7 @@ export default function Navbar() {
           </Link>
 
           {/* Desktop nav */}
-          <div className="hidden md:flex items-center gap-0.5">
+          <div className="hidden lg:flex items-center gap-0.5">
             {links.map(({ href, label }) => (
               <Link
                 key={href}
@@ -58,7 +58,7 @@ export default function Navbar() {
             </a>
           </div>
 
-          <div className="hidden md:flex items-center gap-3">
+          <div className="hidden lg:flex items-center gap-3">
             <Link
               href="/contact"
               className="px-4 py-2 text-sm font-semibold rounded-lg bg-navy text-white hover:bg-navy-700 transition-colors"
@@ -69,7 +69,7 @@ export default function Navbar() {
 
           {/* Mobile toggle */}
           <button
-            className="md:hidden p-2 rounded text-slate-600 hover:text-ink hover:bg-gray-50"
+            className="lg:hidden p-2 rounded text-slate-600 hover:text-ink hover:bg-gray-50"
             onClick={() => setOpen(!open)}
             aria-label="Toggle menu"
           >
@@ -88,7 +88,7 @@ export default function Navbar() {
 
       {/* Mobile menu */}
       {open && (
-        <div className="md:hidden border-t border-gray-100 bg-white px-4 py-3 space-y-1">
+        <div className="lg:hidden border-t border-gray-100 bg-white px-4 py-3 space-y-1">
           {links.map(({ href, label }) => (
             <Link
               key={href}

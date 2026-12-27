@@ -51,6 +51,7 @@ function main() {
   lines.push("");
   lines.push(`- [Home](${SITE}/): Overview and daily intelligence highlights`);
   lines.push(`- [Intelligence](${SITE}/intelligence): Full archive of daily market intelligence articles`);
+  lines.push(`- [Fintech](${SITE}/fintech): African fintech briefs on mobile money, digital payments, licensing and funding`);
   lines.push(`- [Services](${SITE}/services): Due diligence, market entry, deal origination, and intelligence subscriptions`);
   lines.push(`- [Markets](${SITE}/markets): Coverage by country`);
   lines.push(`- [About](${SITE}/about): Company background`);

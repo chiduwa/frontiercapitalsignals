@@ -42,7 +42,7 @@ jobs:
         run: npm ci
 
       - name: Test source selection
-        run: node --test scripts/tests/intel-sources.test.mjs
+        run: node --test scripts/tests/intel-sources.test.mjs scripts/tests/fintech.test.mjs
 
       - name: Generate daily intelligence
         # A quota/RSS hiccup here should never block deploys of unrelated code
@@ -55,12 +55,17 @@ jobs:
           UNSPLASH_ACCESS_KEY: ${{ secrets.UNSPLASH_ACCESS_KEY }}
         run: node scripts/generate-intelligence.mjs
 
+      - name: Refresh the fintech reading list
+        # Headlines and links only, no model call. A dead feed keeps its last entries.
+        continue-on-error: true
+        run: node scripts/update-fintech-reading.mjs
+
       - name: Commit new posts
         id: commit
         run: |
           git config --global user.name "FCS Intelligence Bot"
           git config --global user.email "bot@frontiercapitalsignals.com"
-          git add content/intelligence/
+          git add content/intelligence/ content/fintech-reading.json
           if git diff --staged --quiet; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
             echo "No new intelligence to commit."
