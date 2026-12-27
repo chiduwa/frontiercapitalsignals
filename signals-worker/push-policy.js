@@ -19,8 +19,7 @@ export const MUTED = Object.freeze({
   'big-move-list': 'which coins may move 12%, direction unknown',
   'missed-moves': 'moves already over',
   'positioning-builds': 'no direction; moves after long builds were only about 10% bigger (lab E028)',
-  'positioning-digest': 'no direction (lab E028)',
-  'season-check': 'research only: held back until the independent review is in and Kwame confirms (docs/SEASONAL_WATCH.md)'
+  'positioning-digest': 'no direction (lab E028)'
 });
 
 // Alerts that stay on, for the record and the tests.
@@ -35,6 +34,7 @@ export const ON = Object.freeze({
   positions: 'his own trades, liquidation risk, the bot',
   news: 'exchange listings, delistings and hacks',
   trend: 'trend turns, average crosses, weekly story, cycle and simulation notes',
+  'season-check': 'once a day, research: how each coin did at this time of year, and how the last forecasts turned out (Kwame, 2026-12-26)',
   problems: 'data or job failures'
 });
 

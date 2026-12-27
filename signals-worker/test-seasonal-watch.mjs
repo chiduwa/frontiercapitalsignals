@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { SEASONAL, forecast, formatSeason, outcome, pastYears, record, replay, runSeasonal, schedule, score, series, stamp, timing } from './scripts/seasonal-watch.mjs';
 import { engineVH, runSimWatch, SIM } from './scripts/sim-watch.mjs';
-import { phoneOn } from './push-policy.js';
+import { ON, phoneOn } from './push-policy.js';
 
 const DAY = 86_400_000, H = 3_600_000, num = (d) => Math.round(Date.parse(d + 'T00:00:00Z') / DAY), iso = (n) => new Date(n * DAY).toISOString().slice(0, 10);
 const read = (p) => readFileSync(new URL(p, import.meta.url), 'utf8');
@@ -243,9 +243,9 @@ test('a start issued part of the way into its first day says so, in the row, the
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('off until switched on: the unit says off, the phone is muted, and the weekly simulations are unchanged', async () => {
-  assert.equal(phoneOn('season-check'), false);
-  assert.match(read('../trading-bot/deploy/fcs-sim-watch.service'), /^Environment=SEASONAL_WATCH=off$/m);
+test('switched on: the unit records, the phone message sends, and the weekly simulations are unchanged', async () => {
+  assert.equal(phoneOn('season-check'), true); assert.ok(ON['season-check']);
+  assert.match(read('../trading-bot/deploy/fcs-sim-watch.service'), /^Environment=SEASONAL_WATCH=on$/m);
   const src = read('./scripts/sim-watch.mjs'); assert.match(src, /process\.env\.SEASONAL_WATCH === 'on'/); assert.match(src, /phone\('season-check'/);
   assert.match(read('../trading-bot/deploy/update.sh'), /test-seasonal-watch\.mjs/);
   assert.deepEqual([...read('./scripts/seasonal-watch.mjs').matchAll(/^import .* from '(.+)';$/gm)].map((x) => x[1]), ['node:fs', 'node:crypto', 'node:path', 'node:url', './setups.mjs', './levels-watch.mjs', './sim-watch.mjs'], 'no database, bot or weight code');

@@ -51,9 +51,9 @@ One a day: each coin's count and lean, how open windows are going, and every res
 
 ## Switches
 
-Both are off.
+Both are on. Kwame chose recording and phone on 2026-12-26.
 
 1. Recording: `Environment=SEASONAL_WATCH=on` in `trading-bot/deploy/fcs-sim-watch.service`.
-2. Phone: move `season-check` from `MUTED` to `ON` in `push-policy.js`, with its reason, and add its row to `docs/PHONE_ALERTS.md`.
+2. Phone: `season-check` is in `ON` in `push-policy.js`. To silence it, move it to `MUTED` with a reason and move its row in `docs/PHONE_ALERTS.md`. Recording carries on.
 
-`test-seasonal-watch.mjs` pins both as off, so the last test there changes in the same commit. Once on main, the host updater runs the tests, reinstalls the unit and reloads systemd. The next run of the timer picks it up. Nothing needs a restart. Setting the first switch back to `off` stops it and keeps the record.
+`test-seasonal-watch.mjs` pins both, so a change to either changes that test in the same commit. Once on main, the host updater runs the tests, reinstalls the unit and reloads systemd. The next run of the timer picks it up. Nothing needs a restart. Setting the first switch to `off` stops it and keeps the record.

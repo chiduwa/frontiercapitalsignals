@@ -19,6 +19,7 @@ Kwame, 2026-12-21: "turn off alerts that dont add much/i cant use the infor for 
 | His positions, liquidation risk, the bot | As they happen |
 | Exchange listings, delistings, hacks | As they happen |
 | Trend turns, average crosses, weekly story, cycle and simulation notes | As before |
+| Season check | Once a day, research only. See [SEASONAL_WATCH.md](SEASONAL_WATCH.md) |
 | Data and job problems | As they happen |
 
 Followed coins: XLM, NEAR, BTC, ETH, SOL, XRP, HBAR, ARB, HYPE.
@@ -38,7 +39,6 @@ Followed coins: XLM, NEAR, BTC, ETH, SOL, XRP, HBAR, ARB, HYPE.
 | Big-move list | No direction |
 | Missed moves | Already over |
 | Positioning builds, unwinds, account extremes and their daily digest | No direction |
-| Season check | Research only, held back until its independent review is in. See [SEASONAL_WATCH.md](SEASONAL_WATCH.md) |
 
 ## Bring one back
 
