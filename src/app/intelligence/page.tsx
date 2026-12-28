@@ -13,6 +13,9 @@ export const metadata: Metadata = {
   openGraph: { url: "https://frontiercapitalsignals.com/intelligence", type: "website", images: [{ url: "/opengraph-image", width: 1200, height: 630 }] },
 };
 
+// Briefs sent with the page. The rest load from ./briefs.json on demand.
+const PAGE_SIZE = 24;
+
 export default function IntelligencePage() {
   const posts = getAllPosts();
   const months = postMonths(posts);
@@ -52,7 +55,12 @@ export default function IntelligencePage() {
             <>
               {/* The cards' titles are h3; this keeps the outline h1 > h2 > h3. */}
               <h2 className="sr-only">Latest briefs</h2>
-              <IntelligenceFilters posts={posts.map(toCardData)} />
+              <IntelligenceFilters
+                posts={posts.slice(0, PAGE_SIZE).map(toCardData)}
+                total={posts.length}
+                pageSize={PAGE_SIZE}
+                allUrl="/intelligence/briefs.json"
+              />
             </>
           )}
 
