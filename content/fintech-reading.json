@@ -1,5 +1,12 @@
 [
   {
+    "source": "Fintech Brainfood",
+    "kind": "Newsletter",
+    "title": "Will your bank be hacked?",
+    "url": "https://www.fintechbrainfood.com/p/bank-hacked",
+    "date": "2026-12-31"
+  },
+  {
     "source": "Fintech Business Weekly",
     "kind": "Newsletter",
     "title": "The Best of Fintech Business Weekly 2026",
@@ -18,13 +25,6 @@
     "kind": "Newsletter",
     "title": "“Debanking” Circus Continues with New Department of Justice Report",
     "url": "https://fintechbusinessweekly.substack.com/p/debanking-circus-continues-with-new",
-    "date": "2026-12-20"
-  },
-  {
-    "source": "Fintech Brainfood",
-    "kind": "Newsletter",
-    "title": "The Top 10 Brainfoods of 2026",
-    "url": "https://www.fintechbrainfood.com/p/top-10-2026",
     "date": "2026-12-20"
   },
   {
