@@ -584,7 +584,18 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
           seasonalFailed = s.errors.length > 3 || s.damaged > 0;
         } catch (e) { seasonalFailed = true; console.error(`seasonal failed: ${e?.stack || e}`); }
       }
-      process.exit(errors.length > 3 || seasonalFailed ? 1 : 0);
+      // Codex and Claude picks side by side (docs/PICK_BOARD.md). Reads the season check's frozen rows, so it runs after it.
+      let boardFailed = false;
+      if (process.env.PICK_BOARD === 'on') {
+        try {
+          const { runBoard } = await import('./pick-board.mjs');
+          const b = await runBoard({ seasonalDir: join(dataDir, 'seasonal'), dataDir: join(dataDir, 'picks'),
+            post: phone('pick-board', process.env.SIM_PUSH !== 'off' && topic ? ntfyPoster(topic) : null) });
+          console.log(`picks: ${b.added.length} new call(s), ${b.windows.filter((w) => w.ended).length} windows ended, digest ${b.digest ? (b.sent ? 'sent' : 'built') : 'none'}, errors ${b.errors.length}`);
+          for (const e of b.errors) console.error(`picks: ${e}`);
+        } catch (e) { boardFailed = true; console.error(`picks failed: ${e?.stack || e}`); }
+      }
+      process.exit(errors.length > 3 || seasonalFailed || boardFailed ? 1 : 0);
     })
     .catch((e) => { console.error(`sim-watch failed: ${e?.stack || e}`); process.exit(1); });
 }

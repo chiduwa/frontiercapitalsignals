@@ -27,8 +27,8 @@ import { splitMessage } from './levels-watch.mjs';
 import { QS, completedDay, cover80, dailyBars, fmtPrice, pinball, prepare, quantileSorted } from './sim-watch.mjs';
 
 const DAY = 86_400_000, HOUR = 3_600_000, finite = Number.isFinite;
-const dayNum = (day) => Math.round(Date.parse(day + 'T00:00:00Z') / DAY);
-const isoDay = (n) => new Date(n * DAY).toISOString().slice(0, 10);
+export const dayNum = (day) => Math.round(Date.parse(day + 'T00:00:00Z') / DAY);
+export const isoDay = (n) => new Date(n * DAY).toISOString().slice(0, 10);
 
 export const SEASONAL = Object.freeze({
   id: 'seasonal-watch-v1',
@@ -168,7 +168,7 @@ export function scoreboard(settled, P = SEASONAL) {
 // ---- the message ------------------------------------------------------------------------------------
 
 const pc = (logMove) => { const v = 100 * Math.expm1(logMove); return Math.abs(v) < 0.05 ? '0%' : `${v >= 0 ? '+' : ''}${v.toFixed(Math.abs(v) < 9.95 ? 1 : 0)}%`; };
-const short = (day) => new Date(dayNum(day) * DAY).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+export const short = (day) => new Date(dayNum(day) * DAY).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 const yearsUp = (g, P) => (g.n >= P.minYears ? `${g.up} of ${g.n}` : g.n ? `only ${g.n} past year${g.n === 1 ? '' : 's'}` : 'no past years');
 const word = (l) => (l > 0 ? 'up' : l < 0 ? 'down' : 'no lean');
 const issuedNote = (xs, P) => {
@@ -224,15 +224,15 @@ export function formatSeason({ today, running, settled, ended = [], closes, stal
 
 // ---- I/O --------------------------------------------------------------------------------------------
 
-const writeJson = (f, x) => { writeFileSync(f + '.tmp', JSON.stringify(x)); renameSync(f + '.tmp', f); };
-function readRows(dir, prefix) {
+export const writeJson = (f, x) => { writeFileSync(f + '.tmp', JSON.stringify(x)); renameSync(f + '.tmp', f); };
+export function readRows(dir, prefix) {
   const rows = []; let bad = 0;
   for (const f of readdirSync(dir).filter((x) => x.startsWith(prefix) && x.endsWith('.ndjson')).sort()) {
     for (const l of readFileSync(join(dir, f), 'utf8').split('\n')) { if (!l) continue; try { rows.push(JSON.parse(l)); } catch { bad++; } }
   }
   return { rows, bad };
 }
-function append(file, row) {
+export function append(file, row) {
   const cut = existsSync(file) && !/(^|\n)$/.test(readFileSync(file, 'utf8'));       // a run stopped mid-line: start a new one
   appendFileSync(file, (cut ? '\n' : '') + JSON.stringify(row) + '\n');
 }

@@ -14,6 +14,8 @@ StateDirectory=fcs-sim-watch
 Environment=SIM_DATA_DIR=/var/lib/fcs-sim-watch
 # Time-of-year forecasts (docs/SEASONAL_WATCH.md). "on" starts recording; the phone message has its own switch in push-policy.js.
 Environment=SEASONAL_WATCH=on
+# Codex and Claude picks scored side by side (docs/PICK_BOARD.md). "on" starts recording; its phone message has its own switch.
+Environment=PICK_BOARD=on
 ExecStart=/usr/bin/node scripts/sim-watch.mjs
 TimeoutStartSec=600
 

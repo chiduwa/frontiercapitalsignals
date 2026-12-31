@@ -94,6 +94,7 @@ if ! sudo -u "$RUN_USER" node --check "$STAGE_DIR/trading-bot/src/index.mjs" >"$
    || ! sudo -u "$RUN_USER" node --check "$STAGE_DIR/signals-worker/scripts/expected-move.mjs" >>"$TEST_LOG" 2>&1 \
    || ! sudo -u "$RUN_USER" node --check "$STAGE_DIR/signals-worker/scripts/sim-watch.mjs" >>"$TEST_LOG" 2>&1 \
    || ! sudo -u "$RUN_USER" node --check "$STAGE_DIR/signals-worker/scripts/seasonal-watch.mjs" >>"$TEST_LOG" 2>&1 \
+   || ! sudo -u "$RUN_USER" node --check "$STAGE_DIR/signals-worker/scripts/pick-board.mjs" >>"$TEST_LOG" 2>&1 \
    || ! sudo -u "$RUN_USER" node --check "$STAGE_DIR/signals-worker/scripts/data-watch.mjs" >>"$TEST_LOG" 2>&1 \
    || ! sudo -u "$RUN_USER" node --check "$STAGE_DIR/signals-worker/scripts/quote-relay.mjs" >>"$TEST_LOG" 2>&1 \
    || ! sudo -u "$RUN_USER" node --test "$STAGE_DIR/signals-worker/test-recorders.mjs" \
@@ -124,6 +125,7 @@ if ! sudo -u "$RUN_USER" node --check "$STAGE_DIR/trading-bot/src/index.mjs" >"$
       "$STAGE_DIR/signals-worker/test-expected-move.mjs" \
       "$STAGE_DIR/signals-worker/test-sim-watch.mjs" \
       "$STAGE_DIR/signals-worker/test-seasonal-watch.mjs" \
+      "$STAGE_DIR/signals-worker/test-pick-board.mjs" \
       "$STAGE_DIR/signals-worker/test-data-watch.mjs" \
       "$STAGE_DIR/signals-worker/test-quote-relay.mjs" >>"$TEST_LOG" 2>&1; then
   log "GUARDRAIL TESTS FAILED on staged ${TARGET:0:7} — live checkout was not changed"
