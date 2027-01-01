@@ -29,6 +29,8 @@
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync, renameSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
+import * as reversal from './reversal-watch.mjs';
+import { peerSnapshot, peerLines, readPeer } from './alert-peers.mjs';
 import { setupSection, shortDay, STAGES } from './setups.mjs';
 import { hourlyScale, levelAt } from './expected-move.mjs';
 
@@ -286,7 +288,7 @@ export function settleLadder(ladder, lo, hi) {
 
 const kl = (x) => ({ t: +x[0], o: +x[1], h: +x[2], l: +x[3], c: +x[4], qv: +x[7], T: +x[6] });
 
-export async function runLevels({ fetchJson, post, dataDir, evidence, now = Date.now(), log = console.log, touchPush = CFG.touchPush, cardLimit = 3900, setups = null, style = 'map' }) {
+export async function runLevels({ fetchJson, post, dataDir, evidence, now = Date.now(), log = console.log, touchPush = CFG.touchPush, cardLimit = 3900, setups = null, style = 'map', peers = false, clock = Date.now }) {
   mkdirSync(dataDir, { recursive: true });
   const statePath = join(dataDir, 'state.json');
   const state = existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : { cardDay: null, cards: {}, touched: {}, record: null, history: [] };
@@ -413,17 +415,29 @@ export async function runLevels({ fetchJson, post, dataDir, evidence, now = Date
   }
   // 2. touches of today's 1-in-5 levels
   if (touchPush && state.cardsDay === today) {
-    const hits = [];
+    const hits = [], cache = {};
+    // Optional watch failures never cancel or consume the original level notification.
+    const watch = peers && post ? reversal : null;
+    const read = typeof peers==='function' ? peers : readPeer;
+    const record = entry => {
+      appendFileSync(join(dataDir, 'reversals-'+today.slice(0,7)+'.ndjson'),
+        JSON.stringify({version:'reversals-v1',run:now,...entry})+'\n',{mode:0o600});
+      if (entry.type==='notification') {
+        if(entry.ok) sent.push('reversal');
+        else errors.push('reversal push unconfirmed');
+      }
+    };
     for (const [coin, c] of Object.entries(state.cards)) {
       const done = state.touched[coin] || {};
       if (done.buy && done.sell) continue;
       try {
         const start = Date.parse(today + 'T00:00:00Z'), step = 300_000;
         // The active candle's high/low are already traded prices. Exclude later bars and reject stale snapshots.
-        const k = (await fetchJson(`${FAPI}/fapi/v1/klines?symbol=${coin}USDT&interval=5m&startTime=${start}&limit=300`))
-          .map(kl).filter((x) => x.t >= start && x.t <= now);
+        const raw = await fetchJson(`${FAPI}/fapi/v1/klines?symbol=${coin}USDT&interval=5m&startTime=${start}&limit=300`);
+        const k = raw.map(kl).filter((x) => x.t >= start && x.t <= now);
         if (!k.length || k.at(-1).t + step <= now || k.some((x, i) => x.t !== start + i * step ||
           !(x.l > 0 && x.l <= x.c && x.c <= x.h && finite(x.h)))) throw new Error('stale or incomplete bars');
+        if (watch) cache[coin] = raw;
         const price = k.at(-1).c;
         for (const [side, level, next] of [['buy', c.ladder.buy20, c.ladder.buy05], ['sell', c.ladder.sell80, c.ladder.sell95]]) {
           if (done[side]) continue;
@@ -434,17 +448,42 @@ export async function runLevels({ fetchJson, post, dataDir, evidence, now = Date
         }
       } catch (e) { errors.push(`${coin} 5m: ${e.message || e}`); }
     }
+    let snapshot = null, extra = [];
+    const trackable = watch && hits.length>0 && hits.length<=9;
+    const order = trackable ? watch.sequence(hits,state.touched) : null;
+    if (trackable) {
+      try {
+        snapshot = await peerSnapshot({coins:COINS, hits, touched:state.touched, now, read});
+        if (peers !== 'record') extra = peerLines(snapshot);
+      } catch { log('Optional peer context unavailable'); }
+    }
     // Bound the longest possible nine-coin alert.
     for (let i = 0; post && i < hits.length; i += 9) {
       const group = hits.slice(i, i + 9);
-      let ok = false;
-      try { await post(formatTouches(group)); ok = true; sent.push('touches'); }
+      let ok = false, acceptedAt = null;
+      const msg = formatTouches(group);
+      const combined = [msg.message, ...extra].join('\n');
+      const attached = !i && extra.length > 0 && Buffer.byteLength(combined) <= 3900;
+      if (attached) msg.message = combined;
+      try { await post(msg); ok = true; acceptedAt = new Date(clock()).toISOString(); sent.push('touches'); }
       catch (e) { errors.push(`ntfy touch: ${e.message || e}`); }
       if (ok) {
         for (const h of group) (state.touched[h.coin] ||= {})[h.side] = new Date(now).toISOString();
+        if (trackable) {
+          try {
+            const book = state.reversalV1 ??= watch.newBook();
+            const starts = watch.register(book,{hits,order,accepted:Date.parse(acceptedAt),started:now,coins:COINS});
+            for (const entry of starts) record(entry);
+          } catch { errors.push('reversal start record failed'); }
+        }
         save();
       }
-      appendFileSync(join(dataDir, `touches-${today.slice(0, 7)}.ndjson`), JSON.stringify({ at: new Date(now).toISOString(), hits: group, pushed: ok }) + '\n');
+      appendFileSync(join(dataDir, `touches-${today.slice(0, 7)}.ndjson`), JSON.stringify({ at: new Date(now).toISOString(), hits: group, pushed: ok, ...(watch ? {acceptedAt,order,peers:snapshot,attached} : {}) }) + '\n');
+    }
+    if (watch && state.reversalV1?.tracks?.length) {
+      try {
+        await watch.monitor({book:state.reversalV1,now,clock,cache,read,post,save,record,quiet:peers==='record'});
+      } catch { errors.push('optional reversal check failed'); }
     }
   }
   save();
@@ -463,6 +502,11 @@ export function splitMessage(msg, limit = 3900) {
 }
 
 // ---- CLI ---------------------------------------------------------------------------------------------
+
+// LEVELS_PEERS=off reverts to the old alerts. Unknown values fail closed.
+export function peerMode(value = 'context') {
+  return ['record','context'].includes(value) ? value : false;
+}
 
 async function fetchJsonLive(url, tries = 3) {
   for (let i = 0; i < tries; i++) {
@@ -484,7 +528,7 @@ function ntfyPoster(topic) {
         method: 'POST', body: message, signal: ctrl.signal,
         headers: { 'Content-Type': 'text/plain; charset=utf-8', Title: title.replace(/[^\x20-\x7E]/g, ''), Tags: 'triangular_ruler', Click: 'https://frontiercapitalsignals.com/signals/', ...(priority ? { Priority: priority } : {}) }
       });
-      if (!res.ok) throw new Error(`ntfy HTTP ${res.status}`);
+      if (!res.ok) throw Object.assign(new Error(`ntfy HTTP ${res.status}`), { rejected:true });
     } finally { clearTimeout(t); }
   };
 }
@@ -493,7 +537,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   const here = dirname(fileURLToPath(import.meta.url));
   const evidence = JSON.parse(readFileSync(join(here, 'levels-evidence.json'), 'utf8'));
   const topic = process.env.NTFY_TOPIC;
-  runLevels({ fetchJson: fetchJsonLive, post: process.env.LEVELS_PUSH !== 'off' && topic ? ntfyPoster(topic) : null,
+  runLevels({ fetchJson: fetchJsonLive, peers: peerMode(process.env.LEVELS_PEERS), post: process.env.LEVELS_PUSH !== 'off' && topic ? ntfyPoster(topic) : null,
     dataDir: process.env.LEVELS_DATA_DIR || '/var/lib/fcs-levels-watch', evidence, touchPush: process.env.LEVELS_TOUCH_PUSH !== 'off',
     setups: process.env.LEVELS_SETUPS !== 'off' ? setupSection : null, style: process.env.LEVELS_STYLE === 'full' ? 'full' : 'map' })
     .then(({ sent, errors }) => { console.log(`sent ${sent.length}, errors ${errors.length}${errors.length ? ': ' + errors.join('; ') : ''}`); process.exit(errors.length > 4 ? 1 : 0); })

@@ -415,3 +415,7 @@ test('single-touch titles distinguish trades beyond the level from returns insid
   assert.equal(title('sell', 99), 'SOL back below 1-in-5 high 100.0');
   assert.equal(title('sell', 100), 'SOL at 1-in-5 high 100.0');
 });
+
+// Include the optional monitor in the existing host release gate.
+import './test-alert-peers.mjs';
+import './test-reversal-watch.mjs';
