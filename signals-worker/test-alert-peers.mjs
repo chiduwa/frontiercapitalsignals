@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync,rmSync,readFileSync,writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { peerSnapshot,peerLines,peerReading } from './scripts/alert-peers.mjs';
+import { peerSnapshot,peerLines,peerReading,peerPicks } from './scripts/alert-peers.mjs';
 import { COINS,runLevels } from './scripts/levels-watch.mjs';
 const step=300000, now=Date.parse('2027-01-02T00:08:00Z'), end=now-180000;
 const rows=(stop=end)=>Array.from({length:289},(_,i)=>{
@@ -23,7 +23,7 @@ test('reject missing, stale, unfinished, malformed, duplicate and misaligned',()
     const r=rows();f(r);assert.throws(()=>peerReading(r,end));
   }
 });
-test('one batch excludes triggers, keeps muted detector states in the record only',async()=>{
+test('one batch excludes triggers and names an open setup ahead of a larger move',async()=>{
   const x=await peerSnapshot({...opts,read:async(c,t)=>{
     assert.equal(t,end);
     const r=rows(t);
@@ -35,17 +35,29 @@ test('one batch excludes triggers, keeps muted detector states in the record onl
   assert.equal(x.readings.BTC.setup,-1);assert.equal(x.readings.ETH.setup,1);
   assert.deepEqual(x.missing,['XRP']);assert.equal(x.readings.ARB,undefined);assert.equal(x.readings.NEAR,undefined);
   const str=peerLines(x).join('\n');
-  assert.match(str,/Down over both 4h and 24h .*ETH/);assert.match(str,/Up over both 4h and 24h .*BTC/);
+  assert.match(str,/Weakest of 6 other coins now:\nBTC \+3\.00% over 24h, \+3\.00% over 4h, bearish setup since 00:05 UTC\.\nETH -3\.00% over 24h, -3\.00% over 4h\.\n/);
+  assert.match(str,/Strongest of 6 other coins now:\nETH -3\.00% .*bullish setup since 00:05 UTC\.\nBTC \+3\.00% over 24h, \+3\.00% over 4h\.\n/);
+  assert.match(str,/named coins moved no further than the rest/);
   assert.doesNotMatch(str,/rejection|reclaim/i);
   assert.doesNotMatch(str,/\b(buy|sell|short|long)\b/i);
 });
-test('first two batches per direction, strict cutoff, hard timeout, no fake none',async()=>{
-  let calls=0;
-  const read=async()=>{calls++;return new Promise(()=>{})};
-  assert.equal(await peerSnapshot({...opts,touched:{BTC:{buy:1,sell:1},XRP:{buy:2,sell:2}},read}),null);assert.equal(calls,0);
+test('every alert gets names, strict cutoff, hard timeout, no fake none',async()=>{
+  const read=async()=>new Promise(()=>{});
   const x=await peerSnapshot({...opts,now:end,touched:{BTC:{sell:1},ETH:{sell:2}},read,timeout:10});
-  assert.equal(x.end,end-step);assert.deepEqual(x.sides,['buy']);assert.equal(x.missing.length,7);
-  assert.match(peerLines(x).join(' '),/Unavailable/);
+  assert.equal(x.end,end-step);assert.deepEqual(x.sides,['sell','buy']);assert.equal(x.missing.length,7);
+  const str=peerLines(x).join('\n');
+  assert.match(str,/Unavailable/);assert.match(str,/High alert 3 of the UTC day/);
+  assert.doesNotMatch(str,/Weakest|Strongest|None of|past alerts|Watching/);
+});
+test('at most two names, furthest over 24h first, and it says so when none qualify',()=>{
+  const r=(h4,h24,setup,since)=>({h4,h24,trend:Math.sign(h4)===Math.sign(h24)?Math.sign(h4):0,...(setup?{setup,since}:{})});
+  const rows=Object.entries({BTC:r(-1,-2),ETH:r(-1,-4),SOL:r(-1,-3),XRP:r(1,-9),XLM:r(1,2)});
+  assert.deepEqual(peerPicks(rows,'sell').picks.map(x=>x[0]),['ETH','SOL']);
+  assert.deepEqual(peerPicks(rows,'buy'),{clear:true,picks:[rows[4]]});
+  const x={end,sides:['sell'],order:{sell:3},missing:[],readings:{BTC:r(1,2),ETH:r(-1,.4),SOL:r(1,3),XRP:r(1,5),XLM:r(1,6)}};
+  const str=peerLines(x).join('\n');
+  assert.match(str,/None of 5 other coins is down over both 4h and 24h\. Lowest over 24h:\nETH \+0\.40% over 24h, -1\.00% over 4h\.\nBTC /);
+  assert.doesNotMatch(str,/Weakest|Watching|setup/);
 });
 test('existing push stays single, retry after failure, records first and second batches, dry run stays dry',async t=>{
  const dataDir=mkdtempSync(join(tmpdir(),'fcs-peer-'));
