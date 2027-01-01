@@ -122,7 +122,7 @@ export function advance(track,bars,cutoff) {
 export function notice(track,cutoff,now) {
   const {hit,latest,side,triggers,batch,base,peers}=track;
   if(!hit||track.reset||latest.at!==cutoff||!latest.broad||latest.elapsed>240||
-     now<hit.at||now-hit.at>15*M||now-cutoff>=STEP) return null;
+     now<hit.at||now-cutoff>=STEP) return null;
   const down=side==='sell',what=down?'down':'up';
   const title='FCS | '+latest.count+'/'+peers.length+' '+what+' after '+triggers.join(', ')+' '+direction(side);
   const lines=[(batch===2?'Second':'First')+' '+direction(side)+' alert on '+track.id.slice(5,10)+' UTC. Other coins at '+time(cutoff)+' UTC: median '+signed(latest.move)+' since '+time(base)+'.',
@@ -182,12 +182,19 @@ export async function monitor({book,now,clock,cache,read,post,save,record,quiet=
     for(const entry of changes) record(entry);
     if(t.hit && !t.handled) candidates.push(t);
   }
-  // Collapse simultaneous confirmations. An expired or already reversed move
-  // must never ring after a restart. Re-scan only the missing market data.
+  // Collapse simultaneous confirmations. Only the latest close can ring, so an
+  // expired or already reversed move stays quiet after a restart.
   const eligible=[];
   const sentAt=clock();
   for(const t of candidates.sort((a,b)=>b.accepted-a.accepted)) {
     const message=notice(t,cutoff,sentAt);
+    // One weak close does not end the watch. Look again until the move is sent,
+    // held back, back at its baseline or past four hours.
+    if(!quiet&&!message&&!t.reset&&t.latest.elapsed<240) {
+      if(!t.waiting) record({type:'waiting',id:t.id,at:cutoff,move:t.latest.move,count:t.latest.count});
+      t.waiting=true;
+      continue;
+    }
     t.handled=true;
     if(quiet||!message||sentAt-(book.sent[t.side]??-Infinity)<4*H||eligible.some(x=>x.t.side===t.side)) {
       record({type:'silent',id:t.id,reason:quiet?'record only':!message?'stale or faded':'overlap'});

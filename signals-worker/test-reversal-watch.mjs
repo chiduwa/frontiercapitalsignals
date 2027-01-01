@@ -73,13 +73,44 @@ test('a temporary move between checks is logged without a stale notification',as
   assert.equal(r.log[1].after,5);
   assert.equal((await tick(book,end+2*step)).sent.length,0);
 });
-test('a move that fades below the threshold or passes the freshness limit stays silent',async()=>{
-  for (const [k,fn] of [[2,i=>i===1?99:i===2?99.7:100],[5,i=>i>0?99:100]]){
-    const book=newBook();book.tracks.push(event());const end=base+k*step;
-    assert.equal((await tick(book,end,make(end,fn))).sent.length,0);
-  }
+test('a move that fades below the threshold waits, and a slow run never sends an old close',async()=>{
+  const book=newBook();book.tracks.push(event());const end=base+2*step;
+  const r=await tick(book,end,make(end,i=>i===1?99:i===2?99.7:100));
+  assert.equal(r.sent.length,0);assert.deepEqual(r.log.map(x=>x.type),['confirmed','waiting']);
+  assert.ok(!book.tracks[0].handled);
+  const slow=newBook();slow.tracks.push(event());
+  assert.equal((await tick(slow,base+step,undefined,{clock:()=>base+2*step})).sent.length,0);
+  assert.equal((await tick(slow,base+3*step)).sent.length,1);
+});
+test('a wobble at the first look does not lose a move that carries on',async()=>{
   const book=newBook();book.tracks.push(event());
-  assert.equal((await tick(book,base+step,undefined,{clock:()=>base+2*step})).sent.length,0);
+  const fn=i=>i<=0?100:i===1?99.4:i<5?99.6:97,types=[],sent=[];
+  for(const k of [2,4,6,8]){
+    const r=await tick(book,base+k*step,make(base+k*step,fn));
+    types.push(...r.log.map(x=>x.type).filter(x=>x!=='checkpoint'));sent.push(...r.sent);
+  }
+  assert.equal(sent.length,1);assert.match(sent[0].message,/median -3\.00%/);
+  assert.match(sent[0].message,/first seen 5 min after baseline/);
+  assert.deepEqual(types,['confirmed','waiting','notification']);
+});
+test('a waiting move ends quietly once back at baseline or past four hours',async()=>{
+  for(const [fn,last] of [[i=>i===1?99:i===2?99.7:i===3?100:i>3?97:100,4],[i=>i===1?99:i>1&&i<=48?99.7:i>48?97:100,50]]){
+    const book=newBook();book.tracks.push(event());
+    const first=await tick(book,base+2*step,make(base+2*step,fn));
+    const then=await tick(book,base+last*step,make(base+last*step,fn));
+    const later=await tick(book,base+(last+2)*step,make(base+(last+2)*step,fn));
+    assert.equal(first.sent.length+then.sent.length+later.sent.length,0);
+    assert.equal(then.log.filter(x=>x.type==='silent').length,1);
+    assert.equal(later.log.filter(x=>x.type==='silent').length,0);
+  }
+});
+test('a waiting move still respects the same-direction cooldown',async()=>{
+  const book=newBook();book.tracks.push(event());book.sent.sell=base;
+  const fn=i=>i<=0?100:i===1?99.4:i<4?99.6:97;
+  assert.deepEqual((await tick(book,base+2*step,make(base+2*step,fn))).log.map(x=>x.type),['confirmed','waiting']);
+  const r=await tick(book,base+4*step,make(base+4*step,fn));
+  assert.equal(r.sent.length,0);assert.ok(r.log.some(x=>x.reason==='overlap'));
+  assert.ok(book.tracks[0].handled);
 });
 test('same-side watches share one factual message, even after restart and midnight',async()=>{
   const book=newBook();book.tracks.push(event(),event({trigger:'ETH',batch:2,at:base+step}));
@@ -107,11 +138,13 @@ test('follow through 4h and observe recovery up to 8h later, including exact bou
   assert.equal(later.hit,undefined);assert.equal(later.done,true);
   const stuck=event();assert.equal(advance(stuck,make(e),e).at(-1).unrecovered,true);
 });
-test('only a definite rejection can retry while still fresh, no duplicate on timeouts',async()=>{
-  for(const rejected of [true,false]){
+test('only a definite rejection can retry while still current, no duplicate on timeouts',async()=>{
+  // k=2 first sees the move one candle late, so the retry is 20 minutes after it began.
+  for(const k of [1,2]) for(const rejected of [true,false]){
     const book=newBook();book.tracks.push(event());
-    await tick(book,base+step,undefined,{post:async()=>{throw Object.assign(Error('test'),{rejected})}});
-    assert.equal((await tick(book,base+3*step)).sent.length,Number(rejected));
+    await tick(book,base+k*step,undefined,{post:async()=>{throw Object.assign(Error('test'),{rejected})}});
+    assert.equal((await tick(book,base+(k+2)*step)).sent.length,Number(rejected));
+    assert.equal((await tick(book,base+(k+4)*step)).sent.length,0);
   }
 });
 test('no external post in record mode, gaps expire and do not survive forever',async()=>{
