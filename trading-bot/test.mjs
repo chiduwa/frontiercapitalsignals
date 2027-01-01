@@ -17,6 +17,7 @@ await import('./test-policy-replay.mjs');
 await import('./test-policy-history.mjs');
 await import('./test-pump-fade.mjs');
 await import('./test-pot-checker.mjs');
+await import('./test-income-history.mjs');
 
 const { config, parseBoolean } = await import('./src/config.mjs');
 const {
