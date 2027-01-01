@@ -14,7 +14,8 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { createHash } from "crypto";
 import os from "os";
-import { countriesWithoutFeed, interleaveByCountry } from "./lib/intel-sources.mjs";
+import { countriesWithoutFeed, interleaveByCountry, sameStory } from "./lib/intel-sources.mjs";
+import { isFintech } from "./lib/fintech.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CONTENT_DIR = path.join(__dirname, "../content/intelligence");
@@ -62,6 +63,12 @@ const SOURCES = [
   { url: "https://nilepost.co.ug/feed", country: "Uganda", name: "Nile Post" },
   { url: "https://africabriefing.com/feed/", country: "Africa", name: "Africa Briefing" },
   { url: "https://techcabal.com/feed/", country: "Africa", name: "TechCabal" },
+  // Fintech lane (checked 2026-12-27), for the /fintech page. Only items that
+  // pass isFintech() are taken, so these feeds' other stories cost no quota.
+  { url: "https://techcabal.com/category/fintech/feed/", country: "Africa", name: "TechCabal", lane: "Fintech" },
+  { url: "https://weetracker.com/feed/", country: "Africa", name: "WeeTracker", lane: "Fintech" },
+  { url: "https://disruptafrica.com/feed/", country: "Africa", name: "Disrupt Africa", lane: "Fintech" },
+  { url: "https://fintechnews.africa/feed/", country: "Africa", name: "Fintech News Africa", lane: "Fintech" },
 ];
 
 // Newest items read from each feed, and the most briefs any one country gets
@@ -69,6 +76,7 @@ const SOURCES = [
 const ITEMS_PER_SOURCE = 5;
 const ITEMS_SCANNED_PER_SOURCE = 40;
 const MAX_PER_COUNTRY_PER_DAY = 4;
+const LANE_CAPS = { Fintech: 3 };
 
 // Items older than this are news someone has already acted on.
 const MAX_ITEM_AGE_HOURS = 72;
@@ -122,6 +130,13 @@ function knownSourceUrls() {
   return seen;
 }
 
+// Headlines of the last three days, ours and the source's, for sameStory().
+function recentHeadlines() {
+  const cutoff = new Date(Date.now() - 3 * 86400000).toISOString().slice(0, 10);
+  return fs.readdirSync(CONTENT_DIR).filter((n) => n.endsWith(".md") && n.slice(0, 10) >= cutoff).flatMap((f) =>
+    [...fs.readFileSync(path.join(CONTENT_DIR, f), "utf8").matchAll(/^(?:title|sourceTitle):\s*"(.*)"$/gm)].map((m) => m[1]));
+}
+
 function slugify(text) {
   return text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 70);
 }
@@ -170,14 +185,14 @@ async function callWithRetry(modelName, prompt, maxRetries = 2) {
   }
 }
 
-async function rewrite(item, countryHint, sourceName) {
+async function rewrite(item, countryHint, sourceName, lane) {
   const prompt = `You are a financial intelligence analyst writing for Frontier Capital Signals, a platform helping international investors discover opportunities in Ghana, Nigeria, Kenya, Malawi, and Uganda.
 
 Based on this news item from ${sourceName}:
 Title: ${item.title}
 Source content: ${item.contentSnippet ?? item.title}
 
-First decide whether it describes a business, market, policy or investment event that an investor in these markets could act on. Sport, crime, celebrity, court and party-politics stories without a clear business or policy consequence are not relevant. If it is not relevant, return exactly {"relevant": false}.
+First decide whether it describes a business, market, policy or investment event that an investor in these markets could act on. Sport, crime, celebrity, court and party-politics stories without a clear business or policy consequence are not relevant. If it is not relevant, return exactly {"relevant": false}.${lane === "Fintech" ? " Fintech funding, licensing, regulation, partnership and product news from any African country is relevant; listicles, event promotion and holiday notices are not." : ""}
 
 Otherwise write a concise investment intelligence brief. Rules:
 - Use only facts stated in the source content above. Do not add numbers, names, dates, quotes or outcomes that are not in it
@@ -221,10 +236,10 @@ Otherwise write a concise investment intelligence brief. Rules:
   return JSON.parse(jsonMatch[0]);
 }
 
-async function processItem(item, countryHint, sourceName, quotaState) {
-  if (!isRelevant(item)) return null;
+async function processItem(item, countryHint, sourceName, quotaState, lane) {
+  if (!lane && !isRelevant(item)) return null;
   try {
-    const data = await rewrite(item, countryHint, sourceName);
+    const data = await rewrite(item, countryHint, sourceName, lane);
     if (data.relevant === false) {
       console.log(`  Not investment-relevant (model): "${item.title}"`);
       return null;
@@ -281,10 +296,11 @@ title: "${data.title.replace(/"/g, "'")}"
 date: "${today()}"
 summary: "${data.summary.replace(/"/g, "'")}"
 country: "${data.country}"
-category: "${data.category}"
+category: "${data.category}"${data.topic ? `\ntopic: "${data.topic}"` : ""}
 imageQuery: "${data.imageQuery}"${imageUrl ? `\nimage: "${imageUrl}"` : ""}
 source: "${data.source.replace(/"/g, "'")}"
-sourceUrl: "${data.sourceUrl.replace(/"/g, "%22")}"${data.sourcePublished ? `\nsourcePublished: "${data.sourcePublished}"` : ""}
+sourceUrl: "${data.sourceUrl.replace(/"/g, "%22")}"
+sourceTitle: "${data.sourceTitle.replace(/["\\]/g, "'")}"${data.sourcePublished ? `\nsourcePublished: "${data.sourcePublished}"` : ""}
 ---
 
 ${data.body}
@@ -319,12 +335,14 @@ async function run() {
   // reported even on days the quota runs out early.
   const feedResults = [];
   const candidates = [];
+  const queuedUrls = new Set();
+  const recentTitles = recentHeadlines();
   for (const source of SOURCES) {
     console.log(`Fetching: ${source.url}`);
     try {
       const feed = await parser.parseURL(source.url);
       const items = feed.items ?? [];
-      feedResults.push({ country: source.country, name: source.name, itemCount: items.length });
+      feedResults.push({ country: source.lane ?? source.country, name: source.name, itemCount: items.length });
       let taken = 0;
       // General-news feeds (Nile Post carries ~300 items) bury business stories,
       // so look further down, but keep at most ITEMS_PER_SOURCE per feed.
@@ -334,12 +352,18 @@ async function run() {
         if (!link) continue;
         if (briefedUrls.has(link)) { console.log(`  Already briefed: ${link}`); continue; }
         if (!isFresh(item)) { console.log(`  Older than ${MAX_ITEM_AGE_HOURS}h: "${item.title}"`); continue; }
-        if (!isRelevant(item)) continue;
-        candidates.push({ item, link, country: source.country, sourceName: source.name });
+        if (queuedUrls.has(link)) continue; // TechCabal's two feeds overlap
+        if (source.lane) {
+          if (!isFintech({ title: item.title, summary: item.contentSnippet })) continue;
+          const twin = [...candidates.map((c) => c.item.title), ...recentTitles].find((t) => sameStory(t, item.title));
+          if (twin) { console.log(`  Same story as "${twin}": "${item.title}"`); continue; }
+        } else if (!isRelevant(item)) continue;
+        queuedUrls.add(link);
+        candidates.push({ item, link, country: source.country, sourceName: source.name, lane: source.lane });
         taken++;
       }
     } catch (err) {
-      feedResults.push({ country: source.country, name: source.name, itemCount: 0, error: err.message });
+      feedResults.push({ country: source.lane ?? source.country, name: source.name, itemCount: 0, error: err.message });
       console.error(`  Failed to fetch ${source.url}: ${err.message}`);
       console.log(`::warning title=News feed failed::${source.name} (${source.country}) ${source.url}: ${err.message}`);
     }
@@ -348,21 +372,24 @@ async function run() {
   // Briefs already written today, by country, count towards each country's cap.
   const alreadyToday = {};
   for (const f of existingToday) {
-    const country = fs.readFileSync(path.join(CONTENT_DIR, f), "utf8").match(/^country:\s*"([^"]+)"/m)?.[1];
+    const front = fs.readFileSync(path.join(CONTENT_DIR, f), "utf8");
+    const country = /^topic:\s*"fintech"/m.test(front) ? "Fintech" : front.match(/^country:\s*"([^"]+)"/m)?.[1];
     if (country) alreadyToday[country] = (alreadyToday[country] ?? 0) + 1;
   }
-  const queue = interleaveByCountry(candidates, { cap: MAX_PER_COUNTRY_PER_DAY, alreadyToday });
+  const queue = interleaveByCountry(candidates, { cap: MAX_PER_COUNTRY_PER_DAY, laneCaps: LANE_CAPS, alreadyToday });
   console.log(`\n${candidates.length} relevant candidates; ${queue.length} queued, taken country by country (cap ${MAX_PER_COUNTRY_PER_DAY} a day each).`);
 
-  for (const { item, link, country, sourceName } of queue) {
+  for (const { item, link, country, sourceName, lane } of queue) {
     if (quotaState.exhausted) {
       console.log(`\nStopping — daily API quota is exhausted.`);
       break;
     }
-    const data = await processItem(item, country, sourceName, quotaState);
+    const data = await processItem(item, country, sourceName, quotaState, lane);
     if (data) {
       data.source = sourceName;
       data.sourceUrl = link;
+      data.sourceTitle = item.title ?? "";
+      data.topic = lane === "Fintech" ? "fintech" : "";
       const published = Date.parse(item.isoDate ?? item.pubDate ?? "");
       data.sourcePublished = Number.isNaN(published) ? "" : new Date(published).toISOString().slice(0, 10);
       const slug = await savePost(data);

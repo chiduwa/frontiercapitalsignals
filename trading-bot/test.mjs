@@ -9,9 +9,14 @@ process.env.FCS_D1_DATABASE_ID = 'test';
 process.env.ACTIVE_LIMIT_MODE = 'false';
 process.env.ROI_EXIT_POLICY = 'true'; // exercise the opt-in policy without exchange IO
 process.env.TOURNAMENT_TRADING = 'true'; // the operator switch, on in production since 2026-09-24
+// The checks below predate the pot and the checker and size from the account.
+// test-pot-checker.mjs covers both, and what an unset environment gives.
+process.env.BOT_BANKROLL_USD = 'off';
+process.env.CHECKER_MODE = 'off';
 await import('./test-policy-replay.mjs');
 await import('./test-policy-history.mjs');
 await import('./test-pump-fade.mjs');
+await import('./test-pot-checker.mjs');
 
 const { config, parseBoolean } = await import('./src/config.mjs');
 const {

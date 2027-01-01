@@ -25,6 +25,7 @@
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync, renameSync, existsSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { splitMessage } from './levels-watch.mjs';
+import { phone } from '../push-policy.js';
 import { createHash } from 'node:crypto';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 
@@ -287,7 +288,7 @@ async function binanceDaily(fetchJson, sym, sinceDay, nowMs) {
   for (let page = 0; page < 12; page++) {
     const k = await fetchJson(`https://data-api.binance.vision/api/v3/klines?symbol=${sym}USDT&interval=1d&startTime=${start}&limit=1000`);
     if (!Array.isArray(k) || !k.length) break;
-    for (const x of k) if (+x[6] < nowMs) out.push({ day: new Date(+x[0]).toISOString().slice(0, 10), c: +x[4] });
+    for (const x of k) if (+x[6] < nowMs) out.push({ day: new Date(+x[0]).toISOString().slice(0, 10), c: +x[4], h: +x[2], l: +x[3] });
     if (k.length < 1000) break;
     start = +k[k.length - 1][0] + DAY;
   }
@@ -295,8 +296,11 @@ async function binanceDaily(fetchJson, sym, sinceDay, nowMs) {
 }
 async function hyperliquidDaily(postJson, coin, sinceDay, nowMs) {
   const k = await postJson('https://api.hyperliquid.xyz/info', { type: 'candleSnapshot', req: { coin, interval: '1d', startTime: Date.parse(sinceDay + 'T00:00:00Z'), endTime: nowMs } });
-  return (Array.isArray(k) ? k : []).filter((x) => +x.T < nowMs).map((x) => ({ day: new Date(+x.t).toISOString().slice(0, 10), c: +x.c }));
+  return (Array.isArray(k) ? k : []).filter((x) => +x.T < nowMs).map((x) => ({ day: new Date(+x.t).toISOString().slice(0, 10), c: +x.c, h: +x.h, l: +x.l }));
 }
+// Daily candles with their high and low, from the same two feeds the simulations use (seasonal-watch.mjs keeps its own cache).
+export const dailyBars = (asset, { fetchJson, postJson, sinceDay, nowMs }) => (SYMBOL_SOURCE[asset] === 'hyperliquid'
+  ? hyperliquidDaily(postJson, asset, sinceDay, nowMs) : binanceDaily(fetchJson, asset, sinceDay, nowMs));
 async function cmcTotal(fetchJson, sinceDay, nowMs) {
   const js = await fetchJson(`https://api.coinmarketcap.com/data-api/v3/global-metrics/quotes/historical?format=chart_crypto_details&interval=1d&timeStart=${Math.floor(Date.parse(sinceDay + 'T00:00:00Z') / 1000)}&timeEnd=${Math.floor(nowMs / 1000)}`);
   return (js?.data?.quotes || []).map((x) => ({ day: isoDay(dayNum(String(x.timestamp).slice(0, 10)) - 1), c: +x.quote?.[0]?.totalMarketCap }));
@@ -312,7 +316,7 @@ const YAHOO = { SPX: '^GSPC', IXIC: '^IXIC', RUT: '^RUT' };
 
 // A daily close is known only after its UTC date ends. Check cached and
 // newly downloaded rows alike, before choosing a fetch cursor or scoring.
-function completedDay(d, today) {
+export function completedDay(d, today) {
   return typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && d < today &&
     finite(dayNum(d)) && isoDay(dayNum(d)) === d;
 }
@@ -564,10 +568,34 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   const topic = process.env.NTFY_TOPIC;
   runSimWatch({ fetchJson: fetchJsonLive, postJson: postJsonLive, post: process.env.SIM_PUSH !== 'off' && topic ? ntfyPoster(topic) : null, dataDir, registry, evidence,
     forceDigest: process.env.SIM_FORCE_DIGEST === '1' })
-    .then(({ issued, newlySettled, errors, digest, sent }) => {
+    .then(async ({ issued, newlySettled, errors, digest, sent }) => {
       console.log(`issued ${issued.length}, newly settled ${newlySettled.length}, digest ${digest ? (sent ? 'sent' : 'built') : 'none'}, errors ${errors.length}`);
       if (digest && process.env.SIM_PRINT === '1') console.log(digest.title + '\n' + digest.message);
-      process.exit(errors.length > 3 ? 1 : 0);
+      // Time-of-year forecasts (docs/SEASONAL_WATCH.md) run last, in their own folder, only when switched on. Everything above is
+      // already saved, so a fault there cannot touch the simulations; it fails the run, which the data watch reports if it lasts.
+      let seasonalFailed = false;
+      if (process.env.SEASONAL_WATCH === 'on') {
+        try {
+          const { runSeasonal } = await import('./seasonal-watch.mjs');
+          const s = await runSeasonal({ fetchJson: fetchJsonLive, postJson: postJsonLive, dataDir: join(dataDir, 'seasonal'),
+            post: phone('season-check', process.env.SIM_PUSH !== 'off' && topic ? ntfyPoster(topic) : null) });
+          console.log(`seasonal: issued ${s.issued.length}, missed ${s.missed.length}, settled ${s.settled.length}, digest ${s.digest ? (s.sent ? 'sent' : 'built') : 'none'}, errors ${s.errors.length}`);
+          for (const e of s.errors) console.error(`seasonal: ${e}`);
+          seasonalFailed = s.errors.length > 3 || s.damaged > 0;
+        } catch (e) { seasonalFailed = true; console.error(`seasonal failed: ${e?.stack || e}`); }
+      }
+      // Codex and Claude picks side by side (docs/PICK_BOARD.md). Reads the season check's frozen rows, so it runs after it.
+      let boardFailed = false;
+      if (process.env.PICK_BOARD === 'on') {
+        try {
+          const { runBoard } = await import('./pick-board.mjs');
+          const b = await runBoard({ seasonalDir: join(dataDir, 'seasonal'), dataDir: join(dataDir, 'picks'),
+            post: phone('pick-board', process.env.SIM_PUSH !== 'off' && topic ? ntfyPoster(topic) : null) });
+          console.log(`picks: ${b.added.length} new call(s), ${b.windows.filter((w) => w.ended).length} windows ended, digest ${b.digest ? (b.sent ? 'sent' : 'built') : 'none'}, errors ${b.errors.length}`);
+          for (const e of b.errors) console.error(`picks: ${e}`);
+        } catch (e) { boardFailed = true; console.error(`picks failed: ${e?.stack || e}`); }
+      }
+      process.exit(errors.length > 3 || seasonalFailed || boardFailed ? 1 : 0);
     })
     .catch((e) => { console.error(`sim-watch failed: ${e?.stack || e}`); process.exit(1); });
 }

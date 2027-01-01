@@ -9,6 +9,8 @@ export default function sitemap(): MetadataRoute.Sitemap {
   const staticRoutes: MetadataRoute.Sitemap = [
     { url: BASE, changeFrequency: "daily", priority: 1 },
     { url: `${BASE}/intelligence`, changeFrequency: "daily", priority: 0.9 },
+    { url: `${BASE}/fintech`, changeFrequency: "daily", priority: 0.9 },
+    { url: `${BASE}/markets`, changeFrequency: "daily", priority: 0.7 },
     // Served by the separate `frontier-capital-signals` worker at /signals*, so it
     // never comes from getAllPosts() — list it explicitly or it stays uncrawled.
     { url: `${BASE}/signals/`, changeFrequency: "hourly", priority: 0.9 },

@@ -37,6 +37,45 @@ This is the default, evidence-only mode. The optional active-limit mode below
 adds an explicitly experimental rule; it does not change the engine's
 publication or confidence requirements.
 
+## The bot's own pot, and the checker (2026-12-27)
+
+The bot trades **its own pot, $30 to start**, not the whole Futures account.
+
+- Pot = `BOT_BANKROLL_USD` + the bot's settled net results (after fees and
+  funding) - losses open right now on its own positions. If it doubles, the bot
+  uses $60. Open gains count only once booked. Deposits, withdrawals and the
+  operator's own trades never change it.
+- Every percentage in this file (5-20% a trade, 50% in total, the 10% daily and
+  15% drawdown stops) is a percentage of the pot.
+- Orders use **isolated margin**, so a gap through the stop can cost a trade's own
+  margin and not the rest of the account. A coin the bot has traded stays on
+  isolated until someone changes it. If Binance refuses (an account in
+  Multi-Assets mode does), no order is placed.
+- An order below the contract's minimum is raised to it only while it stays within
+  20% of the pot; otherwise the coin is skipped (`entry_skipped_pot`).
+- After a 15% fall from its peak the bot opens nothing more until the operator
+  acts. To restart, set `BOT_BANKROLL_USD` to the amount it may use and
+  `BOT_BANKROLL_SINCE` to the current time.
+- An unset or empty `BOT_BANKROLL_USD` means $30. Only the word `off` lets the bot
+  size from the whole account.
+
+The **checker** (`src/checker.mjs`, `CHECKER_MODE=live|off`) can only say no. It uses
+plain rules over data the proposing step never reads:
+
+| Check | Blocks |
+|---|---|
+| `one-direction` | all bot longs, or all bot shorts, above 25% of the pot |
+| `delisting` | both sides after a Binance delisting notice, longs after a Monitoring Tag (90 days) |
+| `bad-data` | coins, or everything, under a confirmed data-watch fault |
+| `stale-order` | cancels a resting entry when its signal turns, or is gone for 2 hours |
+
+If the news log or data watch cannot be read or has stopped, nothing new opens
+(`checker_facts` in the log says which). Blocked trades are kept as shadow
+proposals with `vetoedBy` in their evidence. Whether blocked trades really do worse
+than allowed ones **has not been measured**, and the checker does not give the bot an edge.
+
+`node test-live-cycle.mjs` runs the real processes against a simulated exchange.
+
 ## Optional active-limit mode (2026-09-10)
 
 `ACTIVE_LIMIT_MODE=true` permits the `active-limit-v1` rule alongside authorized
@@ -56,8 +95,8 @@ limits may improve the eventual entry price but also reduce fill frequency;
 neither a fill nor subsequent profit is guaranteed.
 
 The experimental defaults commit the existing 5% minimum margin per order at
-5x leverage, subject to the 50% aggregate margin ceiling. This permits up to
-ten minimum-size allocations on an otherwise empty account. Actual exchange
+5x leverage, subject to the 50% aggregate margin ceiling and the checker's 25%
+per-direction limit. This permits up to ten minimum-size allocations, five each way. Actual exchange
 minimum sizes, available margin, existing personal orders, funding, freshness,
 duplicate-symbol checks and cooldowns can reduce that number. Every pending
 order reserves capacity, and exchange-reported position/order margin is

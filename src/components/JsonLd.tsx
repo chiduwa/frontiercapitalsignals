@@ -2,7 +2,7 @@ export default function JsonLd({ data }: { data: Record<string, unknown> }) {
   return (
     <script
       type="application/ld+json"
-      dangerouslySetInnerHTML={{ __html: JSON.stringify(data) }}
+      dangerouslySetInnerHTML={{ __html: JSON.stringify(data).replace(/</g, "\\u003c") }}
     />
   );
 }
@@ -47,6 +47,25 @@ export const websiteSchema = {
     "query-input": "required name=search_term_string",
   },
 };
+
+/** CollectionPage for topic listings: names what the page links to, in order. */
+export function collectionSchema({ name, description, url, items }: {
+  name: string; description: string; url: string; items: { name: string; url: string }[];
+}) {
+  return {
+    "@context": "https://schema.org",
+    "@type": "CollectionPage",
+    name,
+    description,
+    url,
+    isPartOf: { "@type": "WebSite", name: "Frontier Capital Signals", url: "https://frontiercapitalsignals.com" },
+    mainEntity: {
+      "@type": "ItemList",
+      numberOfItems: items.length,
+      itemListElement: items.map((item, i) => ({ "@type": "ListItem", position: i + 1, name: item.name, url: item.url })),
+    },
+  };
+}
 
 export function articleSchema({
   title,

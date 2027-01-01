@@ -3,7 +3,7 @@ import { focusMarkets } from "@/components/globe/geometry";
 import ServiceIcon from "@/components/ServiceIcon";
 import Link from "next/link";
 import PostCard from "@/components/PostCard";
-import { getLatestPosts } from "@/lib/posts";
+import { getFintechPosts, getLatestPosts } from "@/lib/posts";
 
 
 
@@ -17,16 +17,18 @@ const services = [
 ];
 
 const sectors = [
-  { icon: "infrastructure", name: "Infrastructure & PPP", countries: "GH · NG · KE · UG" },
-  { icon: "energy", name: "Energy & Renewables", countries: "GH · KE · MWI" },
-  { icon: "finance", name: "Fintech & Digital Finance", countries: "NG · KE · GH" },
-  { icon: "agriculture", name: "Agribusiness & Export", countries: "GH · UG · MWI" },
-  { icon: "mining", name: "Mining & Extractives", countries: "GH · MWI · UG" },
-  { icon: "property", name: "Real Estate", countries: "NG · KE · GH" },
+  { icon: "infrastructure", name: "Infrastructure & PPP", href: "/intelligence?sector=Infrastructure", countries: "GH · NG · KE · UG" },
+  { icon: "energy", name: "Energy & Renewables", href: "/intelligence?sector=Energy", countries: "GH · KE · MWI" },
+  { icon: "finance", name: "Fintech & Digital Finance", href: "/fintech", countries: "NG · KE · GH" },
+  { icon: "agriculture", name: "Agribusiness & Export", href: "/intelligence?sector=Agriculture", countries: "GH · UG · MWI" },
+  { icon: "mining", name: "Mining & Extractives", href: "/intelligence?sector=Mining", countries: "GH · MWI · UG" },
+  { icon: "property", name: "Real Estate", href: "/intelligence?q=real%20estate", countries: "NG · KE · GH" },
 ];
 
 export default function HomePage() {
   const posts = getLatestPosts(3);
+  const shown = new Set(posts.map((p) => p.slug));
+  const fintech = getFintechPosts().filter((p) => !shown.has(p.slug)).slice(0, 3);
 
   return (
     <>
@@ -89,6 +91,46 @@ export default function HomePage() {
           ))}
         </div>
       </nav>
+
+      {/* Latest Intelligence — white */}
+      {posts.length > 0 && (
+        <section className="py-16 bg-white">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div className="flex items-end justify-between mb-8">
+              <div>
+                <h2 className="text-3xl font-black text-ink tracking-tight">Latest briefs</h2>
+              </div>
+              <Link href="/intelligence" className="text-gold-dim text-sm font-semibold hover:text-gold-ink hidden sm:flex items-center gap-1 transition-colors">
+                View all
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                </svg>
+              </Link>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+              {posts.map((post) => <PostCard key={post.slug} post={post} />)}
+            </div>
+            {fintech.length > 0 && (
+              <div className="mt-12 pt-8 border-t border-gray-200">
+                <div className="flex items-baseline justify-between gap-4 mb-2">
+                  <h2 className="text-xl font-black text-ink tracking-tight">Fintech</h2>
+                  <Link href="/fintech" className="text-gold-dim text-sm font-semibold hover:text-gold-ink transition-colors">All fintech briefs</Link>
+                </div>
+                <ul className="grid grid-cols-1 md:grid-cols-3 md:gap-6 divide-y md:divide-y-0 divide-gray-100">
+                  {fintech.map((p) => (
+                    <li key={p.slug}>
+                      <Link href={`/intelligence/${p.slug}`} className="group block py-3">
+                        <span className="block text-ink text-sm font-semibold leading-snug group-hover:text-gold-dim transition-colors">{p.title}</span>
+                        <span className="block text-slate-600 text-xs mt-1">{p.country} &middot; {p.date}</span>
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* Services — white */}
       <section className="py-24 bg-white">
@@ -175,7 +217,7 @@ export default function HomePage() {
             <div className="tilt-stage grid grid-cols-2 gap-3">
               {[
                 { label: "Assets Screened", value: "440+" },
-                { label: "Techniques", value: "16" },
+                { label: "Candidate Techniques", value: "32" },
                 { label: "Refresh Rate", value: "Hourly" },
                 { label: "Coverage", value: "Crypto + US Equities" },
               ].map(({ label, value }) => (
@@ -204,8 +246,8 @@ export default function HomePage() {
               </Link>
             </div>
             <div className="tilt-stage space-y-3">
-              {sectors.map(({ icon, name, countries }) => (
-                <div key={name} className="tilt-card bg-white border border-gray-200 rounded-xl p-4">
+              {sectors.map(({ icon, name, href, countries }) => (
+                <Link key={name} href={href} className="tilt-card block bg-white border border-gray-200 rounded-xl p-4 hover:border-gold/60 transition-colors">
                   <div className="flex items-center gap-4">
                     <span className="text-gold-dim shrink-0"><ServiceIcon name={icon} className="h-6 w-6" /></span>
                     <div>
@@ -213,35 +255,12 @@ export default function HomePage() {
                       <span className="ml-2 text-slate-600 text-xs">{countries}</span>
                     </div>
                   </div>
-                </div>
+                </Link>
               ))}
             </div>
           </div>
         </div>
       </section>
-
-      {/* Latest Intelligence — white */}
-      {posts.length > 0 && (
-        <section className="py-24 bg-white">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-            <div className="flex items-end justify-between mb-12">
-              <div>
-                <p className="text-gold-dim text-xs font-semibold tracking-widest uppercase mb-3">Latest Intelligence</p>
-                <h2 className="text-4xl font-black text-ink tracking-tight">Today&apos;s Market Signals</h2>
-              </div>
-              <Link href="/intelligence" className="text-gold-dim text-sm font-semibold hover:text-gold-ink hidden sm:flex items-center gap-1 transition-colors">
-                View all
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                </svg>
-              </Link>
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-              {posts.map((post) => <PostCard key={post.slug} post={post} />)}
-            </div>
-          </div>
-        </section>
-      )}
 
       {/* CTA — dark */}
       <section className="py-24 bg-navy relative overflow-hidden">

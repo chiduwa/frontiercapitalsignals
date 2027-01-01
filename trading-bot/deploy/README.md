@@ -183,6 +183,11 @@ systemctl is-active fcs-trading-bot.timer fcs-trading-protection.timer
 `DRY_RUN=true` until you have days of cycles you are happy with. Then set
 `DRY_RUN=false` in the env file and `sudo systemctl restart fcs-trading-bot.timer`.
 
+The bot trades a $30 pot, not the account (see the bot README). Make sure the host
+runs that version **before** switching to live: `sudo fcs-bot-update`, then
+`grep -c bankrollUsd /opt/fcs/trading-bot/src/config.mjs` must not print 0.
+The first live cycle logs the pot as `bot_entry_risk`.
+
 Remember what actually gates you: the bot places nothing until
 `classSkill.crypto` goes `proven: true` and an individual row earns its full
 calibration. Flipping `DRY_RUN` does not change that, and the thresholds must

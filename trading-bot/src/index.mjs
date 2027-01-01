@@ -22,7 +22,7 @@ import {
   recordEquity, recordTrade, logEquity, recordRiskAlert, tradeSummary, loadBotLossSummary,
   recordEntryIntent, updateEntryIntent, finalizeEntryIntent,
   loadActiveEntryIntentSymbols, resolveMatureEntryIntentProposals,
-  LIQUIDATION_PUSH_KIND, loadNotificationState, saveNotificationState, clearNotificationState
+  loadDataHealth, LIQUIDATION_PUSH_KIND, loadNotificationState, saveNotificationState, clearNotificationState
 } from './state.mjs';
 import {
   getAccount, getOpenAlgoOrders, setLeverage, getMarkPrice, getDailyRangeStats,
@@ -34,7 +34,7 @@ import {
   isLegacyAssistedProtectionId, isFuturesBotOrderId, getOpenOrders,
   executedMarketOrder, protectionClientOrderIds, findOrderByClientId,
   marketOrderMatches, limitOrderMatches, isTerminalMarketOrder,
-  isTerminalEntryOrder, getHourlyCloses
+  isTerminalEntryOrder, getHourlyCloses, setIsolatedMargin
 } from './binance.mjs';
 import {
   liquidationPushDecision, buildLiquidationPush, hourlySd, touchOdds, pushNtfy
@@ -54,6 +54,8 @@ import { assessBotEntryRisk, entryCapitalIssue } from './bot-risk.mjs';
 import { baselineExitPolicy, roiExitGeometry, leveragePlan } from './trade-policy.mjs';
 import { managePolicyExits } from './managed-exits.mjs';
 import { tradingHaltReason } from './halt.mjs';
+import { potMode, botOpenPositions, planPotOrder, potCapitalIssue } from './pot.mjs';
+import { readEventFacts, readHealthFacts, staleEntry, signalsUsable } from './checker.mjs';
 
 export async function applyPolicyExits(state, reversals = []) {
   try { await managePolicyExits(state, {
@@ -857,12 +859,13 @@ export async function reconcilePendingEntries(state) {
     const personalPositionAppeared = executedQty === 0 && currentAmount != null && currentAmount !== 0;
     const partialStillResting = executedQty > 0 && !isTerminalEntryOrder(order);
     if (!isTerminalEntryOrder(order)
-        && (expired || personalPositionAppeared || partialStillResting)) {
+        && (expired || personalPositionAppeared || partialStillResting || record.staleReason)) {
       const reason = personalPositionAppeared
         ? 'personal position appeared while bot limit was resting'
         : partialStillResting
           ? 'partial fill: cancel remainder before protecting the owned fill'
-          : 'entry order reached its evidence/horizon expiry';
+          : expired ? 'entry order reached its evidence/horizon expiry'
+            : `checker (stale-order): ${record.staleReason}`;
       try {
         const result = await cancelTrackedEntry(symbol, record, reason);
         if (!result.terminal) {
@@ -995,7 +998,8 @@ export async function reconcilePendingEntries(state) {
           status: expired ? 'expired' : String(order.status || 'terminal').toLowerCase(),
           updatedAt: new Date().toISOString(),
           canceledAt: new Date().toISOString(),
-          cancelReason: expired ? 'entry order expired before fill' : 'entry terminated without a fill'
+          cancelReason: expired ? 'entry order expired before fill'
+            : record.staleReason ? `checker (stale-order): ${record.staleReason}` : 'entry terminated without a fill'
         }).catch((error) => log('error_updating_entry_intent', { symbol, error: error.message }));
         log('pending_entry_terminal_without_fill', { symbol, clientOrderId, status: order.status });
       } else if (executedQty > 0 && currentAmount === 0) {
@@ -1046,11 +1050,15 @@ async function executeOpen(decision, state, nowIso) {
     const account = await getAccount();
     const balance = Number(account.totalMarginBalance);
     if (!(balance > 0)) throw new Error('account totalMarginBalance is unavailable or non-positive');
-    const capitalIssue = entryCapitalIssue(account, positionPct);
-    if (capitalIssue) { log('entry_skipped_capital', { symbol, reason: capitalIssue }); return; }
-    if (config.activeLimitMode) {
-      const botRisk = assessBotEntryRisk(await loadBotLossSummary(new Date().toISOString()), account, state);
+    if (!potMode()) {
+      const capitalIssue = entryCapitalIssue(account, positionPct);
+      if (capitalIssue) { log('entry_skipped_capital', { symbol, reason: capitalIssue }); return; }
+    }
+    let pot = null;
+    if (config.activeLimitMode || potMode()) {
+      const botRisk = assessBotEntryRisk(await loadBotLossSummary(new Date().toISOString()), account, state, config.bankrollUsd);
       if (!botRisk.ok) { log('entry_skipped_bot_risk', { symbol, ...botRisk }); return; }
+      pot = botRisk.pot;
     }
     // Re-check the symbol immediately before any symbol-scoped mutation. The
     // cycle-wide snapshot may be seconds old and an operator can open a trade
@@ -1075,7 +1083,7 @@ async function executeOpen(decision, state, nowIso) {
       });
       return;
     }
-    const marginToUse = balance * positionPct;
+    let marginToUse = (pot ?? balance) * positionPct;
     const { price: markPrice, fundingRate } = await getMarkPrice(symbol);
     const referenceIssue = signalReferenceIssue(candidate, nowMs, markPrice);
     if (referenceIssue) {
@@ -1099,9 +1107,16 @@ async function executeOpen(decision, state, nowIso) {
       throw new Error('rounded limit price does not remain strictly away from the signal reference');
     }
     const expiresAt = new Date(expiresMs).toISOString();
-    const notional = marginToUse * leverage;
-    const rawQuantity = notional / limitPrice;
-    const quantity = await roundQuantity(symbol, rawQuantity);
+    let quantity;
+    if (potMode()) {
+      const plan = planPotOrder({ pot, positionPct, leverage, limitPrice, market: (await getExchangeInfo())[symbol] });
+      const issue = plan.ok
+        ? potCapitalIssue({ pot, margin: plan.margin, side, source: candidate.source, state, account }) : plan.reason;
+      if (issue) { log('entry_skipped_pot', { symbol, pot, reason: issue }); return; }
+      ({ quantity, margin: marginToUse } = plan);
+    } else {
+      quantity = await roundQuantity(symbol, marginToUse * leverage / limitPrice);
+    }
     if (!(quantity > 0)) {
       log('skip_zero_quantity', { symbol, reason: 'rounded quantity is zero — position size too small for this symbol\'s lot step' });
       return;
@@ -1115,7 +1130,7 @@ async function executeOpen(decision, state, nowIso) {
     );
     log('decision_open', {
       symbol, side, source: candidate.source, positionPct, leverage, extremeBoost,
-      marginToUse, quantity, markPrice, signalPrice: offset.signalPrice,
+      pot, marginToUse, quantity, markPrice, signalPrice: offset.signalPrice,
       limitPrice, offsetPct: offset.offsetPct, offsetBasis: offset.basis,
       offsetAdverseBasis: offset.adverseBasis, expiresAt, edge: decision.edge,
       stop, target, timeExitAfterMs: timeExit, entryClientOrderId: entryIntentClientOrderId,
@@ -1143,6 +1158,7 @@ async function executeOpen(decision, state, nowIso) {
         leverageEvidence: leveragePlan(candidate),
         tradingRange: candidate.tradingRange ?? null,
         activePolicy: candidate.activePolicy ?? null,
+        pot, marginUsd: marginToUse, checker: config.checkerMode === 'live' ? 'passed' : 'off',
         modelAuthorized: candidate.authorized,
         modelWithheldReason: candidate.unauthorizedReason,
         screenAgree: candidate.screenAgree ?? null, screenTotal: candidate.screenTotal ?? null,
@@ -1233,6 +1249,7 @@ async function executeOpen(decision, state, nowIso) {
     }
 
     try {
+      if (potMode()) await setIsolatedMargin(symbol);
       const leverageResult = await setLeverage(symbol, leverage);
       if (Number(leverageResult?.leverage) !== Math.round(leverage)) {
         throw new Error(`Binance did not confirm requested leverage ${Math.round(leverage)}x`);
@@ -1514,7 +1531,7 @@ async function recordShadow(decision, nowIso) {
       positionPct: decision.positionPct, leverage: decision.leverage,
       requestedQty: null, stopPrice: stop, targetPrice: target,
       timeExitAfterMs: timeExit, horizonHours: candidate.horizonHours,
-      evidence: { withheldReason: decision.reason, holdingN: candidate.holding?.n ?? null,
+      evidence: { withheldReason: decision.reason, vetoedBy: decision.vetoedBy ?? null, holdingN: candidate.holding?.n ?? null,
         roiPolicy: candidate.roiPolicy ?? null, leverageEvidence: leveragePlan(candidate),
         tradingRange: candidate.tradingRange ?? null,
         outcomeScope: 'limit reachability only; not a staged-exit profit simulation' }
@@ -1863,6 +1880,22 @@ async function runCycle() {
   const allCandidates = buildCandidates(signals, scalp);
   await applyPolicyExits(state, allCandidates.filter(c => c.authorized));
 
+  // Resting entries whose signal has turned or gone. Marked here and cancelled
+  // by reconcilePendingEntries, which already settles a fill that races the
+  // cancellation; the protection timer runs it within seconds.
+  if (config.checkerMode === 'live' && signalsUsable(signals, allCandidates, nowMs)) {
+    for (const [symbol, record] of Object.entries(state.openOrders)) {
+      if (!record.entryOrderPending || record.staleReason) continue;
+      const verdict = staleEntry(record, allCandidates.find((c) => c.symbol === symbol), nowMs);
+      record.signalLostSince = verdict.lostSince ?? null;
+      if (verdict.cancel) {
+        record.staleReason = verdict.cancel;
+        log('checker_resting_order_stale', { symbol, side: record.side, reason: verdict.cancel });
+      }
+    }
+    await saveState(state);
+  }
+
   // The engine speaks in bare asset symbols; this account trades USDT pairs.
   // A candidate whose pair does not exist on Binance USDS-M futures is
   // dropped here rather than failing later inside order sizing.
@@ -1913,7 +1946,8 @@ async function runCycle() {
   }
 
   const fearGreed = getFearGreed(signals);
-  const openPositions = openPositionsRaw.map((p) => ({
+  let openPositions = openPositionsRaw.map((p) => ({
+    side: Number(p.positionAmt) > 0 ? 'BUY' : 'SELL',
     notional: Math.abs(Number(p.notional)),
     leverage: Number(risk[p.symbol]?.leverage)
       || Number(state.openOrders[p.symbol]?.leverage) || 1,
@@ -1928,21 +1962,38 @@ async function runCycle() {
     const margin = Number(record.marginUsed);
     const lev = Number(record.leverage);
     if (margin > 0 && lev > 0) openPositions.push({
-      notional: margin * lev, leverage: lev,
+      side: record.side, notional: margin * lev, leverage: lev,
       source: record.source || 'confluence-v7', pendingEntry: true
     });
   }
   let botRisk = null;
-  if (config.activeLimitMode) {
+  if (config.activeLimitMode || potMode()) {
     try {
-      botRisk = assessBotEntryRisk(await loadBotLossSummary(nowIso), await getAccount(), state);
+      botRisk = assessBotEntryRisk(await loadBotLossSummary(nowIso), await getAccount(), state, config.bankrollUsd);
     } catch {
       botRisk = { ok: false, reason: 'bot risk accounting unavailable' };
     }
     log('bot_entry_risk', botRisk);
   }
+  // With a pot, only the bot's own trades use it up, and only its own money
+  // sizes the next one. The operator's positions still block their symbols.
+  if (potMode()) openPositions = botOpenPositions(state);
+  let checkerFacts = null;
+  if (config.checkerMode === 'live') {
+    checkerFacts = {
+      events: readEventFacts(config.eventDataDir, nowMs),
+      health: readHealthFacts(await loadDataHealth().catch(() => null), nowMs)
+    };
+    log('checker_facts', {
+      news: checkerFacts.events.ok ? 'ok' : checkerFacts.events.reason, noticedCoins: Object.keys(checkerFacts.events.coins).length,
+      data: checkerFacts.health.ok ? 'ok' : checkerFacts.health.reason, faults: checkerFacts.health.problems.map((p) => p.key)
+    });
+  }
   const { decisions, paused } = decideEntries(candidates, {
-    fearGreed, openSymbols: openSymbolsNow, openPositions, balance, equity, state, nowMs, botRisk,
+    fearGreed, openSymbols: openSymbolsNow, openPositions, equity, state, nowMs, botRisk, checkerFacts,
+    // Without a usable pot every live entry is already paused above; the
+    // starting amount then only sizes shadow proposals.
+    balance: potMode() ? (botRisk?.pot > 0 ? botRisk.pot : config.bankrollUsd) : balance,
     haltReason: tradingHaltReason()
   });
 
