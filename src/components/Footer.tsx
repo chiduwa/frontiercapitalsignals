@@ -73,6 +73,7 @@ export default function Footer() {
                 { label: "African Fintech", href: "/fintech" },
                 { label: "Investor Resources", href: "/resources" },
                 { label: "Stock Exchanges", href: "/exchanges" },
+                { label: "Quant Research", href: "/research" },
                 { label: "Free Site Scan", href: "/scan" },
                 { label: "Contact", href: "/contact" },
               ].map(({ label, href }) => (

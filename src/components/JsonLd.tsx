@@ -1,4 +1,6 @@
 export default function JsonLd({ data }: { data: Record<string, unknown> }) {
+  // Escape "<" so a string containing "</script>" cannot close the tag early
+  // (the escaping the Next.js JSON-LD guide recommends).
   return (
     <script
       type="application/ld+json"
