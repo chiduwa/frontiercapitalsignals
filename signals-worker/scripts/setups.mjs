@@ -279,6 +279,63 @@ async function readAll({ fetchJson, now, log, coins, budgetMs, hyperliquid }) {
   return { got, reads, missing };
 }
 
+// Daily phone text only. Keep the historical setup rows, site and score ledger intact.
+// Read the last closed candle on the setup's venue, never the intraday price on the ladder.
+export function phoneSetupLines(rows, reads, got, fmt, chanceOf, replaced = new Set()) {
+  const byCoin = new Map(reads.map(x => [x.coin, x]));
+  const lines = setupLines(rows, fmt, chanceOf);
+  function describeClose(read, kind, day, level, floor) {
+    const age = (Date.parse(read.lastClose) - Date.parse(day)) / DAY;
+    const close = read.close;
+    if (!Number.isInteger(age) || age < 0 || age > SETUPS.showDays ||
+        ![level, close].every(x => finite(x) && x > 0) || (!age && close <= level)) {
+      return read.coin + ' breakout status unavailable.';
+    }
+    const label = kind === 'tight base' ? 'base high' : 'breakout level';
+    const previous = got[read.coin]?.at(-2)?.c;
+    const state = close < level ? 'below' : close === level ? 'at' :
+      age && finite(previous) && previous <= level ? 'back above' : 'above';
+    const when = age ? shortDay(day) + ' (' + age + 'd ago)' : shortDay(day) + ' (new)';
+    const print = x => close !== level && fmt(close) === fmt(level) ? String(x) : fmt(x);
+    const detail = finite(floor) && close < floor ?
+      (kind === 'tight base' ? ' Below base low.' : kind === 'higher low' ? ' Below second low.' : ' Below both lows.') : '';
+    return read.coin + ' ' + kind + ' ' + when + '. ' + shortDay(read.lastClose) + ' close ' + print(close) + ' ' + state + ' ' + label + ' ' + print(level) + '.' + detail;
+  }
+  rows.forEach((row, i) => {
+    if (row.stage !== 'complete') return;
+    const read = byCoin.get(row.coin);
+    const base = row.kind === 'tight base';
+    const pattern = base ? read?.base : read?.structure;
+    if (!pattern || (base ? pattern.broke : pattern.complete) !== row.day) {
+      lines[i] = row.coin + ' breakout status unavailable.';
+      return;
+    }
+    lines[i] = describeClose(read, row.kind, row.day, base ? pattern.hi : pattern.neck, base ? pattern.lo : pattern.fail);
+  });
+  const carry = [];
+  // Replay the original closed prefix. A subsequent swing must not erase the old breakout.
+  // No new storage or event. The latest actual swing completion stays visible for seven days.
+  for (const read of reads) {
+    const bars = got[read.coin];
+    if (!bars || read.structure?.stage === 'complete') continue;
+    const closes = bars.map(b => b.c);
+    for (let age = 1; age <= SETUPS.showDays && closes.length - age >= SETUPS.minBars; age++) {
+      const prior = structureAt(closes.slice(0, -age));
+      if (prior?.stage !== 'complete' || prior.complete !== closes.length - age - 1) continue;
+      if (read.close < prior.neck) {
+        const j = rows.findIndex(x => x.coin === read.coin && x.stage === 'shape' && x.isNew);
+        if (j >= 0) {
+          replaced.add(rows[j]);
+          lines[j] = 'Separate pattern. ' + setupLines([{ ...rows[j], isNew: false }], fmt, chanceOf)[0];
+        }
+      }
+      carry.push(describeClose(read, prior.kind, isoDay(bars[prior.complete].t), prior.neck, prior.fail));
+      break;
+    }
+  }
+  return [...carry, ...lines];
+}
+
 // The phone's setups. Never throws and never takes longer than `budgetMs`: the daily message goes out with or without them.
 // chanceFrom(closes) -> (price) => chance; the caller supplies the method, so this file has none of its own.
 export async function setupSection({ fetchJson, fmt, now, log = () => {}, coins = SETUP_COINS, budgetMs = 60_000, chanceFrom = null }) {
@@ -288,7 +345,10 @@ export async function setupSection({ fetchJson, fmt, now, log = () => {}, coins 
     if (!chanceFrom || !got[coin]) return NaN;
     try { return (by[coin] ||= chanceFrom(got[coin].map((b) => b.c)))(price); } catch { return NaN; }
   };
-  return { reads, missing, record: setupRecord(got), rows, lines: setupLines(rows, fmt, chanceOf) };
+  const replaced = new Set(), lines = phoneSetupLines(rows, reads, got, fmt, chanceOf, replaced);
+  // Keep an overlapping shape in the body, but do not headline it over a lost breakout.
+  const phoneRows = rows.map(row => replaced.has(row) ? { ...row, isNew: false } : row);
+  return { reads, missing, record: setupRecord(got), rows: phoneRows, lines };
 }
 
 // The site's block, built hourly. Stages change only at the daily close, so a coin already read for that close is kept.
