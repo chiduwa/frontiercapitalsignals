@@ -288,20 +288,32 @@ export function boundedHistoryWindows(startMs, endMs, maxWindowMs = MAX_ACCOUNT_
   return windows;
 }
 
+// Every income row in one window. The endpoint documents a `page` parameter but
+// did not honour it when checked live on 2027-01-01 (pages 1 and 2 were the same
+// 1,000 rows), so a full reply is halved by time, as getUserTradesWindow does.
+// Sequential for the same reason: each request weighs 30 against the budget that
+// order and protection calls share.
+async function getIncomeWindow(symbol, startTime, endTime, depth = 0) {
+  // A null symbol means the whole account (the flush executor's daily loss
+  // backstop). URLSearchParams would otherwise send "symbol=undefined".
+  const rows = await signedRequest('GET', '/fapi/v1/income', {
+    ...(symbol ? { symbol } : {}), startTime, endTime, limit: 1000
+  });
+  const batch = Array.isArray(rows) ? rows : [];
+  if (batch.length < 1000) return batch;
+  if (depth >= 24 || endTime <= startTime) {
+    throw new Error(`saturated income history could not be proven complete for ${symbol ?? 'the account'}`);
+  }
+  const midpoint = Math.floor((startTime + endTime) / 2);
+  const left = await getIncomeWindow(symbol, startTime, midpoint, depth + 1);
+  const right = await getIncomeWindow(symbol, midpoint + 1, endTime, depth + 1);
+  return [...left, ...right];
+}
+
 export async function getIncomeSince(symbol, startMs, endMs = Date.now()) {
   const all = [];
   for (const window of boundedHistoryWindows(startMs, endMs)) {
-    for (let page = 1; page <= 100; page++) {
-      // A null symbol means the whole account (the flush executor's daily loss
-      // backstop). URLSearchParams would otherwise send "symbol=undefined".
-      const rows = await signedRequest('GET', '/fapi/v1/income', {
-        ...(symbol ? { symbol } : {}), ...window, page, limit: 1000
-      });
-      const batch = Array.isArray(rows) ? rows : [];
-      all.push(...batch);
-      if (batch.length < 1000) break;
-      if (page === 100) throw new Error(`income history pagination exceeded 100 pages for ${symbol}`);
-    }
+    all.push(...await getIncomeWindow(symbol, window.startTime, window.endTime));
   }
   const unique = [...new Map(all.map((row) => [
     [row?.incomeType, row?.tranId, row?.tradeId, row?.time, row?.income, row?.symbol].join('\u001f'), row
